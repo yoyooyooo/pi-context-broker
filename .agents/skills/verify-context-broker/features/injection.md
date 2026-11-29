@@ -18,4 +18,6 @@
 
 实际注入使用已保留的 `scripts/notion-sdk-pi.mjs`，先读其帮助并选择匹配安装与当前输入。它覆盖的 SDK、工具、RPC 与 provider/serializer 层分别记录。日用有效配置与真实服务另按 [日用地图](../../verify-notion-skills-integration/features/daily-installation-ui.md)；原生终端菜单与真实模型不得由源码通过推断。
 
+完整正文的实际 serializer 断言沿 [Provider 正文契约](../../verify-notion-skills-integration/features/source-materialization.md#provider-正文契约)，统一使用 `scripts/provider-body-contract.mjs`。真实 XML body 只接受原文的单次 `&`/`<`/`>` 编码；metadata 或错 ref 中出现原文不能作为 selected root 证明。raw/JSON 和取消的负向泄漏范围保留；受控 provider、自然计数与身份绑定分别报告。
+
 会话变化沿 [lifecycle](lifecycle.md)，正文唯一性沿 [context-once](context-once.md)。OMP/Tern 延期，无本轮双宿主结论。

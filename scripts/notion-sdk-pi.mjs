@@ -11,6 +11,8 @@ import { startRpc } from '../packages/context-broker/scripts/context-broker-rpc-
 import { renderHttpWrapper, startLoopbackMock } from './mock-provider-adapter.mjs';
 import { verifyBundledRuntime } from './verify-package-closure.mjs';
 import { waitForSdkOperations } from './notion-sdk-observers.mjs';
+import { assertWireSources } from './provider-body-contract.mjs';
+export { assertWireSources } from './provider-body-contract.mjs';
 import { materializationScenarios, runMaterializationScenario, verifyMaterializationEvidence } from './notion-sdk-pi-materialization.mjs';
 
 export const scenarios = Object.freeze(['default-view', 'http-cache-recovery', 'http-warm-restart', 'http-warm-directory-expired', 'http-smart-revalidate', 'http-smart-current', 'http-interruption', 'working-set', ...materializationScenarios]);
@@ -205,17 +207,6 @@ function replaceBody(service, owner, body, serial) {
   service.notion.bodies[owner] = body;
   for (const row of [service.notion.main, ...service.notion.skills].filter(row => row.id === owner)) row.last_edited_time = new Date(Date.UTC(2030, 0, serial)).toISOString();
 }
-function allStrings(value, result = []) {
-  if (typeof value === 'string') { result.push(value); try { const parsed = JSON.parse(value); if (parsed !== value) allStrings(parsed, result); } catch {} }
-  else if (value && typeof value === 'object') for (const item of Object.values(value)) allStrings(item, result);
-  return result;
-}
-export function assertWireSources(body, present, absent = []) {
-  const strings = allStrings(body.messages);
-  for (const text of present) assert.ok(strings.some(value => value.includes(text)), 'Provider wire lacks complete original body ' + hash(text));
-  for (const text of absent) assert.equal(strings.some(value => value.includes(text)), false, 'Provider wire contains retired/undeclared body ' + hash(text));
-}
-
 const nativeBodyMaxAgeMs = 24 * 60 * 60 * 1000;
 const bodyTimes = state => state.native.flatMap(row => row.payload.files.map(file =>
   [row.key, file.file_id, file.page_id, file.body_sha256, file.body_verified_at]));

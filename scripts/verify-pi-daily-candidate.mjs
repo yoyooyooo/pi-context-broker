@@ -20,6 +20,8 @@ import { reviewedPiToolRuntimeProfile } from './notion-agent-tool-lineage.mjs';
 import { createOwnedGraphProject, retainGeneratedPlan } from './notion-skill-graph-project.mjs';
 import { verifyPreparationEvidence, verifyConsumptionEffects } from './skill-preparation-evidence.mjs';
 import { verifyBundledRuntime } from './verify-package-closure.mjs';
+import { providerBodyOccurrences as candidatePayloadBodies } from './provider-body-contract.mjs';
+export { candidatePayloadBodies };
 
 const root = resolve(fileURLToPath(new URL('..', import.meta.url)));
 const hash = value => createHash('sha256').update(value).digest('hex');
@@ -706,39 +708,6 @@ export function guardCandidateProject(api, { projectRoot, inspectProject }) {
 // payload directory retains complete provider input for an owned E2E audit;
 // headers and authentication configuration are never collected. Exact body
 // counts remain passive and are paired with actual Undici requests below.
-export function candidatePayloadBodies(value, expectedBodies) {
-  const strings = [];
-  const content = item => {
-    if (typeof item === 'string') strings.push(item);
-    else if (Array.isArray(item)) item.forEach(content);
-    else if (item && typeof item === 'object') {
-      if ((item.type === undefined || ['text', 'input_text', 'output_text'].includes(item.type)) && typeof item.text === 'string') strings.push(item.text);
-      else if (item.type === 'tool_result') content(item.content);
-      else if (Array.isArray(item.parts)) content(item.parts);
-    }
-  };
-  const message = item => { content(item?.content); content(item?.parts); if (item?.type === 'function_call_output') content(item.output); };
-  for (const key of ['messages', 'contents']) if (Array.isArray(value?.[key])) value[key].forEach(message);
-  if (typeof value?.input === 'string') content(value.input); else if (Array.isArray(value?.input)) value.input.forEach(message);
-  for (const key of ['system', 'system_instruction', 'systemInstruction', 'instructions', 'systemPrompt']) content(value?.[key]);
-  return expectedBodies.map(body => {
-    const xml = body.text.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;');
-    const encodings = [...new Set([body.text, xml, JSON.stringify(body.text).slice(1, -1), JSON.stringify(xml).slice(1, -1)])];
-    const spans = [];
-    strings.forEach((string, contentIndex) => {
-      const candidates = [];
-      for (const encoded of encodings) {
-        let start = string.indexOf(encoded);
-        while (start >= 0) { candidates.push({ contentIndex, start, end: start + encoded.length }); start = string.indexOf(encoded, start + encoded.length); }
-      }
-      candidates.sort((left, right) => left.start - right.start || right.end - left.end);
-      let end = -1;
-      for (const span of candidates) if (span.start >= end) { spans.push(span); end = span.end; }
-    });
-    return { sha256: body.sha256, bytes: body.bytes, occurrences: spans.length, spans };
-  });
-}
-
 export function observeCandidateTask(api, { fs, crypto, path, createRequire, runtimeFiles, output, bodyFiles, inspectPayload, payloadDirectory, branchDirectory, toolResultDirectory, hostOutput, projectRoot, inspectProject, parseNativeReference }) {
   const sha = value => crypto.createHash('sha256').update(value).digest('hex');
   const oracleStarted = process.hrtime.bigint();

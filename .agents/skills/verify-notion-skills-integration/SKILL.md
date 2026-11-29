@@ -154,6 +154,8 @@ node scripts/verify-artifacts.mjs --fixture /absolute/new/current-fixture/fixtur
 确认普通消费语义写入为零、CLI 正文读取子进程为零，且实际加载的是所选包的 CLI/SDK 字节。
 该入口只在自有临时目录安装 loader 依赖，不启动真实 Pi 会话，也不更改现有日用安装。
 
+正文进入 provider 的验收统一遵循 [Provider 正文契约](features/source-materialization.md#provider-正文契约)：使用 `scripts/provider-body-contract.mjs`，独立完整原文对真实 XML body/JSON content 比较一次编码、bytes 和 SHA，不用 raw substring 或全局 HTML 解码代替。首引、普通缓存、parity、自然观察和离线回放共用该契约；保留 selected root/ref 身份校验、原失败以及尚未执行的实际新进程阶段。验证源码身份与未改变的运行包身份分别记录。
+
 ## 4. 区分通过范围
 
 首次 `$` 引用、Source readiness、管理 binding、receipt、前台预算或失效交接改变时，执行 [Source 物化](features/source-materialization.md) 的 source-materialize-legacy、source-materialize-first、source-materialize-legacy-source、source-materialize-growth、source-materialize-native-root，以及独立取消迟到场景 source-materialize-cancel-late、冷目录慢请求场景 source-materialize-cold-budget，以及混合旧目录升级场景 source-materialize-cache-upgrade，以及成员能力阻断负例 source-materialize-blocked-member。同包固定 manager 实际落地后必须再走普通 consume，核完整 provider 正文、五分钟新 PID 和独立空客户端；projection 调用为 0。模型/代码围栏美元名不授权管理，取消不让迟到结果发布。对应 authority/receipt 单测和 CLI 原未知写故障回放分别保留，管理回执不充当消费证明。

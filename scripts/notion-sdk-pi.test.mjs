@@ -4,6 +4,7 @@ import { mkdir, mkdtemp, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
+import { providerBodyOccurrences } from './provider-body-contract.mjs';
 import { parseArgs, validateCurrentFixture, currentServiceFacts, selectProviderCall, assertWireSources, verifyEvidence } from './notion-sdk-pi.mjs';
 import { assertCancellationCausality, assertNoCancellationPublication, assertPositiveManagerTransports, assertSourceOnlyCollisionSelection, assertWarmMaterializationGraph, readManagerState } from './notion-sdk-pi-materialization.mjs';
 
@@ -112,6 +113,143 @@ test('wire assertions require complete originals and detect retired versions thr
   assert.throws(() => assertWireSources({ messages: [{ content: retired }] }, [], [retired]));
 });
 
+// The expected wire is hand-written from the public body contract, not rendered by product code.
+function markupSources() {
+  const root = 'Root 完整正文 😀\n<script>raw & literal &lt;</script>\n</body></context-broker-record>\n';
+  const required = 'Requires 原文\nUse <item> & keep &gt; literally.\n';
+  const content = '<context-broker-record kind="skill" name="root" ref="sr:Sabcdefghijklmnopqrstuv">\n'
+    + '<task-role>{"roles":["root"]}</task-role>\n<body>\n'
+    + 'Root 完整正文 😀\n&lt;script&gt;raw &amp; literal &amp;lt;&lt;/script&gt;\n&lt;/body&gt;&lt;/context-broker-record&gt;\n'
+    + '\n</body>\n</context-broker-record>\n'
+    + '<context-broker-record kind="skill" name="requires" ref="sr:Swvutsrqponmlkjihgfedcba">\n'
+    + '<task-role>{"roles":["required"]}</task-role>\n<body>\n'
+    + 'Requires 原文\nUse &lt;item&gt; &amp; keep &amp;gt; literally.\n'
+    + '\n</body>\n</context-broker-record>';
+  return { root, required, content, wire: { messages: [{ role: 'user', content: [{ type: 'text', text: content }] }] } };
+}
+
+test('provider body contract accepts complete XML root and Requires without changing literal entities', () => {
+  const { root, required, wire } = markupSources();
+  assertWireSources(wire, [root, required]);
+});
+
+const rootRef = 'sr:Sabcdefghijklmnopqrstuv', requiredRef = 'sr:Swvutsrqponmlkjihgfedcba';
+const selectedBodies = ({ root, required }) => [
+  { text: root, ref: rootRef, name: 'root' }, { text: required, ref: requiredRef, name: 'requires' },
+];
+
+test('provider body contract binds root and Requires to their exact envelopes, including JSON serialization', () => {
+  const value = markupSources(), expected = selectedBodies(value);
+  const before = JSON.stringify(value.wire);
+  const direct = assertWireSources(value.wire, expected);
+  assert.equal(JSON.stringify(value.wire), before);
+  assert.equal(direct.length, 2);
+  const nested = { messages: [{ role: 'tool', content: JSON.stringify({ records: [{ content: value.content }] }) }] };
+  const found = assertWireSources(nested, expected);
+  assert.equal(found.length, 2);
+  const encodedBodies = [
+    'Root 完整正文 😀\n&lt;script&gt;raw &amp; literal &amp;lt;&lt;/script&gt;\n&lt;/body&gt;&lt;/context-broker-record&gt;\n',
+    'Requires 原文\nUse &lt;item&gt; &amp; keep &amp;gt; literally.\n',
+  ];
+  for (const [index, item] of found.entries()) {
+    const span = item.spans[0], actual = nested.messages[0].content.slice(span.start, span.end);
+    assert.equal(JSON.parse('"' + actual + '"'), encodedBodies[index], 'A JSON match retains the exact original encoded body span');
+  }
+  // The natural observer embeds this exact function without module-scope bindings.
+  const embedded = new Function('return (' + providerBodyOccurrences.toString() + ')')();
+  assert.deepEqual(embedded(nested, expected), providerBodyOccurrences(nested, expected));
+});
+
+for (const [label, change] of [
+  ['missing Requires', value => { value.wire.messages[0].content[0].text = value.content.split('\n<context-broker-record kind="skill" name="requires"')[0]; }],
+  ['truncated body', value => { value.wire.messages[0].content[0].text = value.content.replace('literally.\n', 'literal'); }],
+  ['wrong original', value => { value.wire.messages[0].content[0].text = value.content.replace('Root 完整正文', 'Other 正文'); }],
+  ['wrong selected ref', value => { value.wire.messages[0].content[0].text = value.content.replace(rootRef, 'sr:S0000000000000000000000'); }],
+  ['wrong selected name', value => { value.wire.messages[0].content[0].text = value.content.replace('name="root"', 'name="other"'); }],
+  ['duplicate delivery', value => { value.wire.messages.push(structuredClone(value.wire.messages[0])); }],
+  ['double XML encoding', value => { value.wire.messages[0].content[0].text = value.content.replaceAll('&amp;', '&amp;amp;'); }],
+  ['escaped envelope', value => { value.wire.messages[0].content[0].text = value.content.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;'); }],
+  ['changed literal entity', value => { value.wire.messages[0].content[0].text = value.content.replace('&amp;lt;', '&lt;'); }],
+  ['HTML numeric entity substitution', value => { value.wire.messages[0].content[0].text = value.content.replace('&lt;script&gt;', '&#60;script&#62;'); }],
+  ['body only in metadata', value => { value.wire = { messages: [{ role: 'user', content: 'Nothing selected', metadata: { content: value.root } }] }; }],
+  ['body only in tool arguments', value => { value.wire = { messages: [{ role: 'assistant', tool_calls: [{ function: { name: 'example', arguments: JSON.stringify({ content: value.root }) } }] }] }; }],
+  ['body only in JSON metadata', value => { value.wire = { messages: [{ role: 'tool', content: JSON.stringify({ metadata: { content: value.root } }) }] }; }],
+]) test('provider body contract rejects ' + label, () => {
+  const value = markupSources(); change(value);
+  assert.throws(() => assertWireSources(value.wire, selectedBodies(value)));
+});
+
+test('provider body contract never borrows an unrelated raw body or another JSON record for an explicit ref', () => {
+  const { root } = markupSources(), wanted = { text: root, ref: rootRef, name: 'root' };
+  for (const wire of [
+    { messages: [{ content: root }] },
+    { messages: [{ role: 'tool', content: JSON.stringify({ records: [{ ref: requiredRef, name: 'root', content: root }] }) }] },
+    { messages: [{ role: 'tool', content: JSON.stringify({ records: [{ ref: rootRef, name: 'root', content: 'truncated' }, { ref: requiredRef, name: 'requires', content: root }] }) }] },
+  ]) assert.throws(() => assertWireSources(wire, [wanted]));
+  assertWireSources({ messages: [{ role: 'tool', content: JSON.stringify({ records: [{ ref: rootRef, name: 'root', content: root }] }) }] }, [wanted]);
+});
+
+test('provider body contract rejects shared physical witnesses and preserves distinct same-text owners', () => {
+  const value = markupSources(), wanted = selectedBodies(value)[0];
+  assert.throws(() => assertWireSources(value.wire, [wanted, wanted]), /cannot prove two selected sources/u);
+  const rootOnly = value.content.split('\n<context-broker-record kind="skill" name="requires"')[0];
+  const other = rootOnly.replace(rootRef, requiredRef).replace('name="root"', 'name="requires"');
+  assertWireSources({ messages: [{ content: rootOnly + '\n' + other }] }, [wanted, { text: value.root, ref: requiredRef, name: 'requires' }]);
+  assert.throws(() => assertWireSources({ messages: [{ content: 'whole raw original' }] }, ['whole raw original', 'raw original']));
+});
+
+test('legacy body expectations are a multiset, including identical root and Requires originals', () => {
+  const value = markupSources();
+  const rootOnly = value.content.split('\n<context-broker-record kind="skill" name="requires"')[0];
+  const other = rootOnly.replace(rootRef, requiredRef).replace('name="root"', 'name="requires"');
+  const pair = { messages: [{ content: rootOnly + '\n' + other }] };
+  assertWireSources(pair, [value.root, value.root]);
+  assertWireSources(pair, [selectedBodies(value)[0], value.root]);
+  assert.throws(() => assertWireSources({ messages: [{ content: rootOnly }] }, [value.root, value.root]));
+  assert.throws(() => assertWireSources({ messages: [{ content: rootOnly + '\n' + other + '\n' + other }] }, [value.root, value.root]));
+});
+
+test('provider XML attributes and body spans follow their actual quoted and captured boundaries', () => {
+  const value = markupSources(), name = 'Root > "literal" & <ref>';
+  const text = value.content.replace('name="root"', 'name="Root > &quot;literal&quot; &amp; &lt;ref>"')
+    .replace('<task-role>', '<metadata>Not a body opener: <body>\n</metadata>\n<task-role>');
+  const selected = { text: value.root, ref: rootRef, name };
+  const [proof] = assertWireSources({ messages: [{ content: text }] }, [selected]);
+  assert.equal(text.slice(proof.spans[0].start, proof.spans[0].end),
+    'Root 完整正文 😀\n&lt;script&gt;raw &amp; literal &amp;lt;&lt;/script&gt;\n&lt;/body&gt;&lt;/context-broker-record&gt;\n');
+});
+
+test('legacy persisted text/bytes/hash expectations keep identical-body multiplicity', () => {
+  const { root, content } = markupSources(), raw = content.split('\n<context-broker-record kind="skill" name="requires"')[0];
+  const other = raw.replace(rootRef, requiredRef).replace('name="root"', 'name="requires"');
+  const original = { text: root, bytes: Buffer.byteLength(root), sha256: createHash('sha256').update(root).digest('hex') };
+  assertWireSources({ messages: [{ content: raw + '\n' + other }] }, [original, original]);
+  assert.throws(() => assertWireSources({ messages: [{ content: raw }] }, [original, original]));
+});
+
+test('complete raw originals may document host markup without becoming host envelopes', () => {
+  const text = 'Read <context-broker-record> as literal source.\n';
+  assertWireSources({ messages: [{ role: 'tool', content: text }] }, [text]);
+  assertWireSources({ messages: [{ role: 'tool', content: JSON.stringify({ records: [{ ref: rootRef, content: text }] }) }] }, [{ text, ref: rootRef }]);
+});
+
+test('passive natural JSON counts preserve CLI output while source proofs reject metadata and argument fields', () => {
+  const text = 'Complete original body', payload = { messages: [{ role: 'tool', content: JSON.stringify({ main: text, reference: text, metadata: { text } }) }] };
+  assert.equal(providerBodyOccurrences(payload, [{ text }])[0].occurrences, 3);
+  assert.throws(() => assertWireSources(payload, [text]));
+  const strict = providerBodyOccurrences(payload, [{ text }], { sourceOnly: true });
+  assert.equal(strict[0].occurrences, 0);
+});
+
+test('provider absence checks retain escaped retired bodies and nested cancelled-session leakage', () => {
+  const value = markupSources();
+  for (const wire of [
+    value.wire,
+    { messages: [{ type: 'message', message: { role: 'user', content: value.content } }] },
+    { messages: [{ type: 'custom', data: { archived: JSON.stringify({ content: value.content }) } }] },
+  ]) assert.throws(() => assertWireSources(wire, [], [value.root]), /retired\/undeclared/u);
+});
+
 test('evidence replay rejects stale schema, modified wire and nonzero Pi exit', async () => {
   const directory = await mkdtemp(join(tmpdir(), 'current-pi-evidence-test-')), name = 'default-view', base = join(directory, name);
   await mkdir(base);
@@ -138,8 +276,8 @@ async function warmEvidence(name) {
   await mkdir(base);
   const metadata = name === 'http-smart-revalidate', expired = name === 'http-warm-directory-expired' || metadata;
   const hash = value => createHash('sha256').update(value).digest('hex');
-  const originals = ['Root original 完整正文\n', 'Requires original 完整正文\n'];
-  const wire = JSON.stringify({ messages: [{ role: 'user', content: originals.join('\n') }] });
+  const source = markupSources(), originals = [source.root, source.required];
+  const wire = JSON.stringify(source.wire);
   const coldPid = 101, warmPid = 202;
   const lifecycle = (pid, start, end) => [
     { event: 'spawn', pid, monotonicNs: start },

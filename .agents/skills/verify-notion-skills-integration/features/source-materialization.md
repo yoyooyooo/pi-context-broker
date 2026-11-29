@@ -176,6 +176,36 @@ source-materialize-cancel-late 使用自己的 Source-only HTTP facts、canonica
 
 该场景沿同一 evidence 入口独立复算因果时间、原 request/operation、SQLite 原件和 provider/session 原件。Node 负例必须拒绝错 request、替换 Store、提前释放、把 unknown 写成 none、signal 退出冒充成功、残留 pending 以及隐藏在序列化内容中的正文。它与 CLI 固定 manager 的 late-dispatch 四例分开报告：前者证明真实 Pi 取消和 session 发布边界，后者证明未知业务/控制派发和 successor 的处理。任何失败或未知原 Store 都保留，禁止通过重置远端/删除 intent 制造成功。
 
+## Provider 正文契约
+
+首引、根与 Requires、普通新 PID 缓存、CLI parity 和自然任务使用同一验证模块
+`scripts/provider-body-contract.mjs`。`notion-sdk-pi.mjs` 的 `assertWireSources`
+和自然观察器的 `candidatePayloadBodies` 分别导出这个模块的断言与纯计数器；
+live 和 `evidence` 回放必须使用同一版本。记录 verification commit/文件 hash，
+与实际 CLI/SDK/Broker runtime、manager 和安装回执分别绑定。仅验证脚本或 Skill
+变化不自动要求更换未改变的运行包。
+
+以独立取得的完整原文、UTF-8 bytes/SHA 为期望。真实 `context-broker-record`
+的 `<body>` 区域必须完整等于原文仅对 `&`、`<`、`>` 编码一次的结果；
+不能全局 HTML unescape、反复解码、去空白或用生产 formatter 生成自己的期望。
+JSON 工具结果只从实际 content/body/text 路径取正文，metadata、tool arguments
+和 observer receipt 不作正证。缺失、截断、错正文、双重编码、整个 envelope 被转义、
+字面 `&lt;` 被改成 `<` 都必须失败。手写 root + Requires wire 正例同时含
+HTML/script、裸 `&`、字面实体、伪 closing tag 和多字节字符。
+
+`assertWireSources` 对每个显式绑定的节点要求恰好一份、不重用物理 span；
+`{text, ref, name}` 将正文绑定到同一 XML envelope 或 JSON record。
+日用适配器从实际 native short-ref → selected root 映射取得 ref，不能从待测 wire
+反推期望。显式 ref 不匹配时不得退回任意 raw 命中。旧字符串调用只证明完整正文，
+按原文多重集核精确份数，允许不同 root/Requires 具有相同正文；不能把 body SHA 当作 owner 唯一性。身份仍须由原 SDK/native binding 检查证明，它不声称 owner/ref 已验。
+`candidatePayloadBodies` 保留自然任务的被动计数范围，包含实际交付的 CLI JSON main/reference 等字段；它不把计数等同于来源身份。`assertWireSources` 额外启用 `sourceOnly`，只从协议正文路径取正证。
+禁止出现的正文仍扫描原 native entry 嵌套内容和转义文本，保留取消与 blocked 的负向覆盖。
+
+先运行现有 `node --test scripts/notion-sdk-pi.test.mjs scripts/verify-pi-daily-candidate.test.mjs scripts/verify-pi-daily-cache.test.mjs`。
+随后按本页执行新的实际首引 → 立即新 PID D/A/B → 独立客户端；单测或旧 wire
+离线复算不代填这些阶段。原首引若已物化而验证助手失败，保留原 exit/status 和未跑的 warm；
+只读重算使用新结果，不能覆盖旧失败或重放该成员制造“首次”。
+
 ## 证据
 
 每个 manager 必须由原请求、固定 binding、子进程 PID、完整 stdout envelope/receipt 与真实 child close 绑定；stderr 包括空文件也保存字节/hash。远程 wrapper 的 close 不等于远端 manager close，PID 消失不等于 exit 0，缺失时如实标未捕获。
