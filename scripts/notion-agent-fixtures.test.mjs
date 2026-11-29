@@ -17,13 +17,49 @@ const writeJson = (path, value) => writeFile(path, JSON.stringify(value) + '\n')
 const execute = promisify(execFile);
 const fixtureLibraryId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
 
+async function writeFixtureCLI(path, source) {
+  const service = `
+if(process.argv[2]==='service'){
+  const assert=(await import('node:assert/strict')).default;
+  const {readFile,writeFile,appendFile,mkdir}=await import('node:fs/promises');
+  const {join}=await import('node:path');
+  const root=process.env.NTN_SKILLS_HOME;await mkdir(root,{recursive:true});
+  const file=join(root,'fixture-service.json'),events=join(root,'fixture-service-events.jsonl');
+  const old=await readFile(file,'utf8').then(JSON.parse,error=>{assert.equal(error.code,'ENOENT');return null;});
+  let result;
+  if(process.argv[3]==='status'){
+    if(!old||old.stopped){result={ok:false,error:{code:'SERVICE_UNAVAILABLE'}};process.exitCode=1;}
+    else{process.kill(old.pid,0);result={ok:true,pid:old.pid,active:0,configuration:{version:1,libraries:[],observe_interval_ms:300000,preparation_concurrency:2}};}
+  }else if(process.argv[3]==='run'){
+    const configuration=JSON.parse(await readFile(join(process.env.NTN_SKILLS_CONFIG_HOME,'consumer-service.json'),'utf8'));
+    assert.deepEqual(configuration.libraries,[]);assert.ok(!old||old.stopped);
+    await writeFile(file,JSON.stringify({pid:process.pid,stopped:false}));
+    await appendFile(events,JSON.stringify({kind:'run',pid:process.pid,libraries:configuration.libraries})+'\\n');
+    const lifetime=setInterval(()=>{},1000);
+    try{await new Promise(done=>process.once('SIGTERM',done));}finally{clearInterval(lifetime);}
+    await writeFile(file,JSON.stringify({pid:process.pid,stopped:true}));result={ok:true};
+  }else if(process.argv[3]==='stop'){
+    assert.ok(old&&!old.stopped);process.kill(old.pid,'SIGTERM');
+    await appendFile(events,JSON.stringify({kind:'stop',pid:old.pid})+'\\n');result={ok:true};
+  }else throw Error('Unexpected service action');
+  process.stdout.write(JSON.stringify(result)+'\\n');process.exit(process.exitCode??0);
+}
+if(['read','files','list','export','prepare'].includes(process.argv[2])&&!process.argv.includes('--offline')){
+  const {readFile}=await import('node:fs/promises'),{join}=await import('node:path');
+  const owner=JSON.parse(await readFile(join(process.env.NTN_SKILLS_HOME,'fixture-service.json'),'utf8'));
+  if(owner.stopped)throw Error('Explicit readback requires its owned consumer service');process.kill(owner.pid,0);
+}
+`;
+  await writeFile(path, service + source);
+}
+
 async function fixture(t) {
   const root = await realpath(await mkdtemp(join(tmpdir(), 'notion-agent-fixtures-test-'))), token = randomUUID(), runId = 'fixture-test';
   if (await exists('/usr/bin/trash')) t.after(() => execute('/usr/bin/trash', [root]));
   const ownership = { runId, root, token, createdAt: new Date().toISOString(), globalDirectories: [] };
   await writeJson(join(root, 'ownership.json'), ownership);
   for (const directory of ['readbacks', 'quarantine', 'state/objects', 'state/snapshots']) await mkdir(join(root, directory), { recursive: true });
-  const context = { version: 1, root, runId, ownership, objects: { selected: { id: 'selected', placement: 'project', currentVersion: 'A' } }, observedReadbacks: {} };
+  const context = { version: 1, root, runId, ownership, env: { NTN_SKILLS_HOME: join(root,'state'), NTN_SKILLS_CONFIG_HOME: join(root,'config'), NTN_SKILLS_CACHE_HOME: join(root,'cache'), NTN_SKILLS_DATA_HOME: join(root,'data'), NTN_SKILLS_SCHEDULER_ROOT: join(root,'scheduler') }, objects: { selected: { id: 'selected', placement: 'project', currentVersion: 'A' } }, observedReadbacks: {} };
   const bindings = { version: 1, public: {}, private: { fixture: context, objects: {
     selected: { kind: 'local', owner: 'local:' + join(root, 'SKILL.md'), currentVersion: 'A', versions: {
       A: { snapshot_id: 's_' + 'b'.repeat(64), bodyKeys: ['selected@A/SKILL.md'] },
@@ -44,7 +80,7 @@ async function storeProbeFixture(t, { faultResponse = 'unavailable' } = {}) {
   await writeFile(join(state, 'objects', digest), content); await writeFile(join(state, 'state.sqlite'), 'unit SQLite placeholder');
   const result = { ok: true, record: { id: selected.owner }, scope: selected.scope, snapshot_id: version.snapshot_id, version_id: version.version_id,
     path: 'SKILL.md', content, has_more: false, effects: { remote_writes: 'none' }, request_metrics: { total_requests: 0 } };
-  await writeFile(context.cli, "import assert from 'node:assert/strict';import {readFile} from 'node:fs/promises';import {join} from 'node:path';\n"
+  await writeFixtureCLI(context.cli, "import assert from 'node:assert/strict';import {readFile} from 'node:fs/promises';import {join} from 'node:path';\n"
     + 'assert.deepEqual(process.argv.slice(2),' + JSON.stringify(['read', version.snapshot_id, '--offline', '--json', '--metrics']) + ');\n'
     + 'const success=' + JSON.stringify(result) + ';let value=success;try{await readFile(join(process.env.NTN_SKILLS_HOME,"state.sqlite"));}'
     + 'catch(error){assert.equal(error.code,"ENOTDIR");if(' + JSON.stringify(faultResponse) + '!=="unexpected-success"){value={ok:false,error:{code:'
@@ -360,7 +396,7 @@ test('fixture mutations retry an explicit rate-limit rejection within one budget
     context.library = { skills: { database_id: databaseId, data_source_id: '44444444-4444-4444-4444-444444444444', property_ids: { 'Skill ID': 'skill-id' } } };
     context.node = process.execPath; context.cli = join(root, 'filtered-list.mjs');
     await mkdir(join(root, 'commands'));
-    await writeFile(context.cli, 'console.log(JSON.stringify({ok:true,has_more:false,coverage:{exhaustive:true,failed_sources:[]},records:[]}));\n');
+    await writeFixtureCLI(context.cli, 'console.log(JSON.stringify({ok:true,has_more:false,coverage:{exhaustive:true,failed_sources:[]},records:[]}));\n');
     const previousFetch = globalThis.fetch, previousToken = process.env.NOTION_API_TOKEN, calls = [];
     process.env.NOTION_API_TOKEN = 'fixture-unit-test-token'; let created = false;
     globalThis.fetch = async (url, options) => {
@@ -474,7 +510,7 @@ async function projectionTrashHarness(t, { target = 'block', mode = 'lost-trashe
     snapshot_id: 'unit-snapshot', version_id: 'unit-version', scope: 'unit-scope',
     record: { id: 'owned-projection', name: 'Projection fixture', locator: { page_id: owner, skill_id: 'owned-projection' } },
     effects: { remote_writes: 'none' } };
-  await writeFile(context.cli, "import assert from 'node:assert/strict';const args=process.argv.slice(2);"
+  await writeFixtureCLI(context.cli, "import assert from 'node:assert/strict';const args=process.argv.slice(2);"
     + "assert.ok(['read','files'].includes(args[0]));console.log(JSON.stringify(args[0]==='read'?"
     + JSON.stringify(main) + ":" + JSON.stringify({ ok: true, files: [{ path: 'SKILL.md', mode: '100644' }] }) + "));\n");
   const previousFetch = globalThis.fetch, previousToken = process.env.NOTION_API_TOKEN;
@@ -636,9 +672,9 @@ async function preparationHarness(t) {
     files: { data_source_id: '22222222-2222-4222-8222-222222222222', property_ids: { Skill: 'Skill' } },
     records: { data_source_id: '33333333-3333-4333-8333-333333333333', property_ids: { Skill: 'Skill' } } };
   await writeJson(statePath, { library, records: [], calls: [] });
-  await writeFile(cliPath, `import assert from 'node:assert/strict';
+  await writeFixtureCLI(cliPath, `import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
-import {readFile,writeFile,readdir} from 'node:fs/promises';
+import {readFile,writeFile,readdir,appendFile} from 'node:fs/promises';
 import {join} from 'node:path';
 import {createRequire} from 'node:module';
 const path=${JSON.stringify(statePath)},state=JSON.parse(await readFile(path,'utf8')),args=process.argv.slice(2);
@@ -858,6 +894,10 @@ test('preparation and later readback keep config and scheduler in the owned fixt
   for (const environment of observed) assert.deepEqual(environment, expected);
   assert.deepEqual(bindings.private.fixture.env, expected, 'Retained bindings keep the same private scheduler for later events');
   for (const [key, value] of Object.entries(caller)) assert.equal(process.env[key], value, 'Do not mutate the caller environment');
+  const events=(await readFile(join(harness.options.root,'state','fixture-service-events.jsonl'),'utf8')).trim().split('\n').map(JSON.parse);
+  assert.deepEqual(events.map(event=>event.kind),['run','stop','run','stop'],'Each finite action owns and closes one consumer');
+  assert.notEqual(events[0].pid,events[2].pid);
+  for(const event of events.filter(event=>event.kind==='run'))assert.deepEqual(event.libraries,[]);
 });
 
 test('preparation creates a forward Member and Requires before their consumer through public CLI arguments', async t => {
@@ -871,6 +911,8 @@ test('preparation creates a forward Member and Requires before their consumer th
   assert.deepEqual(consumer.requires, [bindings.private.objects.required.pageId]);
   assert.deepEqual(consumer.members, [bindings.private.objects.optional.pageId]);
   assert.equal(state.calls.some(args => args[3] === 'update'), false, 'An acyclic graph needs no second write phase');
+  const serviceEvents=(await readFile(join(harness.options.root,'state','fixture-service-events.jsonl'),'utf8')).trim().split('\n').map(JSON.parse);
+  assert.deepEqual(serviceEvents.map(event=>event.kind),['run','stop'],'All graph readbacks share one action-owned service');
   assert.equal(bindings.private.fixture.observedReadbacks.consumer.status, 'passed');
 });
 
@@ -965,6 +1007,9 @@ test('a failed current read after enabling cannot publish a body version', async
   assert.equal(bindings.private.objects.off.versions.A.snapshot_id, undefined);
   assert.equal(bindings.private.objects.off.versions.A.version_id, undefined);
   assert.equal((await json(harness.statePath)).records[0].enabled, true, 'The successful public mutation remains visible even though evidence acquisition failed');
+  const consumer=await json(join(harness.options.root,'state','fixture-service.json'));
+  assert.equal(consumer.stopped,true,'A failed readback must close its action-owned service');
+  assert.throws(()=>process.kill(consumer.pid,0),error=>error.code==='ESRCH');
 });
 
 

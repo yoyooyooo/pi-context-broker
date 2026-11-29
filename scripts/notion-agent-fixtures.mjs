@@ -8,6 +8,7 @@ import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'nod
 import { pathToFileURL } from 'node:url';
 import { validateAgentFixtureRecipe } from './notion-agent-scenarios.mjs';
 import { isAgentSourceHandoff } from './notion-agent-source-handoff.mjs';
+import { dailyObserverPreloadSource, startObservedConsumer } from './pi-host-observation.mjs';
 import { NATIVE_MAIN_EXACT_RESOURCES, agentFixtureCreateArgs, assertAgentFixtureImportCreation,
   agentFixtureRelationArgs as relationArgs, agentFixtureUsesNativeMarkdown } from './notion-agent-authoring.mjs';
 
@@ -42,6 +43,35 @@ function fixtureReferenceProtocol(context) {
 }
 
 const fixtureSkillId = (runId, object) => 'agent-workflow-' + runId + '-' + (object.identityKey ?? object.id);
+const consumerAction = Symbol('fixture-consumer-action');
+
+function beginConsumerAction(context) {
+  if (context[consumerAction]) return async () => {};
+  const owner = {}; context[consumerAction] = owner;
+  return async () => {
+    try { const service = await owner.started?.catch(() => undefined); await service?.close(); }
+    finally { delete context[consumerAction]; }
+  };
+}
+
+async function requireFixtureConsumer(context) {
+  const owner = context[consumerAction];
+  assert.ok(owner, 'Remote readback must belong to a finite fixture action');
+  owner.started ??= (async () => {
+    for (const [key, suffix] of [['NTN_SKILLS_HOME', 'state'], ['NTN_SKILLS_CONFIG_HOME', 'config'], ['NTN_SKILLS_CACHE_HOME', 'cache'], ['NTN_SKILLS_SCHEDULER_ROOT', 'scheduler']])
+      assert.equal(context.env[key], join(context.root, suffix), 'Fixture service roots must retain their declared ownership');
+    const directory = join(context.root, 'consumer-' + randomUUID()); await mkdir(directory, { mode: 0o700 });
+    await mkdir(context.env.NTN_SKILLS_CONFIG_HOME, { recursive: true, mode: 0o700 });
+    const configuration = join(context.env.NTN_SKILLS_CONFIG_HOME, 'consumer-service.json');
+    if (await exists(configuration)) assert.deepEqual(await json(configuration), { version: 1, libraries: [], observe_interval_ms: 300000, preparation_concurrency: 2 });
+    else await save(configuration, { version: 1, libraries: [], observe_interval_ms: 300000, preparation_concurrency: 2 });
+    const httpPreload = join(directory, 'http-observer.cjs');
+    await writeFile(httpPreload, dailyObserverPreloadSource({ directory, cliEntry: context.cli, serviceEntry: context.cli, ownerParentPid: process.pid }), { mode: 0o600, flag: 'wx' });
+    const environment = { ...process.env, ...context.env }; delete environment.NTN_SKILLS_DEV_ROOT;
+    return startObservedConsumer({ entry: context.cli, node: context.node, environment, libraries: [], directory, httpPreload });
+  })();
+  return owner.started;
+}
 const protectedShape = value => ({ pageId: value.row.id, properties: value.row.properties,
   files: value.files.map(row => ({ id: row.id, properties: row.properties })).sort((a, b) => a.id.localeCompare(b.id)),
   records: value.records.map(row => ({ id: row.id, properties: row.properties })).sort((a, b) => a.id.localeCompare(b.id)),
@@ -67,6 +97,7 @@ async function processCommand(file, args, { cwd, env, timeoutMs = 600000, binary
 /** Only public CLI actions assembled by this module are executable. No shell or command field is accepted. */
 async function cli(context, args, label, { allowedFailure } = {}) {
   assert.ok(id(label));
+  if (['read', 'list', 'files', 'export', 'prepare'].includes(args[0]) && !args.includes('--offline')) await requireFixtureConsumer(context);
   const started = clock(), path = join(context.root, 'commands', label + '-' + randomUUID() + '.json');
   const env = { ...process.env, ...context.env }; delete env.NTN_SKILLS_DEV_ROOT;
   const result = await processCommand(context.node, [context.cli, ...args], { cwd: context.root, env });
@@ -255,7 +286,7 @@ async function nativeMarkdownComparator(context) {
   const binding = { cli: await artifact(entry), manifest: await artifact(manifestPath), sdk: await artifact(sdkPath) };
   if (context.nativeMarkdownSdk) assert.deepEqual(binding, context.nativeMarkdownSdk, 'Selected fixture CLI/SDK build identity changed');
   const sdk = await import(pathToFileURL(sdkPath).href);
-  if (sdk.SDK_VERSION !== 3 || sdk.PACKAGE_VERSION !== manifest.version || typeof sdk.compareNativeMarkdown !== 'function')
+  if (sdk.SDK_VERSION !== 4 || sdk.PACKAGE_VERSION !== manifest.version || typeof sdk.compareNativeMarkdown !== 'function')
     throw fail('AGENT_FIXTURE_NATIVE_COMPARISON_UNAVAILABLE', 'The selected CLI SDK must export its current Native Markdown comparator.', { sdk: binding.sdk });
   context.nativeMarkdownSdk ??= binding;
   return sdk.compareNativeMarkdown;
@@ -514,6 +545,8 @@ async function listViews(context) {
 /** A complete owned filtered View is different from a failed or partial source observation. */
 export async function prepareAgentFilteredView(bindings) {
   const context = bindings.private.fixture; await assertOwnership(context);
+  const endConsumerAction = beginConsumerAction(context);
+  try {
   assert.equal(context.viewId, undefined, 'A fixture may own only one View');
   const before = await listViews(context);
   assert.ok(before.length > 0, 'Do not create a test View in a database without an existing user View');
@@ -539,6 +572,7 @@ export async function prepareAgentFilteredView(bindings) {
   context.view.receipt = await capture(context, join(context.root, 'readbacks', 'filtered-view-created.json'), { before, created, actual, after, filter, selection: listed.value, command: listed.artifact, at: clock() });
   await persist(bindings);
   return { id: created.id, status: 'passed', artifact: context.view.receipt };
+  } finally { await endConsumerAction(); }
 }
 
 async function cleanupFilteredView(context) {
@@ -698,6 +732,7 @@ export async function prepareAgentFixtures({ recipe, runId, root, libraryId, lib
       : { version };
     return captureReadback(bindings, alias, options);
   };
+  const endConsumerAction = beginConsumerAction(context);
   try {
     for (const object of recipe.objects) {
       const suffix = sha(runId).slice(0, 8), name = object.placement === 'builtin' ? object.name : object.name + '-' + suffix;
@@ -843,13 +878,14 @@ export async function prepareAgentFixtures({ recipe, runId, root, libraryId, lib
     }
     // Freeze versions only after every deferred relation is attached.
     for (const readback of finalReadbacks) await captureInitialReadback(readback.object, readback.version);
-    if (recipe.environment?.catalog === 'filtered-view') await prepareAgentFilteredView(bindings);
     await persist(bindings);
     return bindings;
   } catch (error) {
     await persist(bindings);
     await save(join(root, 'preparation-failed.json'), { code: error.code, message: error.message, details: error.details, at: clock() });
     throw error;
+  } finally {
+    await endConsumerAction();
   }
 }
 
@@ -1112,6 +1148,8 @@ async function injectFault(bindings, event, ownedStateRoot, runtimeEnv) {
 
 /** Finite control-plane events. RPC lifecycle events belong to the existing Pi runner. */
 export async function runAgentFixtureEvent(event, { bindings, bindingsPath, ownedStateRoot, runtimeEnv, runtimeCli }) {
+  const endConsumerAction = beginConsumerAction(bindings.private.fixture);
+  try {
   const context = agentFixtureObjectContext(bindings.private.fixture, event?.object); await assertOwnership(context);
   assert.ok(event && typeof event === 'object' && !Array.isArray(event));
   const allowed = {
@@ -1208,14 +1246,18 @@ export async function runAgentFixtureEvent(event, { bindings, bindingsPath, owne
     record.completed = clock(); await save(path, record); await persist(bindings, bindingsPath);
   }
   return { ...record, artifact: await artifact(path) };
+  } finally { await endConsumerAction(); }
 }
 
 export async function readAgentFixture(bindings, object, options = {}) {
+  const endConsumerAction = beginConsumerAction(bindings.private.fixture);
+  try {
   const { preserveBindings = false, ...readback } = options;
   assert.equal(typeof preserveBindings, 'boolean');
   const result = await captureReadback(bindings, object, readback);
   if (!preserveBindings) await persist(bindings);
   return result;
+  } finally { await endConsumerAction(); }
 }
 
 /** Cleanup only declared fixture ownership, after subject processes have exited. Keep all evidence. */
@@ -1223,6 +1265,8 @@ export async function cleanupAgentFixtures(bindings, { subjectExited, trash = '/
   assert.equal(subjectExited, true, 'Stop the owned subject before fixture cleanup');
   assert.equal(typeof preserveBindings, 'boolean');
   const context = bindings.private.fixture, ownership = await assertOwnership(context);
+  const endConsumerAction = beginConsumerAction(context);
+  try {
   assert.ok(isAbsolute(trash) && await exists(trash), 'A verified system Trash executable is required');
   const results = [], bindingsArtifacts = [];
   const persistCleanup = async () => {
@@ -1330,4 +1374,5 @@ export async function cleanupAgentFixtures(bindings, { subjectExited, trash = '/
   const path = join(context.root, 'cleanup-' + randomUUID() + '.json'); await save(path, { results, at: clock(), semantics: 'owned-fixture-teardown-not-product-repair', retainedEvidence, ...retained });
   if (!preserveBindings) await persist(bindings);
   return { results, artifact: await artifact(path), retainedEvidence, ...retained };
+  } finally { await endConsumerAction(); }
 }
