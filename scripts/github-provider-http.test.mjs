@@ -51,6 +51,7 @@ test('provider proof reads exact canonical capture refs for new or existing owne
   for (const legacy of [false, true]) {
     const { input } = await bindingFiles(undefined, legacy), proof = await loadGithubProviderBindings(input, library);
     assert.equal(proof.bindings[0].url, `https://api.github.com/repos/example/skills/git/blobs/${file.git_oid}`);
+    assert.equal(proof.bindings[0].raw_url, `https://raw.githubusercontent.com/example/skills/${'b'.repeat(40)}/skills/fixture/SKILL.md`);
     assert.equal(proof.bindings[0].main_file, 'fixed-main'); assert.equal(proof.files.length, 2);
     await verifyGithubProviderBindingFiles(proof);
     const config = { version: 1, scope: 'ordinary-pi-cache-reuse', brokerRoot: '/ordinary/broker', evidenceRoot: '/owned/output',
@@ -81,9 +82,9 @@ test('Source/body binding rejects missing or inconsistent original ownership, re
   await writeFile(evidence.path, 'changed'); await assert.rejects(verifyGithubProviderBindingFiles(proof));
 });
 
-function observations(proof, bodyText = content) {
+function observations(proof, bodyText = content, transport = 'api') {
   const expected = proof.bindings[0], file = expected;
-  const pid = 10, requestId = 'sdk:10:consume', url = expected.url;
+  const pid = 10, requestId = 'sdk:10:consume', url = transport === 'raw' ? expected.raw_url : expected.url;
   const record = { id: `skill://${expected.skill}?library=${library}`, kind: 'skill', locator: { ...parent(4), type: 'shared_skill',
     page_id: expected.page, library_id: library, skill_id: expected.skill } };
   const ref = `skill://${expected.skill}/SKILL.md?library=${library}&snapshot=s_fixed`;
@@ -107,7 +108,7 @@ function observations(proof, bodyText = content) {
     { phase: 'metrics', requestId, observed: true, complete: true, total_requests: 1 },
     { ...operation, phase: 'completed', status: 'completed', sdkStarted: true, errorCode: null, sourceMonotonicNs: '4000' },
     { phase: 'source_observer_end', pid, complete: true }] };
-  const raw = { pid, id: '10:1', origin: 'https://api.github.com', path: new URL(url).pathname,
+  const raw = { pid, id: '10:1', origin: new URL(url).origin, path: new URL(url).pathname,
     provider_url: url, method: 'GET', started_ms: 11 };
   const observed = [{ event: 'http_created', ...raw, monotonic_ns: '2000' },
     { event: 'http_start', ...raw, request_bytes: 0, request_sha256: hash('') },
@@ -130,6 +131,45 @@ test('actual classifier includes a uniquely bound GitHub body in baseline SDK an
   assert.equal(actual.request_id, null); assert.equal(actual.http_status, null); assert.equal(actual.request_kind, 'provider');
   assert.equal(actual.provider_binding.response_status, 200); assert.equal(actual.provider_binding.git_oid, file.git_oid);
   assert.equal(actual.provider_binding.page, page); assert.equal(actual.provider_binding.snapshot_id, 's_fixed');
+});
+
+test('raw GitHub uses the independently accepted commit and SDK-encoded source path', async () => {
+  const sourcePath = 'skills/目录 space?#%/SKILL.md';
+  const { input } = await bindingFiles(v => {
+    v.new_owner.content.source_path = sourcePath;
+    v.source.accepted.plan.base.source.files = [{ ...file, source_path: sourcePath, path: sourcePath }];
+  });
+  const proof = await loadGithubProviderBindings(input, library);
+  assert.equal(proof.bindings[0].raw_url,
+    `https://raw.githubusercontent.com/example/skills/${'b'.repeat(40)}/skills/%E7%9B%AE%E5%BD%95%20space%3F%23%25/SKILL.md`);
+  const result = classify(observations(proof, content, 'raw'));
+  assert.equal(result.sdk.length, 1); assert.equal(result.source.length, 1); assert.equal(result.unattributedHostHttp.length, 0);
+  assert.equal(result.sdk[0].attribution.provider_binding.raw_url, proof.bindings[0].raw_url);
+  assert.equal(result.sdk[0].attribution.provider_binding.git_oid, file.git_oid);
+  for (const [from, to] of [['/example/', '/foreign/'], ['b'.repeat(40), 'c'.repeat(40)],
+    ['/skills/', '/another/'], ['b'.repeat(40), 'main'], ['%20space', '%20different']]) {
+    const value = observations(proof, content, 'raw');
+    for (const row of value.observed.slice(0, 2)) {
+      row.path = row.path.replace(from, to); row.provider_url = row.provider_url.replace(from, to);
+    }
+    value.observed[2].provider_body.url = value.observed[2].provider_body.url.replace(from, to);
+    assert.throws(() => classify(value), /one complete independent/u);
+  }
+});
+
+test('one owner cannot hide failed or truncated attempts by switching between API and raw transports', async () => {
+  const { input } = await bindingFiles(), proof = await loadGithubProviderBindings(input, library);
+  for (const transport of ['api', 'raw']) {
+    for (const terminal of ['failed', 'truncated', 'complete']) {
+      const value = observations(proof, content, transport);
+      const other = observations(proof, content, transport === 'api' ? 'raw' : 'api');
+      const extra = structuredClone(other.observed.slice(0, 3)).map(row => ({ ...row, id: '10:other-transport' }));
+      if (terminal === 'failed') { extra[2].event = 'http_error'; delete extra[2].provider_body; }
+      if (terminal === 'truncated') extra[2].provider_body.complete = false;
+      value.observed.push(...extra);
+      assert.throws(() => classify(value), /ambiguous original GitHub|one complete independent/u);
+    }
+  }
 });
 
 test('GitHub attribution rejects absent, ambiguous, foreign, incomplete or unclosed evidence', async () => {
@@ -157,7 +197,7 @@ test('GitHub attribution rejects absent, ambiguous, foreign, incomplete or unclo
     f => { f.consumes[1].value.entries[0].source_body.ref = 'another'; },
     f => { f.consumes[1].value.entries[0].manifest.files[0].bytes++; },
     f => { f.consumes[1].value.entries[0].manifest.files[0].mode = '120000'; },
-    f => { f.proof.bindings[0].url = f.proof.bindings[0].url.replace('/example/', '/another/'); },
+    f => { for (const key of ['url', 'raw_url']) f.proof.bindings[0][key] = f.proof.bindings[0][key].replace('/example/', '/another/'); },
     f => { f.proof.bindings[0].git_oid = 'c'.repeat(40); },
     f => { f.observed.push(...structuredClone(f.observed.slice(0, 3)).map(row => ({ ...row, id: '10:2' }))); },
     f => { f.observed.push({ ...f.observed[0], id: '10:failed' }, { ...f.observed[2], id: '10:failed', event: 'http_error' }); },
@@ -167,9 +207,10 @@ test('GitHub attribution rejects absent, ambiguous, foreign, incomplete or unclo
     f => { f.source.events.splice(3, 0, { ...f.source.events[2], attempt: 2 }); f.source.events[4].total_requests = 2; },
     f => { f.consumes[1].value.preparation.nodes.push(structuredClone(f.consumes[1].value.preparation.nodes[0])); },
   ];
-  for (const [index, change] of changes.entries()) {
-    const value = structuredClone(observations(proof)); change(value);
-    assert.throws(() => classify(value), undefined, `rejection ${index}`);
+  for (const transport of ['api', 'raw']) for (const [index, change] of changes.entries()) {
+    const value = structuredClone(observations(proof, content, transport));
+    change(value);
+    assert.throws(() => classify(value), undefined, `${transport} rejection ${index}`);
   }
 });
 
@@ -195,7 +236,7 @@ test('different independently bound Required Main blobs may overlap without conc
     v.source.skills_relation.page_ids.push(uuid(8)); v.source.accepted.plan.base.source.files.push(secondFile);
   });
   const proof = await loadGithubProviderBindings(input, library), value = observations(proof);
-  const second = observations({ ...proof, bindings: [proof.bindings[1]] }, secondBody);
+  const second = observations({ ...proof, bindings: [proof.bindings[1]] }, secondBody, 'raw');
   value.consumes[1].value.preparation.nodes.push(second.consumes[1].value.preparation.nodes[0]);
   value.consumes[1].value.entries.push(second.consumes[1].value.entries[0]);
   value.source.events.splice(3, 0, { ...second.source.events[2], attempt: 2 }); value.source.events[4].total_requests = 2;
@@ -216,21 +257,26 @@ test('passive GitHub observer preserves real consumer bytes and bounded raw/deco
     new Function('require',${JSON.stringify(preload)})(require);
     const marker='UNRECORDED_GITHUB_BODY_完整正文',small=Buffer.from(marker.repeat(32)),large=Buffer.alloc(16*1024*1024+1,65);
     const hash=b=>crypto.createHash('sha256').update(b).digest('hex');
-    const cases=['identity','gzip','deflate','br','unknown','truncated','decoded-limit','raw-limit','json-wrapper','query','foreign-origin'];
+    const cases=['identity','gzip','deflate','br','unknown','truncated','decoded-limit','raw-limit','json-wrapper','query','foreign-origin',
+      'raw-identity','raw-gzip','raw-deflate','raw-br','raw-truncated','raw-branch','raw-query','raw-encoded-path','raw-encoded-slash'];
     let index=0;const originals=[],consumed=[];
     const server=http.createServer((req,res)=>{
-      const name=cases[index++],body=name==='decoded-limit'||name==='raw-limit'?large:name==='json-wrapper'?Buffer.from(JSON.stringify({sha:'a'.repeat(40),encoding:'base64',content:small.toString('base64')})):small;
-      const encoding=name==='decoded-limit'||name==='truncated'?'gzip':['identity','gzip','deflate','br','unknown'].includes(name)?name:'identity';
+      const name=cases[index++],kind=name.startsWith('raw-')&&name!=='raw-limit'?name.slice(4):name;
+      const body=kind==='decoded-limit'||kind==='raw-limit'?large:kind==='json-wrapper'?Buffer.from(JSON.stringify({sha:'a'.repeat(40),encoding:'base64',content:small.toString('base64')})):small;
+      const encoding=kind==='decoded-limit'||kind==='truncated'?'gzip':['identity','gzip','deflate','br','unknown'].includes(kind)?kind:'identity';
       let raw=encoding==='gzip'?zlib.gzipSync(body):encoding==='deflate'?zlib.deflateSync(body):encoding==='br'?zlib.brotliCompressSync(body):body;
-      if(name==='truncated')raw=raw.subarray(0,raw.length-8);
+      if(kind==='truncated')raw=raw.subarray(0,raw.length-8);
       originals.push({name,encoding,raw_bytes:raw.length,raw_sha256:hash(raw),bytes:body.length,sha256:hash(body)});
       res.writeHead(200,{'content-encoding':encoding,'content-type':'text/plain','x-unrecorded':'UNRECORDED_HEADER'});res.end(raw);
     });
     (async()=>{await new Promise(r=>server.listen(0,'127.0.0.1',r));
       const agent=new client.Agent({connect:(options,callback)=>{const socket=net.connect(server.address().port,'127.0.0.1');socket.once('connect',()=>callback(null,socket));socket.once('error',callback);return socket;}});
-      try{for(const name of cases){const origin=name==='foreign-origin'?'https://unrelated.example':'https://api.github.com';
-        const response=await retainedFetch(origin+'/repos/example/skills/git/blobs/'+ 'a'.repeat(40)+(name==='query'?'?private=UNRECORDED_QUERY':''),{dispatcher:agent});
-        try{const body=Buffer.from(await response.arrayBuffer());consumed.push({name,bytes:body.length,sha256:hash(body)});}catch(error){if(name!=='truncated')throw error;consumed.push({name,failed:true});}
+      try{for(const name of cases){const raw=name.startsWith('raw-')&&name!=='raw-limit';
+        const origin=name==='foreign-origin'?'https://unrelated.example':raw?'https://raw.githubusercontent.com':'https://api.github.com';
+        const sourcePath=name==='raw-encoded-path'?'skills/'+encodeURIComponent('目录 space?#%')+'/SKILL.md':name==='raw-encoded-slash'?'skills%2Ffixture/SKILL.md':'skills/fixture/SKILL.md';
+        const path=raw?'/example/skills/'+(name==='raw-branch'?'main':'b'.repeat(40))+'/'+sourcePath:'/repos/example/skills/git/blobs/'+ 'a'.repeat(40);
+        const response=await retainedFetch(origin+path+(['query','raw-query'].includes(name)?'?private=UNRECORDED_QUERY':''),{dispatcher:agent});
+        try{const body=Buffer.from(await response.arrayBuffer());consumed.push({name,bytes:body.length,sha256:hash(body)});}catch(error){if(!['truncated','raw-truncated'].includes(name))throw error;consumed.push({name,failed:true});}
       }}finally{await agent.close();await new Promise(r=>server.close(r));}
       if(client.fetch!==retainedFetch||globalThis.fetch!==retainedGlobalFetch)throw Error('Fetch changed');
       fs.writeFileSync(${JSON.stringify(join(directory, 'consumer.json'))},JSON.stringify({originals,consumed,fetch_unchanged:true}),{flag:'wx'});
@@ -243,17 +289,17 @@ test('passive GitHub observer preserves real consumer bytes and bounded raw/deco
     completed_at: new Date().toISOString(), code: childResult.status, signal: childResult.signal, error: childResult.error?.message ?? null });
   assert.equal(childResult.status, 0, childResult.stderr.toString()); assert.equal(childResult.signal, null);
   const consumer = JSON.parse(await readFile(join(directory, 'consumer.json'), 'utf8')), rows = await observedRows(observation);
-  const ends = rows.filter(row => row.event === 'http_end'); assert.equal(ends.length, 11);
-  for (let i = 0; i < 4; i++) {
+  const ends = rows.filter(row => row.event === 'http_end'); assert.equal(ends.length, 20);
+  for (const i of [0, 1, 2, 3, 11, 12, 13, 14, 18]) {
     const expected = consumer.originals[i], actual = ends[i].provider_body;
     assert.equal(actual.complete, true);
     for (const key of ['encoding', 'raw_bytes', 'raw_sha256', 'bytes', 'sha256']) assert.equal(actual[key], expected[key]);
     assert.equal(consumer.consumed[i].sha256, actual.sha256);
   }
-  for (const i of [4, 5, 6, 7]) assert.equal(ends[i].provider_body.complete, false);
+  for (const i of [4, 5, 6, 7, 15]) assert.equal(ends[i].provider_body.complete, false);
   assert.equal(ends[8].provider_body.complete, true);
   assert.notEqual(ends[8].provider_body.sha256, ends[0].provider_body.sha256, 'JSON wrappers cannot impersonate raw Source bodies');
-  assert.equal(ends[9].provider_body, undefined); assert.equal(ends[10].provider_body, undefined);
+  for (const i of [9, 10, 16, 17, 19]) assert.equal(ends[i].provider_body, undefined);
   assert.equal(rows.find(row => row.event === 'http_observer_end').complete, true);
   assert.ok(!JSON.stringify(rows).includes('UNRECORDED_'), 'No payload, arbitrary header or query is persisted');
 });

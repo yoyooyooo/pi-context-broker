@@ -127,8 +127,21 @@ function installPassiveObserver(config, identifyPackageEntry) {
   };
   const bodyLimit = 16 * 1024 * 1024;
   const bodyIdOrigins = new Set(config.responseRequestIdBodyOrigins ?? ['https://api.notion.com']);
-  const githubBlob = url => url.origin === 'https://api.github.com' && !url.username && !url.password && !url.search && !url.hash
-    && /^\/repos\/[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+\/git\/blobs\/[a-f0-9]{40}$/u.test(url.pathname);
+  const githubBlob = url => {
+    if (url.username || url.password || url.search || url.hash) return false;
+    if (url.origin === 'https://api.github.com')
+      return /^\/repos\/[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+\/git\/blobs\/[a-f0-9]{40}$/u.test(url.pathname);
+    if (url.origin !== 'https://raw.githubusercontent.com'
+      || !/^\/[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+\/[a-f0-9]{40}\/.+$/u.test(url.pathname)) return false;
+    // Match the SDK's per-segment encodeURIComponent path and fixed commit.
+    // Branch URLs, encoded separators and arbitrary query strings stay outside.
+    try {
+      return url.pathname.split('/').slice(4).every(part => {
+        const decoded = decodeURIComponent(part);
+        return decoded && !['.', '..'].includes(decoded) && !/[\\/]/u.test(decoded) && encodeURIComponent(decoded) === part;
+      });
+    } catch { return false; }
+  };
   const validRequestId = value => typeof value === 'string' && /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/iu.test(value);
   const structuralPath = pathname => config.library && (pathname === '/v1/pages/' + config.library
     || pathname === '/v1/blocks/' + config.library + '/children'
