@@ -27,7 +27,7 @@ fresh 普通 Pi 必须读回实际 `read` 的 `sourceInfo`、完整说明与 sch
 
 ## 验证范围
 
-使用实际 Pi 1.6 registry 和工具调度验证：compact-only 保留 builtin `read`；compact/Broker 两种顺序保留 Broker 的完整合同；已有第三方 `read` 的 owner、schema 与执行次数保持不变。单路径、批量和拒绝输入沿真实注册的执行入口验证，不发送模型请求。
+使用实际 Pi 1.6 CLI、registry 和工具调度验证：compact-only 保留 builtin `read`；compact/Broker 两种顺序保留 Broker 的完整合同；已有第三方 `read` 的 owner、schema 与执行次数保持不变。单路径、批量和拒绝输入经过安装版 provider serializer 与本地受控 HTTP 响应，再由真实宿主执行。
 
 实际注册与受控派发入口（`--library`/`--skill-ref` 指向有 `references/eligibility.md`、`references/tables/regions.json` 和 `references/tables/caps.json` 的既有测试语料）：
 
@@ -35,7 +35,9 @@ fresh 普通 Pi 必须读回实际 `read` 的 `sourceInfo`、完整说明与 sch
 node scripts/compat/pi-compact-ui/verify-dispatch.mjs --pi-root /absolute/pi-package --compact-package /absolute/derived-package --broker-package /absolute/latest-broker-package --output /absolute/new-owned-dispatch-evidence --library TEST_LIBRARY_UUID --skill-ref 'skill://TEST_SKILL?library=TEST_LIBRARY_UUID'
 ```
 
-该入口使用全新私有配置、缓存和内存 session，读取指定测试 Library，不写远端。它沿 Pi 公开 `runToolCall` 经过实际注册、参数验证、before/after hook 和执行器，检查两种装载顺序、builtin 与第三方所有权；模型 stream 被禁用并计数为零。结果是受控调用证据，不能写成自然模型测试或日用采用。
+该入口使用独占 HOME、配置、Store 和持久会话，启动所选 Broker 包内配对 CLI 的消费服务，通过实际 Pi CLI RPC 检查两种装载顺序、builtin 与第三方所有权。Notion 凭据取自显式 `NOTION_API_TOKEN`；受控源可通过 `NOTION_API_BASE_URL` 指定。服务没有配置后台 Default Library，只为指定测试内容执行按需读取，不写远端。
+
+每次调用由 loopback provider 给出固定工具响应，经过安装版 serializer、参数验证、before/after hook 和执行器。回执保留实际 registry、provider 请求、RPC 事件、会话文件及服务进程的停止记录，provider 请求按实计数。结果属于受控调用证据，不能写成自然模型测试或日用采用。
 
 使用实际 `ToolExecutionComponent` 和 `Container` 验证分组，而非只检查空 renderer：pending、success、error，折叠和展开，普通和窄宽度，两种 resolver 顺序都应每条 read 只出现一行、正文只出现一次，批量显示文件数。
 
