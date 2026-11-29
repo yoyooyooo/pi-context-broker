@@ -6,7 +6,7 @@
 
 Notion 管理最新内容。CLI/core 持有唯一真实文件 Store、完整包与引用，独立用户服务拥有远端观察和安装。Default 资格是 Enabled 且 Default Context 且 kind 不是 prompt，包含 router。服务完成根与全部 Requires 的真实文件后，原子发布本地视图 V 和受管软链 S。业务 Default-off 撤下目录，不释放已接纳会话的固定引用。
 
-Broker 只读取本地 V。它不启动远端刷新计时器，不写正文副本、stub 或第二份候选事实。Pi 接收 core Store 的真实路径。受管 S 不再作为另一份 Pi 发现输入；普通本地 Skill 保留自己的来源。显式 `notion_list(view=...)` 仍是一次远端查询，不能改变 Default 权威。
+Broker 只读取本地 V。它不启动远端刷新计时器，不写正文副本、stub 或第二份候选事实。Pi 接收 core Store 的真实路径。受管 S 不再作为另一份 Pi 发现输入；普通本地 Skill 保留自己的来源。显式 View 查询经 CLI/SDK 服务接口执行，不能改变 Default 权威。
 
 ## 接纳边界
 

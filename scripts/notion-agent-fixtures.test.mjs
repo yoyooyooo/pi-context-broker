@@ -21,10 +21,11 @@ async function writeFixtureCLI(path, source) {
   const service = `
 if(process.argv[2]==='service'){
   const assert=(await import('node:assert/strict')).default;
-  const {readFile,writeFile,appendFile,mkdir}=await import('node:fs/promises');
+  const {readFile,writeFile,appendFile,mkdir,rename}=await import('node:fs/promises');
   const {join}=await import('node:path');
   const root=process.env.NTN_SKILLS_HOME;await mkdir(root,{recursive:true});
   const file=join(root,'fixture-service.json'),events=join(root,'fixture-service-events.jsonl');
+  const publish=async value=>{const pending=file+'.pending-'+process.pid;await writeFile(pending,JSON.stringify(value));await rename(pending,file);};
   const old=await readFile(file,'utf8').then(JSON.parse,error=>{assert.equal(error.code,'ENOENT');return null;});
   let result;
   if(process.argv[3]==='status'){
@@ -33,11 +34,14 @@ if(process.argv[2]==='service'){
   }else if(process.argv[3]==='run'){
     const configuration=JSON.parse(await readFile(join(process.env.NTN_SKILLS_CONFIG_HOME,'consumer-service.json'),'utf8'));
     assert.deepEqual(configuration.libraries,[]);assert.ok(!old||old.stopped);
-    await writeFile(file,JSON.stringify({pid:process.pid,stopped:false}));
-    await appendFile(events,JSON.stringify({kind:'run',pid:process.pid,libraries:configuration.libraries})+'\\n');
     const lifetime=setInterval(()=>{},1000);
-    try{await new Promise(done=>process.once('SIGTERM',done));}finally{clearInterval(lifetime);}
-    await writeFile(file,JSON.stringify({pid:process.pid,stopped:true}));result={ok:true};
+    const stopped=new Promise(done=>process.once('SIGTERM',done));
+    try{
+      await publish({pid:process.pid,stopped:false});
+      await appendFile(events,JSON.stringify({kind:'run',pid:process.pid,libraries:configuration.libraries})+'\\n');
+      await stopped;
+    }finally{clearInterval(lifetime);}
+    await publish({pid:process.pid,stopped:true});result={ok:true};
   }else if(process.argv[3]==='stop'){
     assert.ok(old&&!old.stopped);process.kill(old.pid,'SIGTERM');
     await appendFile(events,JSON.stringify({kind:'stop',pid:old.pid})+'\\n');result={ok:true};
@@ -592,6 +596,33 @@ test('projection trash keeps the original unknown outcome when exact readback is
     assert.equal(calls.filter(call => call.method === 'PATCH' && call.path.endsWith('/' + targetId)).length, 1);
     assert.equal(calls.filter(call => call.method === 'PATCH').length, target === 'block' ? 1 : 3, 'Do not continue the remaining trash steps');
   });
+});
+
+test('author service status sees only complete ownership markers during publication', async t => {
+  const { root, bindings } = await projectionTrashHarness(t, { target: 'page', mode: 'wrong-id' });
+  const preload = join(root, 'slow-service-marker.cjs'), windows = join(root, 'marker-publication-windows.jsonl');
+  await writeFile(preload, `
+const fs=require('node:fs/promises'),{basename}=require('node:path'),{syncBuiltinESMExports}=require('node:module');
+const original=fs.writeFile;
+fs.writeFile=async function(path,content,...options){
+  if(typeof path==='string'&&basename(path).startsWith('fixture-service.json')){
+    await original(path,'',...options);
+    await fs.appendFile(${JSON.stringify(windows)},JSON.stringify({pid:process.pid,path})+'\\n');
+    await new Promise(done=>setTimeout(done,200));
+  }
+  return original(path,content,...options);
+};
+syncBuiltinESMExports();
+`);
+  bindings.private.fixture.env.NODE_OPTIONS = '--require=' + JSON.stringify(preload);
+  await assert.rejects(runAgentFixtureEvent({ kind: 'trash-projection', object: 'selected' }, { bindings }), error =>
+    error.code === 'AGENT_FIXTURE_NOTION_TRANSPORT' && error.details.outcome === 'unknown-no-automatic-replay');
+  const exercised = (await readFile(windows, 'utf8')).trim().split('\n').map(JSON.parse);
+  assert.equal(exercised.length, 2, 'Both startup and shutdown marker publication windows ran');
+  assert.ok(exercised.every(row => row.path !== join(root, 'state', 'fixture-service.json')));
+  const stopped = await json(join(root, 'state', 'fixture-service.json'));
+  assert.equal(stopped.stopped, true);
+  assert.throws(() => process.kill(stopped.pid, 0), error => error.code === 'ESRCH');
 });
 
 test('projection trash rejects foreign or incomplete confirmation identities', async t => {
