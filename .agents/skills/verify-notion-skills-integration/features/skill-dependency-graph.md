@@ -10,4 +10,4 @@
 
 当前Source贡献的相对链接需要明确映射。跨Skill根路径不能使用旧source_projection/upstream规则猜测；本地固定文件不提供远端历史恢复。作者治理在CLI验证领域负责，Broker只消费其当前身份和失效结果。
 
-[请求成本](request-engine.md) 与 [内容唯一性](../../verify-context-broker/features/context-once.md) 使用实际请求和serializer观察。成功目录、一次use或合成图不得替代真实Pi、模型或UI结果；OMP/Tern延期，原生终端本轮未验收。
+[请求成本](request-engine.md) 与 [内容唯一性](../../verify-context-broker/features/context-once.md) 使用实际请求和serializer观察。成功目录、一次use或合成图不得替代真实Pi、模型或UI结果；OMP/Tern延期，原生终端沿现役 Pi PTY 留独立证据。

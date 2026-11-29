@@ -14,4 +14,4 @@ T16/T17 使用同进程有限事件：采用 A、真实发布 B 并读回、普�
 
 将业务结果、硬合同和效率分别报告。第一份失败、修复、新实例复验和留出变体独立保留；错误来源、混版、缺 Required、只读写入或外部扫尾不能被最终正确措辞掩盖。case 是声明 C/T 的实际切片，不把局部结果扩成整个合同或所有模型的保证。
 
-受控 Pi/provider 场景继续验证工具与 serializer 边界，见 [context-once](context-once.md)。现有 notion-integration-model / notion-consumer-model 只保留被实际观察复用的 observer。受控结果不代填自然层；未运行则记 not_run。原生终端专项、OMP/Tern 本轮仍不由 RPC 或源码通过推断。
+受控 Pi/provider 场景继续验证工具与 serializer 边界，见 [context-once](context-once.md)。保留被当前 daily candidate 复用的 `notion-skill-graph-model-evidence.mjs` 观察器；旧独立 graph-model、model-cache 和 baseline 矩阵已退役。受控结果不代填自然层，未运行则记 not_run。原生终端使用现役 Pi PTY 的实际证据，OMP/Tern 不由 RPC 或源码通过推断。

@@ -58,7 +58,7 @@ smart-current 核实际取消、429 和 SDK failed/cancelled 原件，以及每�
 
 ## 共享 Notion 缓存
 
-SDK/core 拥有持久 current evidence、远端 metadata、当前资格与固定文件；Broker 的目录 stub 是可丢弃阅读投影。完整 cache 命中保留原 validated_at；成功 metadata 复核单独记本次证据时间，不按投影写入时间续租。Source、credential、store、View 与 scope 隔离，失败、取消和迟到结果都不能延长新鲜度或覆盖更新观测。
+SDK/core 拥有持久 current evidence、远端 metadata、当前资格与固定文件；用户服务发布完整本地 V，Broker 只接纳真实文件路径，不写 stub 或正文副本。完整 cache 命中保留原 validated_at；成功 metadata 复核单独记本次证据时间，不按投影写入时间续租。Source、credential、store、明确远端查询 selection 与 scope 隔离，失败、取消和迟到结果都不能延长新鲜度或覆盖更新观测。
 
 已观察到变化即阻断旧 current，后续 unknown、timeout 或 429 不恢复旧资格。Core 在一次最终读集中同时检查 root 与全部 Requires 的事实 epoch、权限和退休状态；Broker 消费这个结果并保留原 ticket、scope、会话 pin 与完整交付守卫，不复制第二份 current evidence。
 同 scope 跨进程、late return、重复 unchanged、Files/Contributions 完整集合、旧 observation 升级与损坏对象，沿配对 CLI current-lifecycle 与实际 SQLite/SDK 测试核对；这些具体存储回归不能代填上述 host 结果。精确 24 小时全文期限由 CLI 受控时钟覆盖；宿主成本沿上面的显式私有正文年龄样本观察，不修改日用库或把构造时间当作真实经过时间。
@@ -67,10 +67,10 @@ SDK/core 拥有持久 current evidence、远端 metadata、当前资格与固定
 
 ## 会话恢复
 
-fork/branch/resume 只恢复当前分支合法绑定；压缩后若只剩标记/摘要，不能视为全文仍在。新选择要在完整 acquisition 后替换。标量/批量资源固定同一 scope、owner 和 snapshot；精确路径和字节 hash 每次消费保持验证。
+fork/branch/resume 只恢复当前分支合法绑定。新实例须为完整固定根与 Requires reserve/commit 引用，即使历史全文证明有效也不能省略；只有匹配该 reservation 的成功提交才算接纳。取消、会话切换或迟到结果不得提交旧候选，固定文件缺失不能改选 latest。压缩后若只剩标记/摘要，不能视为全文仍在。新选择要在完整 acquisition 后替换。标量/批量资源固定同一 scope、owner 和 snapshot；精确路径和字节 hash 每次消费保持验证。
 
 `STATE_CUTOVER_REQUIRED` 透传原错误码，并提示新的 `NTN_SKILLS_HOME`；旧 sync/upstream config另用新的 `NTN_SKILLS_CONFIG_HOME`。state.sqlite 不在 cacheDir，换 cache目录不能完成断代。不删除用户旧状态来制造成功。
 
 ## 实际层级
 
-独立包 current HTTP 验缓存、身份和取消；实际 Pi 生命周期必须观察真实公开动作与最终正文；真实 Notion 编辑和模型结果在 AH-1197/AH-637/AH-1198 单列。没有跨宿主、原生终端或真实模型结果时记 `not_run`，OMP/Tern 延期。
+独立包 current HTTP 验缓存、身份和取消；实际 Pi 生命周期必须观察真实公开动作与最终正文；真实 Notion 编辑、三机日用和模型结果在 AH-1370 单列，旧 Issue 只保留历史范围。没有跨宿主、原生终端或真实模型结果时记 `not_run`，OMP/Tern 延期。

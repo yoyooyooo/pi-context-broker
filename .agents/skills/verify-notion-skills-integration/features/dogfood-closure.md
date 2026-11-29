@@ -4,7 +4,7 @@
 
 ## 单轨边界
 
-Notion展示最新正文，CLI消费current身份。远端目录用 `skill://` 表达稳定身份，`shared_skill` 只区分 Notion adapter；原始UUID/URL可以作为输入，但不接受旧locator自动等价。普通消费SDK v3恒零语义写入，旧`readOnly`参数在I/O前拒绝。`source.command`、retention/adoption、历史Publication和旧导出回退均不能恢复。
+Notion展示最新正文，CLI消费current身份。远端目录用 `skill://` 表达稳定身份，`shared_skill` 只区分 Notion adapter；原始UUID/URL可以作为输入，但不接受旧locator自动等价。普通消费SDK 4恒零语义写入，旧`readOnly`参数在I/O前拒绝。`source.command`、retention/adoption、历史Publication和旧导出回退均不能恢复。
 
 管理负责完整Files/Records与当前operation，未结清操作不重放未知写。消费负责完整目录、精确Source/scope/owner/File、当前权限与固定本地字节。状态和实现守卫沿 [consumer-state](../../verify-notion-consumer-state/SKILL.md)，作者操作沿CLI原有领域Skill。
 
@@ -22,4 +22,4 @@ Notion展示最新正文，CLI消费current身份。远端目录用 `skill://` �
 
 来源metadata/body/resource、实际HTTP、provider正文和模型usage按 [成本地图](skill-consumption-cost.md) 分开。unknown不填零，失败不改判。当前无版本管理/证据冗余平台；必要请求诊断和原输入由原助手产生并保留。
 
-只操作明确属于本轮的输入、输出和进程。保留用户会话、配置和未结清Store；临时目录经系统Trash处理，不永久删除。OMP/Tern延期，原生终端菜单专项本轮未验收，不能从RPC或包成功推断UI成绩。
+只操作明确属于本轮的输入、输出和进程。保留用户会话、配置和未结清Store；临时目录经系统Trash处理，不永久删除。OMP/Tern延期。原生终端菜单以现役 Pi PTY 实际运行另留证据，不能从RPC或包成功推断UI成绩。

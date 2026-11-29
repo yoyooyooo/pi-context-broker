@@ -1,6 +1,6 @@
 ---
 name: verify-notion-consumer-state
-description: "维护和验证 Notion 消费者的当前资格、缓存原始验证时间、请求顺序、取消与会话代次，以及 Library 的 branch/turn 绑定、固定 root＋Requires 选择、完整正文交付、provider 接受、turn 完成和公开投影回执。修改这些状态、实际守卫、有限模型或验证入口时使用。"
+description: "维护和验证 Notion 消费者的当前资格、请求顺序、取消、Library branch/turn 绑定、本地 V 的独立输入接纳、Pi 单一原生 registry、候选预约到会话引用、固定 root＋Requires、完整正文及 provider/turn/公开投影回执。修改这些状态、实际守卫、有限模型或验证入口时使用。"
 ---
 
 # Verify Notion Consumer State
@@ -17,6 +17,7 @@ description: "维护和验证 Notion 消费者的当前资格、缓存原始验�
 | 旧会话固定恢复、缺失闭包隔离、继续提问 | session-recovery、index restoreActive、host-skills 最终交付守卫 | RecoveryClosure |
 | Library 选择、turn 固定目标、迟到目录与旧 pin | branch selection、turn admission、SDK/CLI scope、metadata publication | LibrarySession |
 | 候选快照发布、下拉关闭意图和稳定高亮 | completion-candidates、dollar、pi-dollar-editor；input receipt 是消费的独立边界 | MenuPublication |
+| 本地 V 接纳、统一原生目录、预约到会话引用 | host-skills、pi-local-catalog、notion-sdk；服务持有远端工作和 Store | LocalCatalogAdmission |
 | 本地既有选择、namespace、发现完整度与匹配数 | index.discoverInputMembers、completion-candidates.matchSourceMemberCandidate | SourceMemberSelection |
 
 `coverage.json` 是各套件唯一 cases 与 expected_rules 清单。名为 current 的旧缺陷配置是故意保留的负例，不是当前实现结论。本地固定 pin 不承诺远端历史恢复。
@@ -49,7 +50,7 @@ CONSUMER_MUTATION_PARENT="$(mktemp -d /tmp/consumer-guard.XXXXXX)"
 node scripts/check-consumer-state-mutations.mjs --out "$CONSUMER_MUTATION_PARENT/mutation" --case public-projection-ack
 ```
 
-mutation 输出目录本身须不存在。按实际变化选择 `FreshnessPublication`、`SelectionGraph`、`DeliveryBoundary`、`RecoveryClosure`、`LibrarySession`、`MenuPublication` 或 `SourceMemberSelection`，不复制工具内部参数。模型 runner 生成 Mermaid/report/TLC；需要展示图时依照 [图形产物复现](../../../docs/formal-verification-maintenance.md#图形产物定位与复现)，只渲染本次真实生成的图。
+mutation 输出目录本身须不存在。按实际变化从上述表格选择模型，不复制工具内部参数。模型 runner 生成 Mermaid/report/TLC；需要展示图时依照 [图形产物复现](../../../docs/formal-verification-maintenance.md#图形产物定位与复现)，只渲染本次真实生成的图。
 
 T01 涉及缓存、变化证据、TTL、库选择、启动/SDK 次序或会话复用时，必须交接 [新进程缓存验证](../verify-notion-skills-integration/features/session-cache-recovery.md#新进程复用) 的 `http-warm-restart`、`http-warm-directory-expired`、`http-smart-revalidate` 和 `http-smart-current`，随后复验普通安装。Core 持有跨进程事实 epoch、完整集合、权限/退休记录和最终全闭包读集；Broker 消费其准入结果，保持 ticket、scope、原 pin 与完整交付守卫。metadata unchanged 不独立证明整图可用，known dirty 遇到 unknown 不恢复旧资格。这里的模型、SDK 或 hooks 只证明对应状态守卫，不能代填新 PID/session、全部 HTTP、准确的 snapshot/校验时间与实际 provider 全文的 host 结果。
 
@@ -70,6 +71,8 @@ ExtensionRunner 的 context clone。未提供宿主直接失败，不能将缺�
 - 恢复失败走 `RecoveryClosure` 与 `session-recovery.test.ts`。有限模型检查三次提问和完整闭包；真实回放另核整轮 30 秒恢复预算、失败退避和不合作的迟到 producer。它们不证明 UI 输入或模型任务完成。
 - Library 切换沿 `LibrarySession`。分开 branch default、已接纳 turn、完整 ref 的单次目标、目录 ticket 和旧 pin owner；不要把选择 B 当成取消 A 的全局 generation。实际回放必须包含失败切换、A 迟到目录、同名跨库对象、branch/rewind/resume、后续 turn 取 B 及旧 A pin 保留。CLI 根页面/四表/pending 的物理校验仍归 CLI LibraryLifecycle。
 - 菜单沿 `MenuPublication`，分别检查快照准入、实际下拉更新、接受和 Esc。模型只有固定 scope 的 A/B、一次缓存和刷新、一次用户结束意图；缺项撤下、跨库、非合作 Promise 和毫秒时延由实际 Editor 与宿主回放核对。输入归属使用 `InputReceipt`，不能从 AbortSignal 或下一草稿重建。
+- 本地接纳沿 `LocalCatalogAdmission`。服务发布 V 与 Pi 接纳 V 分开；下一独立输入在原生命令展开前预约并原子替换同一 loader。运行中 steering/follow-up/retry 在 `agent_settled` 前保留原目录；`agent_end` 不代表独立请求边界。核实际并发 preflight、命令/get_commands/补全/模型路径一致、S 重复入口移除、idle/handled 不 pin、过期预约拒绝及迟到结果释放。原生展开的完整 root 必须由真实 receipt 认领，Requires 只补未交付成员；普通 read 指向唯一 Store 实路径。Store 并发、服务恢复和引用回收归配对 CLI 模型；此处不能代填。
+- bridge 入口变化须交接实际 Pi 启动与已有会话首次 `/reload` 回放，核旧 handlers 退出、会话历史保留和新原生命令交付。形式模型没有 bundle 构造器或热加载语义；按 references/contracts.md 的真实控制入口和会话重开边界执行。
 - Source 首引用沿 `SourceMemberSelection`，分别检查已有本地选择、真实 namespace、complete/partial 和 0/1/多个匹配。partial 不能成为确定缺失、唯一或歧义结论，也不能获得管理准入。三个删守卫负例必须出现声明的真实 TLC 反例；同名 local/Notion、可见 warning、0 management 和完整正文仍用实际 host/集成回放核对。
 
 入口指令改变后，将作者实跑与冷启动评估分开。独立 agent 只取得任务、本 Skill 和必要工具配置，按所选切片执行；未做时记录 `instruction_evaluation:not_run`，不把作者结果或结构检查当成独立使用成功。

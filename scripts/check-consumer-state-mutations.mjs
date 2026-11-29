@@ -7,15 +7,39 @@ import { createHash } from "node:crypto";
 
 const cases = [
   {
+    "name": "restored-proof-references",
+    "file": "src/session-recovery.ts",
+    "old": "if (!missing.length && !options.retain) { deferred.delete(groupKey); continue; }",
+    "replacement": "if (!missing.length) { deferred.delete(groupKey); continue; }",
+    "test": "session-recovery.test.ts",
+    "pattern": "resuming valid delivered instructions retains their exact complete closure without repeating body work",
+    "properties": [],
+    "concrete_obligations": [
+      "A new process or resumed session with valid historical delivery proof must reserve and commit its exact live root and Requires files before provider delivery. Proof reuse may skip body materialization but never reference acquisition. RecoveryClosure models body completeness, not the persistent Store reference owner; this is a concrete lifecycle obligation."
+    ]
+  },
+  {
+    "name": "restored-reference-commit",
+    "file": "src/notion-source.ts",
+    "old": "try { signal.throwIfAborted(); await lease.commit(); signal.throwIfAborted(); }",
+    "replacement": "try { signal.throwIfAborted(); }",
+    "test": "session-recovery.test.ts",
+    "pattern": "resuming valid delivered instructions retains their exact complete closure without repeating body work",
+    "properties": [],
+    "concrete_obligations": [
+      "The candidate protecting an already accepted fixed historical closure must be committed under the same exact reservation ID. Releasing an uncommitted candidate after accepting an input cannot be reported as live reference protection. This concrete Store handoff is outside the finite recovery model."
+    ]
+  },
+  {
     "name": "source-discovery-finalization-budget",
     "file": "src/skill-preparation.ts",
     "old": "phase = next; arm(now);",
     "replacement": "phase = next === \"discovery\" ? \"finalization\" : next; arm(now);",
-    "test": "source-materialization-catalog.test.ts",
-    "pattern": "125s discovery leaves full catalog and consume time for root and Requires",
+    "test": "source-materialization-service.test.ts",
+    "pattern": "125s discovery leaves service synchronization and consume time for root and Requires",
     "properties": [],
     "concrete_obligations": [
-      "Directed metadata discovery uses its separate cumulative allowance so the production-hook 125s discovery, 163s manager, 36s catalog and 30s ordinary consume deliver complete root and Requires bodies. Charging discovery to finalization must produce SOURCE_PREPARATION_TIMEOUT and no body/selection; this runtime timing obligation is outside the finite TLC variables."
+      "Directed metadata discovery uses its separate cumulative allowance; the production-hook 125s discovery, 163s manager, 36s service synchronization and 30s ordinary consume deliver complete root and Requires. Charging discovery to finalization must timeout with no source body/selection. Concrete runtime timing remains outside finite TLC variables."
     ]
   },
   {
@@ -24,9 +48,11 @@ const cases = [
     "old": "if (!selected.every(exactNotionRecord)) {",
     "replacement": "if (true) {",
     "test": "host-prepare.test.ts",
-    "pattern": "accepted exact dollar graph prepares while the catalog remains pending",
+    "pattern": "accepted exact graph preparation does not wait for local catalog publication",
     "properties": [],
-    "concrete_obligations": ["An already bound candidate reaches current graph acquisition while the unrelated directory producer is held. Promise completion is outside the finite menu variables."]
+    "concrete_obligations": [
+      "An already bound candidate reaches graph preparation while the independent local catalog publication is held. This tests the explicit preparation API, not the Pi input admission that must await local V; the separate remote-catalog positive replay remains. Promise completion is outside finite menu variables."
+    ]
   },
   {
     "name": "accepted-candidate-physical-binding",
@@ -36,7 +62,9 @@ const cases = [
     "test": "host-prepare.test.ts",
     "pattern": "accepted exact records keep their physical binding",
     "properties": [],
-    "concrete_obligations": ["Accepted source/scope/physical locator cannot be replaced by a later directory record with the same logical identity. Physical locators are outside the finite menu variables."]
+    "concrete_obligations": [
+      "Accepted source/scope/physical locator cannot be replaced by a later directory record with the same logical identity. Physical locators are outside the finite menu variables."
+    ]
   },
   {
     "name": "accepted-candidate-source-denial",
@@ -46,7 +74,9 @@ const cases = [
     "test": "host-prepare.test.ts",
     "pattern": "accepted exact records keep their physical binding",
     "properties": [],
-    "concrete_obligations": ["Skipping unrelated directory waiting does not bypass the selected source's known refusal before graph preparation. The actual source lookup boundary remains a concrete consumer obligation."]
+    "concrete_obligations": [
+      "Skipping unrelated directory waiting does not bypass the selected source's known refusal before graph preparation. The actual source lookup boundary remains a concrete consumer obligation."
+    ]
   },
   {
     "name": "library-each-input-default",
@@ -125,7 +155,9 @@ const cases = [
     "test": "session-short-ref.test.ts",
     "pattern": "fixed paths never repair an old spelling through a stable File ID",
     "properties": [],
-    "concrete_obligations": ["One fixed owner and path cannot acquire a different native File binding. This path-to-File mapping is outside the finite TLA variables."]
+    "concrete_obligations": [
+      "One fixed owner and path cannot acquire a different native File binding. This path-to-File mapping is outside the finite TLA variables."
+    ]
   },
   {
     "name": "fixed-resource-native-binding",
@@ -135,7 +167,9 @@ const cases = [
     "test": "session-short-ref.test.ts",
     "pattern": "fixed paths never repair an old spelling through a stable File ID",
     "properties": [],
-    "concrete_obligations": ["One native File binding cannot move to another path within one fixed owner. This native binding uniqueness is outside the finite TLA variables."]
+    "concrete_obligations": [
+      "One native File binding cannot move to another path within one fixed owner. This native binding uniqueness is outside the finite TLA variables."
+    ]
   },
   {
     "name": "content-qualification-publication",
@@ -144,7 +178,10 @@ const cases = [
     "replacement": "    void changes;",
     "test": "host-content-search.test.ts",
     "pattern": "a later accepted REST denial retires an in-flight empty content result",
-    "properties": ["NoRetiredPublication", "NewerEvidenceSurvives"]
+    "properties": [
+      "NoRetiredPublication",
+      "NewerEvidenceSurvives"
+    ]
   },
   {
     "name": "content-source-publication",
@@ -153,7 +190,10 @@ const cases = [
     "replacement": "false",
     "test": "host-content-search.test.ts",
     "pattern": "source changes and an elapsed deadline reject late results",
-    "properties": ["ScopeIsExact", "NoRetiredPublication"]
+    "properties": [
+      "ScopeIsExact",
+      "NoRetiredPublication"
+    ]
   },
   {
     "name": "content-session-publication",
@@ -162,7 +202,9 @@ const cases = [
     "replacement": "false",
     "test": "host-content-search.test.ts",
     "pattern": "source changes and an elapsed deadline reject late results",
-    "properties": ["NoRetiredPublication"]
+    "properties": [
+      "NoRetiredPublication"
+    ]
   },
   {
     "name": "content-branch-publication",
@@ -171,7 +213,9 @@ const cases = [
     "replacement": "false",
     "test": "host-content-search.test.ts",
     "pattern": "source changes and an elapsed deadline reject late results",
-    "properties": ["NoRetiredPublication"]
+    "properties": [
+      "NoRetiredPublication"
+    ]
   },
   {
     "name": "content-deadline-publication",
@@ -180,7 +224,9 @@ const cases = [
     "replacement": "void input.deadline;",
     "test": "host-content-search.test.ts",
     "pattern": "source changes and an elapsed deadline reject late results",
-    "properties": ["NoRetiredPublication"]
+    "properties": [
+      "NoRetiredPublication"
+    ]
   },
   {
     "name": "content-cancelled-publication",
@@ -189,7 +235,9 @@ const cases = [
     "replacement": "closed || started.task !== current.task",
     "test": "host-content-search.test.ts",
     "pattern": "a cancelled content waiter cannot cancel another valid waiter",
-    "properties": ["NoCancelledPublication"]
+    "properties": [
+      "NoCancelledPublication"
+    ]
   },
   {
     "name": "content-error-publication",
@@ -198,7 +246,10 @@ const cases = [
     "replacement": "      const output = contentSearchFailure(error);",
     "test": "host-content-search.test.ts",
     "pattern": "source and branch changes retire remote failures before any error publication",
-    "properties": ["NoRetiredPublication", "ScopeIsExact"]
+    "properties": [
+      "NoRetiredPublication",
+      "ScopeIsExact"
+    ]
   },
   {
     "name": "original-validation-time",
@@ -487,6 +538,99 @@ const cases = [
     "properties": [
       "MandatoryClosureAtRequest"
     ]
+  },
+  {
+    "name": "native-one-loader-registry",
+    "file": "src/pi-local-catalog.ts",
+    "old": "list.splice(0, list.length, ...kept, ...view.skills);",
+    "replacement": "void list;",
+    "test": "pi-local-catalog.test.ts",
+    "pattern": "one native registry removes managed symlinks and refreshes prompt and completion together",
+    "properties": [
+      "SingleNativeCatalog"
+    ],
+    "concrete_obligations": [
+      "Native commands/get_commands, model paths and completion share the actual Pi loader. The real bridge function must replace its contents, not merely remember a projected view."
+    ]
+  },
+  {
+    "name": "native-overlapping-preflight",
+    "file": "src/pi-local-catalog.ts",
+    "old": "return session._promptPreflightCount <= 1;",
+    "replacement": "return true;",
+    "test": "pi-local-catalog.test.ts",
+    "pattern": "overlapping input preflight cannot admit another native catalog",
+    "properties": [
+      "OverlappingPreflightKeepsCatalog"
+    ]
+  },
+  {
+    "name": "native-managed-root-exclusion",
+    "file": "src/pi-local-catalog.ts",
+    "old": "!view.roots.some(root => resolve(skill.filePath).startsWith(root + sep))",
+    "replacement": "true",
+    "test": "pi-local-catalog.test.ts",
+    "pattern": "one native registry removes managed symlinks and refreshes prompt and completion together",
+    "properties": [],
+    "concrete_obligations": [
+      "Managed S aliases are removed even after native reload, so V real paths have one discoverable native entry. The finite version-only model does not enumerate filesystem aliases."
+    ]
+  },
+  {
+    "name": "local-candidate-matching-input",
+    "file": "src/host-skills.ts",
+    "old": "if (receipt && matches) {\n        gate.assertCurrent(receipt.entry, ctx);",
+    "replacement": "if (receipt) {\n        gate.assertCurrent(receipt.entry, ctx);",
+    "test": "host-prepare.test.ts",
+    "pattern": "local catalog leases commit only for a matching accepted input and release a superseded observation",
+    "properties": [
+      "NoSpeculativePins"
+    ]
+  },
+  {
+    "name": "local-candidate-expiry-commit",
+    "file": "src/host-skills.ts",
+    "old": "await Promise.all(catalogLeases.map(lease => lease.commit()));",
+    "replacement": "void catalogLeases;",
+    "test": "host-prepare.test.ts",
+    "pattern": "an expired local catalog lease aborts before source delivery and never acquires a committed reference",
+    "properties": [
+      "AcceptedReservationWasLive"
+    ]
+  },
+  {
+    "name": "local-candidate-retirement-release",
+    "file": "src/host-skills.ts",
+    "old": "if (!published) await Promise.all((acquired?.localLeases ?? []).map(lease => lease.release()));",
+    "replacement": "void acquired;",
+    "test": "host-prepare.test.ts",
+    "pattern": "local catalog leases commit only for a matching accepted input and release a superseded observation",
+    "properties": [
+      "RetiredCandidateReleased"
+    ]
+  },
+  {
+    "name": "explicit-catalog-qualification",
+    "file": "src/host-skills.ts",
+    "old": "if (isolated) for (const record of matches) observations.observe(record, listObservation);",
+    "replacement": "void listObservation;",
+    "test": "host-prepare.test.ts",
+    "pattern": "F1: explicit successful metadata refresh supersedes an older disabled observation without replacing local V",
+    "properties": [
+      "NewerEvidenceSurvives"
+    ]
+  },
+  {
+    "name": "explicit-catalog-original-ticket",
+    "file": "src/host-skills.ts",
+    "old": "if (isolated) for (const record of matches) observations.observe(record, listObservation);",
+    "replacement": "if (isolated) for (const record of matches) observations.observe(record, observations.begin(readSignal));",
+    "test": "host-prepare.test.ts",
+    "pattern": "an older explicit catalog reply cannot clear a newer read refusal or replace local V",
+    "properties": [
+      "NewerEvidenceSurvives",
+      "NoRetiredPublication"
+    ]
   }
 ];
 const args = process.argv.slice(2);
@@ -539,7 +683,7 @@ try {
         const observation = JSON.parse(lines[0].slice(prefix.length));
         const success = phase !== "mutated";
         assert.deepEqual(observation, {
-          elapsed_ms: 354000, trace: ["source-discovery", "management", "catalog", "consume"],
+          elapsed_ms: 354000, trace: ["source-discovery", "management", "service-sync", "consume"],
           timeout: !success, root_body: success, required_body: success, selected_scopes: success ? 1 : 0,
         }, item.name + ": require the actual timeout/body counterexample and complete restored delivery");
         if (!success) assert.doesNotMatch(result.stderr ?? "", /TypeError|SyntaxError|Cannot find module|Module not found|error: Cannot find/);

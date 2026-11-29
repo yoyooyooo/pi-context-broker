@@ -100,7 +100,7 @@ a former path cannot be repaired by a File ID. Public `file_id` parameters are r
 Native File IDs are checked through internal manifest bindings, while frozen Source
 files retain their own route, byte count and hash without requiring a Notion File row.
 
-One batch enters one source-runtime operation and one SDK `readResources` call.
+One batch enters one foreground lifecycle operation and one SDK `readResources` call. Complete fixed files use the local core reader; missing bytes use the user service.
 It does not loop over `readSkill`, launch a CLI for every file, or invoke
 `notion_use`. The bundled SDK advertises independent
 `RESOURCE_READ_CONTRACT_VERSION = 1`. A package lacking the capability rejects
@@ -188,7 +188,7 @@ text, binary bytes, budgets, cancellation and rejected mixed batches. The existi
 independent package gate checks the installed SDK over controlled current Notion
 HTTP, including scalar/batch resources and zero semantic writes.
 
-Actual Pi checks follow the current SDK v3 driver and its
+Actual Pi checks follow the current SDK 4 driver and its
 [consumption map](https://github.com/yoyooyooo/pi-context-broker/blob/next/.agents/skills/verify-notion-skills-integration/features/skill-consumption.md).
 Use its currently declared scenarios rather than a retired scenario name. Compare
 actual tool schema/results, complete provider-visible content, original binary

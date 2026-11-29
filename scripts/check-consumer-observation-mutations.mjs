@@ -9,7 +9,7 @@ const repo=fileURLToPath(new URL('../',import.meta.url)),out=args[1];fs.mkdirSyn
 const hash=x=>createHash('sha256').update(x).digest('hex');
 const cases=[
  {name:'observation-order',file:'src/consumer-observation.ts',old:'if (previous && (previous.live',replacement:'if (false && previous && (previous.live',test:'consumer-observation.test.ts',pattern:'late old failures'},
- {name:'effective-cursor',file:'src/host-skills.ts',old:'record.description, observations.state(record)]), views, coverage, failures]',replacement:'record.description, record.enabled]), views, coverage, failures]',test:'host-prepare.test.ts',pattern:'F5:'},
+ {name:'effective-cursor',file:'src/host-skills.ts',old:'record.description, observations.state(record)]), coverage, failures]',replacement:'record.description, record.enabled]), coverage, failures]',test:'host-prepare.test.ts',pattern:'F5:'},
 ];
 const summary=[];
 for(const item of cases){

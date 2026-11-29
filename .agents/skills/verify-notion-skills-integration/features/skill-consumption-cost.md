@@ -6,13 +6,15 @@
 
 | 数值 | 实际来源 | 禁止推断 |
 | --- | --- | --- |
-| metadata/body/resource请求 | SDK实际request metrics与受控HTTP账本 | 命令次数或相同snapshot ID不等于网络次数 |
+| metadata/body/resource请求 | SDK实际request metrics、独立服务全部工作与受控HTTP账本 | 命令次数或相同snapshot ID不等于网络次数 |
 | 来源正文bytes | 已校验的完整文件 | 字符数、marker次数或截短文本不等于完整bytes |
 | provider内容 | 实际序列化payload | tool receipt或session details不等于已发送正文 |
 | HTTP发送bytes | 当前run可归属的实际transport | in-process mock不等于wire |
 | 模型usage/耗时 | 实际已完成响应 | 未完成任务的usage不能用下界填成总量 |
 
-冷、warm、拒绝、取消、重新选择的初态要明确。使用独立客户端造冷状态，不改用户原缓存。记录原validated_at、scope、所选View和完整目录；窄View、禁用本地Skill、换模型和不同任务各自是策略差异，不能混成一项Broker收益。
+冷、warm、拒绝、取消、重新选择的初态要明确。使用独立客户端造冷状态，不改用户原缓存。记录原validated_at、scope、本地V及明确查询的完整目录；显式窄View、禁用本地Skill、换模型和不同任务各自是策略差异，不能混成一项Broker收益。
+
+服务观察、Default 全文件安装、重试、恢复与 foreground 操作都计入同一窗口。共享 operation 的 SDK 指标与服务账本去重，不将同一物理请求按 waiter 相加，也不要求服务请求属于 Pi PID。服务存在未知字节时保留 unknown，不从前台零请求推断总成本为零。
 
 ## 复用现有观察器
 

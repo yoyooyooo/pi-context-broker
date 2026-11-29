@@ -14,7 +14,7 @@ verification/models/consumer-state/coverage.json 是当前模型的唯一 cases 
 
 - 原子 Receive 对应同步的 currentEvidence → createConsumerObservations 的准入/更新，以及 host-skills 的精确身份/失败目标门禁。异步 source acquisition 已产生原始证据；模型没有将网络请求当作原子步骤。
 - 时间为 2、3 两个位置，原始验证时刻为 1、2、3；缓存有效期为原始时刻加 2，最多返回两次。remote/cache/fixed/unknown 分开；一次缓存返回不会更新 validatedAt。
-- expire 性质是“不把过期缓存重新发布为当前证明”。已有资格不会在此模型中随墙钟自动消失；真实 metadata consumer 的 TTL 触发另由 F6 受控时钟检查。max-age 为零的真实 remote 观察仍可成为当前证据。
+- expire 性质是“不把过期缓存重新发布为当前证明”。已有资格不会在此模型中随墙钟自动消失；显式 metadata 请求的 TTL 触发由服务处理，F6 受控时钟检查公开事实。max-age 为零的真实 remote 观察仍可成为当前证据。
 - 初始状态保留一条已知资格或没有观察，以及一个已开始的请求。等验证时间下仍检查请求 order。取消/会话代次只阻止随后发布；不改写已经发生的历史观察。
 - scope 既是 recordIdentity 的一部分，也是完整协议返回的验收条件。不能据此宣称 createConsumerObservations.observe 单独拒绝另一个 scope 的合法记录；不同 scope 各自拥有状态。
 - 精确失败归到有证据的 child。没有合法目标、未知 transport 或固定内容不能推断 root 的当前权限。metadata candidate 的默认可见性不等于已经获得新权限证明。
@@ -24,13 +24,15 @@ verification/models/consumer-state/coverage.json 是当前模型的唯一 cases 
 | 原始 validatedAt、expiry、fixed/unknown | currentEvidence；createConsumerObservations.observe | consumer-observation.test.ts；consumer-state.test.ts 的 FV04 |
 | order、generation、cancel | begin/current/accept/canPublish；graphPreparation 的最后资格检查 | 原 late old failures、F7、older success after newer denial；等时间新回归 |
 | scope、目标归因 | recordIdentity；prepare-protocol.preparationFailureDetails；host-skills.observeFailure | 原 scope 与 dependency denial 回归 |
-| 真实 metadata 到期 | host-skills metadata consumer | 原 F6，TTL-1/TTL/后续访问和并发读者 |
+| 真实 metadata 到期 | 服务的目录读取；Broker 呈现原观察时间 | 原 F6 公开 freshness，服务 TTL/后续访问/并发读者另验 |
 
 ### 显式刷新发现目录
 
-`notion_list refresh:true` 复用 index 的目录 owner 和同包 SDK，仅推进目录请求与发布；它保持 host 任务 `generation`、selected/active 图、固定引用与交付状态，并取消旧 metadata signal。`metadataGeneration` 新加入分页 cursor，即使目录字节和有效资格没变，旧 cursor 也不能跨一次成功刷新继续。它是具体实现的额外发布守卫；Availability 仅建模单条候选与有效资格，ReadRace 只有请求顺序和两个 session epochs，不能把 metadata epoch 等同于其中的会话 epoch。
+`notion_list refresh:true` 是同包 SDK 发给消费服务的显式远端查询。Broker 保持调用自己的取消、截止时间和已接纳 Library；它不取消另一个普通查询，也不替换运行中的本地 V、selected/active 图或固定引用。分页 cursor 绑定实际结果的身份、资格和覆盖信息。服务持有远端合并和观察顺序；Availability 仅建模单条候选与有效资格，ReadRace 只有请求顺序和两个 session epochs，不能把本地目录代次等同于其中的会话 epoch。
 
-`FreshnessPublication.Receive` 仍对应异步获取完成后的同步证据准入；它不建模 SDK 请求、写后失效、View 交接或 Promise 等待。`host-refresh.test.ts` 经 production index/adapter 验证 TTL 内新条目、失败/partial、自动写入在途失效、固定选择及随后普通回合；`host-prepare.test.ts` 验证不配合取消的旧 producer、等待者取消、重叠来源合并和 session fence。`catalog-cache.test.ts` 检查精确来源强刷和 offline 策略，`catalog-menu.test.ts` 检查公开 age 随原始验证时刻前进、缺失观察不变成新验证。native CRUD 回执与 literal argv 由 `cli-write-invalidation.test.ts` 检查。这些是实现义务，不扩张现有有限模型的证明范围；保留全部原规则、负例和真实 guard mutations。
+显式查询派发前捕获 `ObservationTicket`，返回的精确 scope/record 与原验证时间经过同一 `consumer-observation.observe` 更新资格。不能在返回时创建新 ticket，让较早开始的请求清除较新的 read refusal。缓存返回不续证，取消或会话退休不发布；这些事实更新不替换 native V。`host-prepare.test.ts` 保留成功刷新撤销旧拒绝、迟到查询不能清除新拒绝、资格变化使旧 cursor 失效的回放。两个显式查询 mutations 分别删除资格交接和错误地重建 ticket，必须出现实际行为反例。
+
+`FreshnessPublication.Receive` 仍对应异步获取完成后的同步证据准入；它不建模 SDK 请求、服务调度或 Promise 等待。`host-refresh.test.ts` 验证明确服务同步、固定选择与随后普通回合；`host-prepare.test.ts` 验证本地 V 和显式远端查询相互独立、不配合取消的 producer、有界等待及 session fence。`catalog-cache.test.ts` 检查精确来源强刷和 offline 策略，`catalog-menu.test.ts` 检查公开 age 随原始验证时刻前进、缺失观察不变成新验证。native CRUD 回执与 literal argv 由 `cli-write-invalidation.test.ts` 检查。保留全部原有限规则、负例和真实 guard mutations。
 
 ### 内容搜索的整份结果发布
 
@@ -63,14 +65,14 @@ stateDiagram-v2
     AwaitManager --> Unknown: outcome not verified
     AwaitManager --> Verified: exact bound receipt
     Verified --> FinalizationFailed: consumer error or cancellation
-    Verified --> Catalog: consumer finalization succeeds
-    Catalog --> Consume: complete current catalog
+    Verified --> ServiceSync: consumer finalization succeeds
+    ServiceSync --> Consume: service accepts synchronization
     FinalizationFailed --> [*]: retain manager fact; no publication
     NotDispatched --> [*]: no dispatch; writes none
     Unknown --> [*]: no verified fact
 ~~~
 
-实际守卫由 source-materialization.test.ts 的旧实现红、新实现绿、伪造 request/library/target/authroot/phase/code、receipt 后取消和真实 budget checkpoint 到期回放检查。source-materialize-cache-upgrade 另用安装包、实际 Pi、真实 SQLite 及受控 Notion/Git，核两条 v1 与一条 v2 混合目录退休、跨 scope/无关目录保留、完整目录重建和全正文；独立 evidence 必须同时核原 manager stdout/stderr/实际 close 和后续 0 HTTP 暖读。它们是 concrete obligations，保留现有全部模型、cases、expected_rules 与 guard mutations。
+实际守卫由 source-materialization.test.ts 的旧实现红、新实现绿、伪造 request/library/target/authroot/phase/code、receipt 后取消和真实 budget checkpoint 到期回放检查。source-materialize-metadata-retirement 另用安装包、实际 Pi、真实 SQLite 及受控 Notion/Git，核当前同 Library 的多 selection 目录退休、跨 scope/无关 Library 目录保留、明确远端查询重建和全正文；独立 evidence 必须同时核原 manager stdout/stderr/实际 close 和后续 0 HTTP 暖读。它们是 concrete obligations，保留现有全部模型、cases、expected_rules 与 guard mutations。
 
 source-materialize-blocked-member 单独验证上述 MemberCandidate → NotDispatched 边：真实 Source 注册和 member_patch 通过固定 Git metadata 发现，完整 SDK 返回明确 blocked；有效 manager binding 保持可用，实际 manager spawn、consume 与语义写为0，provider 无原文或派生全文，原 Pi/SDK 完整结清。该回放在 HTTP fixture 完成初始化、任何客户端启动前保留完整 before 及原字节/单调时钟绑定；仅缺失 blocks 的已声明空初始化可以解释输入到 before 的差异，after 继续全值比较，并拒绝缺失、伪造或过晚的 before。成员表示能力归配对 CLI，SourceMemberSelection 仅证明来源、目录覆盖和基数准入，不把本例升级为其形式证明。
 
@@ -92,7 +94,7 @@ Prepare、InspectIdentity、InspectBudget、Commit 分开，不能将异步准�
 
 ## DeliveryBoundary
 
-SelectionGraph 包含 retained + new closure 的有限字节预算前提及 `ReleaseActiveRoot` 代次动作；DeliveryBoundary 同样建模显式释放，使有效 root 投影变为 0，但保留历史 active 接受事实。完整共享 Requires 可达性、精确 UTF-8 并集和旧 fixed ref 拒绝由 `session-active.test.ts` 与实际 Pi 回放负责，不能从这个单根有限模型推导。两模型仍使用原完整正反配置清单，源对应见 coverage 的 `nxt12_review`。
+SelectionGraph 包含 retained + new closure 的有限字节预算前提及 `ReleaseActiveRoot` 代次动作；DeliveryBoundary 同样建模显式释放，使有效 root 投影变为 0，但保留历史 active 接受事实。完整共享 Requires 可达性、精确 UTF-8 并集和旧 fixed ref 拒绝由 `session-active.test.ts` 与实际 Pi 回放负责，不能从这个单根有限模型推导。两模型仍使用原完整正反配置清单，源对应见 coverage 的 models 和 current_review。
 
 初始前提是前一模型已经选定 root v2/Requires v1，且有旧确认向量可保留。active 表示本次完整图曾被 provider 接受这个历史事实；有效 branch 的派生版本另算。rewind 恢复旧有效向量，不能借用离开当前 branch 的确认。
 
@@ -120,7 +122,7 @@ Broker 准备、授权、完整闭包或最终投影检查失败时，原用户�
 
 失败后同一 turn 内的新成功获取可以重新尝试原上下文链。`toolResultRecovery` 在获取前捕获 run 和失败 episode 的 Map，只在当前 session/generation/signal、同一 Map 且完整获取成功时登记 call ID 与结果 digest。digest 包含正文、来源 receipt 和规范化 `isError`；undefined/false 等价，true 或正文/receipt 变化均不能放行。新的失败替换 Map，旧 episode 的迟到结果不能恢复它；partial scalar、截断 batch 和授权失败不登记。旧结果和旧指令片段继续退休，新结果仍经过当前权限、完整 Requires、最终投影及 provider/turn/projection 守卫。`host-prepare.test.ts`、`resource-read-host.test.ts` 和 `nonblocking-context.test.ts` 回放这些正反例。RecoveryClosure 的三个 prompt 与 DeliveryBoundary 的有限变量不包含同 turn 的 episode、原生数组或 digest；它们的原规则不变，不能据此宣称这些新实现边界已穷尽证明。
 
-`skill-preparation.withContextPreparationDeadline` 为每次模型请求前的 context 保留四个累计额度：普通读取 60 秒、Source 定向发现 180 秒、消费收尾 180 秒、管理等待 600 秒；绝对墙钟上限固定为 840 秒，独立于四项额度之和。Library 身份、首次目录与普通图读取使用读取额度。核实当前字面 `$`、已选 Source 和既有候选或精确 root 条件后，`begin` 进入消费收尾；只有三个既有定向 metadata 发现调用的 `withDiscovery` 词法区间扣发现余额。管理返回后的完整目录和正常 consume 使用消费收尾余额。只有 `source-materialization.materializeExplicitCandidate` 中实际 `manage()` Promise 进入管理等待额度。多个 root、Requires 和同一 context 的 queued inputs 共享四份余额及同一绝对时限；任何阶段、输入或 root 都不能重新计满。
+`skill-preparation.withContextPreparationDeadline` 为每次模型请求前的 context 保留四个累计额度：普通读取 60 秒、Source 定向发现 180 秒、消费收尾 180 秒、管理等待 600 秒；绝对墙钟上限固定为 840 秒，独立于四项额度之和。Library 身份、首次目录与普通图读取使用读取额度。核实当前字面 `$`、已选 Source 和既有候选或精确 root 条件后，`begin` 进入消费收尾；只有三个既有定向 metadata 发现调用的 `withDiscovery` 词法区间扣发现余额。管理返回后的服务同步和正常 consume 使用消费收尾余额。只有 `source-materialization.materializeExplicitCandidate` 中实际 `manage()` Promise 进入管理等待额度。多个 root、Requires 和同一 context 的 queued inputs 共享四份余额及同一绝对时限；任何阶段、输入或 root 都不能重新计满。
 
 600 秒是前台累计管理等待策略，不是 fixed manager 的后端执行期限，也不读取部署配置来扩大前台额度。管理器可能使用更长的既有运行预算；前台逾期或用户取消只结束等待，不停止已接纳的 writer，也不创建替代请求。未进入 Source 准备时保留原来的单一 60000ms timer；公开工具仍用原 `withPreparationDeadline`。这是每次 context 的额度，包含多次模型和工具往返的整段 agent turn 不共用它。
 
@@ -144,9 +146,9 @@ Broker 准备、授权、完整闭包或最终投影检查失败时，原用户�
 
 单调时钟在 scope、阶段切换、异步操作完成和 context 完成时扣账，即使到期 timer 尚未调度也先触发 timeout/abort。管理 finally 只结算原额度，并在仍持有当前 scope 时恢复消费收尾；它不能抛出新的额度错误替换已到的持久化回执。正常已验证回执继续先经过原 `onReceipt` 失效，再由 signal/current 守卫拒绝过期的消费结果；`consumer_finalization` 失败仍遵守上文独立分支，不制造消费 scope。外层 Promise race 先保留 SOURCE_PREPARATION_TIMEOUT 再取消子 signal。正常 context 完成只关闭预算能力，保留后续交付边界需要的成功 signal。后续 taskPrompt、buildPreparedPrompt 和 active restoration 使用剩余普通读取额度。
 
-Pi preparation gate 不禁用编辑器；一次 input 接纳的排队文本和图片由原生队列送到后续 context 后再准备。`source-materialization-catalog.test.ts` 经生产 index/host 回放无前置 notion_list 的冷目录、首次消费失败、定向发现、manager、完整目录和最终 root/Requires 全文，保留发现 121 秒与管理 163 秒串联回归，并检查发现 125 秒、管理 163 秒、完整目录 36 秒和 consume 30 秒串联时完整正文仍进入 provider。后一个反例区分发现和收尾额度；guard mutation 把发现扣回收尾，必须出现 SOURCE_PREPARATION_TIMEOUT、缺失 root/Requires 正文和行为断言失败，恢复后重新通过，不能用缺方法或 TypeError 算命中。它还检查多 root 和 queued scope 的累计余额、旧/关闭/嵌套/重叠 scope、四桶耗尽、独立 840 秒上限、Stop/session switch、迟到回执与 overdue timer。`pi-queued-input.test.ts` 用安装 Pi 的 dispatcher/SessionManager 检查两份 queued receipt 共用一个 context 预算。普通 60 秒、工具预算和原权限、partial、foreign-scope 负例继续执行。
+Pi preparation gate 不禁用编辑器；一次 input 接纳的排队文本和图片由原生队列送到后续 context 后再准备。`source-materialization-service.test.ts` 经生产 index/host 回放无前置 notion_list 的冷目录、首次消费失败、定向发现、manager、服务同步和最终 root/Requires 全文，保留发现 121 秒与管理 163 秒串联回归，并检查发现 125 秒、管理 163 秒、服务同步 36 秒和 consume 30 秒串联时完整正文仍进入 provider。后一个反例区分发现和收尾额度；guard mutation 把发现扣回收尾，必须出现 SOURCE_PREPARATION_TIMEOUT、缺失 root/Requires 正文和行为断言失败，恢复后重新通过，不能用缺方法或 TypeError 算命中。它还检查多 root 和 queued scope 的累计余额、旧/关闭/嵌套/重叠 scope、四桶耗尽、独立 840 秒上限、Stop/session switch、迟到回执与 overdue timer。`pi-queued-input.test.ts` 用安装 Pi 的 dispatcher/SessionManager 检查两份 queued receipt 共用一个 context 预算。普通 60 秒、工具预算和原权限、partial、foreign-scope 负例继续执行。
 
-有限模型没有这些累计时钟、Promise 退出、队列或原生内容变量；ReadRace、FreshnessPublication 与 DeliveryBoundary 继续验证各自的取消、所有权和发布抽象。四项额度、绝对时限、词法计费和上述定量反例是 concrete obligations，不能声称为 TLC 时间证明。实际 Pi 另验 `source-materialize-cold-budget`：空客户端首次直接 literal `$`，无 notion_list/consume 预热，以真实逐请求延迟区分发现、管理和管理后的目录/consume，并保留跨过旧 180 秒共享额度和 240 秒总时限的证据。核对独立的发现 SDK 与管理 request/PID、管理原退出及 ready、最终 ordinary consume/provider 全文，以及下一 PID 的五分钟复用账本。配置的延迟总和不能替代实际时间线，观察区间不冒充内部扣账 tick；其他物化场景的先行目录调用不能替代冷输入条件。
+有限模型没有这些累计时钟、Promise 退出、队列或原生内容变量；ReadRace、FreshnessPublication 与 DeliveryBoundary 继续验证各自的取消、所有权和发布抽象。四项额度、绝对时限、词法计费和上述定量反例是 concrete obligations，不能声称为 TLC 时间证明。实际 Pi 另验 `source-materialize-cold-budget`：空客户端首次直接 literal `$`，无 notion_list/consume 预热，以真实逐请求延迟区分发现、管理和管理后的服务同步/consume，并保留跨过旧 180 秒共享额度和 240 秒总时限的证据。核对独立的发现 SDK 与管理 request/PID、管理原退出及 ready、最终 ordinary consume/provider 全文，以及下一 PID 的五分钟复用账本。配置的延迟总和不能替代实际时间线，观察区间不冒充内部扣账 tick；其他物化场景的先行目录调用不能替代冷输入条件。
 
 `index` 的 shutdown 先推进目录代次、取消 catalog owner 并清空目录引用，不再等待所有目录 producer 退出。`ownCatalog` 保留获取前后的 signal 检查及拒绝观察；`publishCatalog` 仍检查 owner 和原 cache entry。`host-refresh.test.ts` 通过真实 index 入口暂停一个忽略取消的 SDK catalog，验证 shutdown 在 producer 返回前完成、迟到结果不能作为工具结果发布，也不新增 branch entry 或通知。此 Promise 退出义务不属于 ReadRace 的有限网络调度证明。
 
@@ -173,6 +175,8 @@ Pi preparation gate 不禁用编辑器；一次 input 接纳的排队文本和�
 ConversationCanContinue 使用局部动作的弱公平，并假定用户继续提交下一条、每次外部读取最终返回内容/失败/超时/取消。它检查有限三条 prompt 能达到 provider 请求或显式取消，不能推导无限服务可用性、provider 完成、模型质量或真实终端输入成功。
 
 实际恢复复用现有 `DEFAULT_RESOURCE_READ_BUDGET.timeBudgetMs`，一轮 context 总预算为 30 秒；不是每个根各等待 30 秒。source `requestTimeoutMs` 仍是每个网络 attempt 的预算。`session-recovery.test.ts` 另用确定性暂停验证总预算、有限退避、未完成的 producer、独立本地根与历史 pin 保留；模型不抽象任意网络调度或墙钟。
+
+有效的历史正文证明只省去重复交付。新实例仍通过 `index` 的 retain → `retainNotionSkills` 对固定根与全部 Requires 做 `reserveLocalSelection` 和 `commitLocalSelection`。租约取消或会话 epoch 失效时释放候选，失败就暂不投影该闭包；不读取 newest 或把旧 proof 当作永久 pin。`session-recovery.test.ts` 检查完整历史无需正文重读但精确 reservation 必须提交、缺包失败和取消后的迟到候选只释放。`restored-proof-references`、`restored-reference-commit` 两个 mutation 分别删掉该接纳入口与实际 commit，要求行为断言失败。RecoveryClosure 没有 Store 引用变量，这两项属于具体实现义务，不能从有限模型通过推导。
 
 源码对应 `session-recovery.ts`、`index.ts`、`host-skills.ts` 及完整闭包和 fixed-read proof。`check-consumer-state-mutations.mjs` 在隔离副本移除对应隔离、闭包、业务开关、权限和取消守卫，必须得到行为断言失败；模型通过与真实守卫检出分别报告。
 
@@ -288,7 +292,7 @@ runner 和独立 expected_rules。它是此次可复现源码，不能冒称为�
 
 `host-skills.prepareMany/activate` 对已经携带精确 source、scope、稳定 ID/ref 和
 shared_skill locator 的 Notion 候选直接调用原 graph/load 消费边界，不等待无关
-Catalog/Default View。普通名字、原生 `/skill:` 解析和其他来源保持目录路径。
+的远端目录或本地目录发布。明确非 Default 名称经服务发现；原生命令只解析已接纳 V 的完整真实路径。
 `preflight` 的 `$` 解析交给 receipt-aware callback，仍由实际 SDK 取得当前资格
 和完整正文；已有本 source 的拒绝、较新拒绝与迟到成功、固定 pin 和最终 commit
 守卫保留。已捕获的 physical locator 不由后到目录中同 logical identity 的条目
@@ -299,6 +303,28 @@ Prompt 获取、physical binding 和本 source 拒绝；这不证明实际网络
 忽略 abort、provider reject 后下一请求、scope/cursor/session 退休和图片保持。
 按键至真实可见下拉、后台返回至屏幕更新及筛选 p50/p95 由真实 Editor/TUI 另测，
 包括 Pi 的自然 debounce；任何模型状态数或零 HTTP 断言都不是毫秒证据。
+
+## LocalCatalogAdmission
+
+服务独立发布完整本地 V。Broker 在 session_start 和下一独立输入的原生展开前，直接预约 V 与现有 pins，再由 `pi-local-catalog` 同步替换实际 Pi loader 数组、模型目录和补全；`get_commands` 与命令解析读取同一数组。受管 S 软链及旧投影不能作为第二入口重新出现。普通未受管 Skill 保留；名称冲突在改变数组前拒绝。
+
+有限模型有两个服务版本、一个异步预约、一次 owner 退休与一次过期事件。普通请求、idle 菜单、handled 输入、迟到返回、尚未 settled 的活动和并发 preflight 分开。服务发布、预约返回、原生发布和 accepted-request commit 是独立动作；只把同步 registry 替换作为原子边界。模型不声明公平性、毫秒期限、任意队列、进程恢复或 Store 的并发回收。
+
+| 性质 | 具体所有者与回放 |
+| --- | --- |
+| SingleNativeCatalog | pi-local-catalog.project/replace；同数组、模型、completion 与 get_commands 实际 Pi 回放 |
+| ContinuationKeepsCatalog | host-skills 在 agent_settled 结束活动；agent_end、retry、steering、follow-up 不刷新 V |
+| OverlappingPreflightKeepsCatalog | 实际 Pi preflight 计数；并发 input 不能替换仍在展开的首个请求 |
+| PublicationUsesOwner | index/host 元数据代次和原 Library ticket；迟到结果不进入 native registry |
+| AcceptedReservationWasLive | before_agent_start 匹配真实展开后 commit；RESERVATION_EXPIRED 中止本次 Skill 提交 |
+| NoSpeculativePins | session_start/menu 仅预约；handled、取消和其他 bootstrap prompt 不 commit |
+| RetiredCandidateReleased | 未发布 V 和旧 owner 的 lease 立即释放；已接纳会话 pins 在有效生命周期内保留 |
+
+`pi-local-catalog.test.ts` 及三个真实 bridge mutations 检查数组替换、preflight 守卫和 S 排除。`host-prepare.test.ts` 的 local catalog lease 回放检查冷接纳、无关 prompt、匹配输入、迟到释放、shutdown 及过期拒绝。CLI 的分发/引用模型另证 producer 交接、期限和回收；不能用此表代替其证据。
+
+Pi 1.6.0 bridge 在实际 bundle 的 `_buildRuntime` 捕获唯一会话实例，启动和 `/reload` 共用此入口。重载不会再次调用 `bindExtensions`。实际重载回放须从未安装新 Broker 的已有会话开始，检查旧 handlers 已退出、Session ID/file 与历史消息保留、新 native 命令及全文交付。单元回放只检查 capture 边界，不替代这个实际宿主证据。RPC 没有独立 reload 命令；只能使用已存在的宿主控制入口。重载也不会重新读取磁盘上另行转换的历史条目，需要转换的活动会话须经过明确的会话重开边界。
+
+原生 `/skill:` 仍由实际 Pi 读真实入口文件并展开。`pi-native-body` 重现该宿主的 frontmatter/newline 投影，machine receipt 可还原完整作者字节。`host-skills` 用 message_start 的原始消息实例认领当前投影；前序 context_edit 只有保留完整且唯一 native span 时才能得到新的全 user hash。随后只补未交付 Requires，最终权限、闭包和 provider/turn/公开投影守卫继续执行。真实配对验收须核 cold arrival、Default 变更、非 Default 按需、普通 read、服务关闭后的离线消费，以及包含服务在内的完整 HTTP 成本。
 
 ## SourceMemberSelection
 
@@ -314,7 +340,7 @@ Prompt 获取、physical binding 和本 source 拒绝；这不证明实际网络
 
 Route、Observe、Classify、AdmitManagement 分开，完成态允许 stutter；不声明公平性、网络最终完成或时延。managementAdmitted 只表示进入既有准备边界，readiness、PreparationAuthority grant、真实 dispatch 和完成仍由各自实现回归或已有模型另证；固定输入不覆盖运行中 namespace 或 receipt 改变。candidate 保留全部守卫，三个 negative 分别删除 local、namespace、coverage 守卫。独立 expected_rules 固定所有七条性质和 NoDeadlock；负例必须穷尽并只破坏其声明集合。实际生成 statechart/TLC 原件由现役 runner 保存；实现分支示意见 consumer-state README。
 
-`source-materialization-catalog.test.ts` 通过 production index/host 验证同名混合源、qualified 引用、未知 namespace 及 partial 0/1。`source-materialize-first` 的实际 Pi 则保留无 autoload 标记的同名本地 canary、完整 Git 正文、真实 `$name@namespace`、新 PID 暖读和独立客户端。普通启动 shell/PATH 与 actual Git 身份、manager 原协议和 provider 完整字节继续由 integration 检查；本模型不能代替这些证据，也不扩张 Availability/ReadRace 的变量或历史结论。
+`source-materialization-service.test.ts` 通过 production index/host 验证同名混合源、qualified 引用、未知 namespace 及 partial 0/1。`source-materialize-first` 的实际 Pi 则保留无 autoload 标记的同名本地 canary、完整 Git 正文、真实 `$name@namespace`、新 PID 暖读和独立客户端。普通启动 shell/PATH 与 actual Git 身份、manager 原协议和 provider 完整字节继续由 integration 检查；本模型不能代替这些证据，也不扩张 Availability/ReadRace 的变量或历史结论。
 
 ## 守卫破坏与诊断
 
