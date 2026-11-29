@@ -127,6 +127,8 @@ function installPassiveObserver(config, identifyPackageEntry) {
   };
   const bodyLimit = 16 * 1024 * 1024;
   const bodyIdOrigins = new Set(config.responseRequestIdBodyOrigins ?? ['https://api.notion.com']);
+  const githubBlob = url => url.origin === 'https://api.github.com' && !url.username && !url.password && !url.search && !url.hash
+    && /^\/repos\/[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+\/git\/blobs\/[a-f0-9]{40}$/u.test(url.pathname);
   const validRequestId = value => typeof value === 'string' && /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/iu.test(value);
   const structuralPath = pathname => config.library && (pathname === '/v1/pages/' + config.library
     || pathname === '/v1/blocks/' + config.library + '/children'
@@ -168,6 +170,8 @@ function installPassiveObserver(config, identifyPackageEntry) {
     if (requests.has(request)) throw new Error('DUPLICATE_REQUEST');
     const row = { id: `${process.pid}:${++sequence}`, at: new Date().toISOString(), started_ms: performance.now(),
       method: request.method, origin: url.origin, path: connect ? null : url.pathname,
+      ...(request.method === 'GET' && githubBlob(url) ? { providerUrl: url.href,
+        providerStartedNs: process.hrtime.bigint().toString(), responseHash: crypto.createHash('sha256') } : {}),
       structural: request.method === 'GET' && bodyIdOrigins.has(url.origin) && Boolean(structuralPath(url.pathname)),
       cursor_sha256: url.searchParams.has('start_cursor') ? digest(url.searchParams.get('start_cursor')) : null,
       view_database_id: config.library && url.pathname === '/v1/views' && url.searchParams.getAll('database_id').length === 1
@@ -181,6 +185,7 @@ function installPassiveObserver(config, identifyPackageEntry) {
     // no request body is sent and consequently no response ID can exist.
     write({ event: 'http_created', id: row.id, at: row.at, started_ms: row.started_ms,
       method: row.method, origin: row.origin, path: row.path,
+      ...(row.providerUrl ? { provider_url: row.providerUrl, monotonic_ns: row.providerStartedNs } : {}),
       ...(row.transport ? { transport: row.transport, authority: row.authority } : {}) });
   });
   subscribe('bodyChunkSent', ({ request, chunk }) => {
@@ -193,6 +198,7 @@ function installPassiveObserver(config, identifyPackageEntry) {
     if (row.sent) throw new Error('DUPLICATE_REQUEST_BODY');
     row.sent = true;
     write({ event: 'http_start', id: row.id, at: row.at, method: row.method, origin: row.origin, path: row.path,
+      ...(row.providerUrl ? { provider_url: row.providerUrl } : {}),
       ...(row.transport ? { transport: row.transport, authority: row.authority } : {}),
       ...(row.structural ? { cursor_sha256: row.cursor_sha256 } : {}),
       ...(row.path === '/v1/views' ? { view_database_id: row.view_database_id } : {}),
@@ -221,16 +227,35 @@ function installPassiveObserver(config, identifyPackageEntry) {
   subscribe('bodyChunkReceived', ({ request, chunk }) => {
     const row = requestOf(request);
     row.responseBytes += chunk.byteLength;
-    // Only bounded JSON from the exact Notion origin is retained privately.
-    // Loopback tests may explicitly inject their own origin. No response body
+    row.responseHash?.update(chunk);
+    // Retain only bounded Notion JSON or a canonical GitHub blob in memory.
+    // Loopback tests may explicitly inject their own Notion origin. No body
     // is written to the ledger or substituted for the consumer's stream.
-    if (row.json && (row.responseId === null || row.structural) && row.responseBytes <= bodyLimit) row.responseChunks.push(Buffer.from(chunk));
+    if ((row.providerUrl || row.json && (row.responseId === null || row.structural)) && row.responseBytes <= bodyLimit) row.responseChunks.push(Buffer.from(chunk));
     else row.responseChunks.length = 0;
   });
   subscribe('trailers', ({ request }) => {
     const row = requestOf(request);
     if (!row.sent || row.status === null) throw new Error('INCOMPLETE_HTTP');
     active.delete(request);
+    let providerBody;
+    if (row.providerUrl) {
+      // Undici publishes these chunks before fetch decodes content-encoding.
+      // Retain bounded bytes only in memory; the ledger contains hashes, never
+      // the body or arbitrary headers. The consumer's stream is untouched.
+      providerBody = { version: 1, kind: 'github-blob-body', url: row.providerUrl,
+        encoding: row.encoding, raw_bytes: row.responseBytes, raw_sha256: row.responseHash.digest('hex'),
+        bytes: null, sha256: null, complete: false, ended_monotonic_ns: process.hrtime.bigint().toString() };
+      try {
+        if (row.responseBytes > bodyLimit) throw new Error('BODY_LIMIT');
+        let body = Buffer.concat(row.responseChunks);
+        if (body.length !== row.responseBytes) throw new Error('MISSING_BODY_CHUNKS');
+        const decode = { gzip: zlib.gunzipSync, deflate: zlib.inflateSync, br: zlib.brotliDecompressSync }[row.encoding];
+        if (decode) body = decode(body, { maxOutputLength: bodyLimit });
+        else if (row.encoding !== 'identity') throw new Error('UNKNOWN_RESPONSE_ENCODING');
+        providerBody.bytes = body.length; providerBody.sha256 = digest(body); providerBody.complete = true;
+      } catch { /* Missing, unsupported or truncated body evidence fails attribution. */ }
+    }
     let structure;
     if ((row.responseId === null || row.structural) && row.json && row.responseBytes <= bodyLimit) {
       try {
@@ -246,6 +271,7 @@ function installPassiveObserver(config, identifyPackageEntry) {
     row.responseChunks.length = 0;
     write({ event: 'http_end', id: row.id, status: row.status, response_request_id: row.responseId,
       response_request_id_source: row.responseIdSource, ended_ms: performance.now(), observation: 'undici-response-trailers',
+      ...(providerBody ? { provider_body: providerBody } : {}),
       ...(row.structural ? { library_structure: structure ?? null } : {}) });
   });
   subscribe('error', ({ request, error }) => {
