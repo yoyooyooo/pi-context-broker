@@ -40,11 +40,11 @@ test('packaged notices retain the complete selected CLI original and its frozen 
 test('a selected source build accepts its frozen version and rejects wrong packages or altered bundle bytes', () => {
   const hash = value => createHash('sha256').update(value).digest('hex');
   const fixture = { expectedVersion: '0.1.0', cliBytes: Buffer.from('frozen-cli'), sdkBytes: Buffer.from('frozen-sdk'), managementBytes: Buffer.from('frozen-management'), refBytes: Buffer.from('frozen-ref'),
-    manifest: { version: 1, package: 'ntn-skills', package_version: '0.1.0', sdk_version: 3, skill_ref_version: 2,
-      consumer_contract_version: 1, consumption_effects_version: 1, catalog_directory_contract_version: 1,
+    manifest: { version: 1, package: 'ntn-skills', package_version: '0.1.0', sdk_version: 4, skill_ref_version: 2,
+      consumer_contract_version: 2, consumption_effects_version: 1,
       content_search_contract_version: 1,
       candidate_snapshot_contract_version: 1, source_materialization_version: 1,
-      read_output_proof_version: 1, resource_read_contract_version: 1, resource_read_effects_version: 1,
+      read_output_proof_version: 1, resource_read_contract_version: 2, resource_read_effects_version: 1,
       management_sha256: hash('frozen-management'), cli_sha256: hash('frozen-cli'), sdk_sha256: hash('frozen-sdk'), ref_sha256: hash('frozen-ref') } };
   assert.deepEqual(verifyBundledRuntime(fixture), { management: fixture.manifest.management_sha256, cli: fixture.manifest.cli_sha256, sdk: fixture.manifest.sdk_sha256, ref: fixture.manifest.ref_sha256 });
   for (const change of [
@@ -52,6 +52,10 @@ test('a selected source build accepts its frozen version and rejects wrong packa
     value => { value.manifest.package = 'other-package'; },
     value => { value.manifest.version = 2; },
     value => { value.manifest.sdk_version = 1; },
+    value => { value.manifest.sdk_version = 3; },
+    value => { value.manifest.consumer_contract_version = 1; },
+    value => { value.manifest.resource_read_contract_version = 1; },
+    value => { value.manifest.catalog_directory_contract_version = 1; },
     value => { delete value.manifest.consumption_effects_version; },
     value => { delete value.manifest.content_search_contract_version; },
     value => { delete value.manifest.candidate_snapshot_contract_version; },

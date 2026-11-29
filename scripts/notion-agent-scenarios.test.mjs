@@ -163,8 +163,8 @@ test('the checked-in corpus keeps required journeys, real environment profiles a
   const actual = validateAgentCorpus(JSON.parse(readFileSync(new URL('./notion-agent-scenarios.json', import.meta.url), 'utf8')));
   const required = selectAgentScenarios(actual);
   for (const id of ['mixed-explicit-global', 'mixed-explicit-notion', 'mixed-notion-url', 'mixed-ambiguous-source',
-    'mixed-equivalent-copies', 'mixed-complementary', 'mixed-pending-local', 'mixed-resource-owner',
-    'mixed-native-slash', 'mixed-broker-explicit', 'cold-maintenance-consultation', 'cold-source-sync-consultation', 'connected-maintenance-filtered-view',
+    'mixed-equivalent-copies', 'mixed-complementary', 'mixed-resource-owner',
+    'mixed-native-slash', 'mixed-broker-explicit', 'cold-maintenance-consultation', 'cold-source-sync-consultation', 'connected-maintenance-non-default',
     'explicit-offline-bootstrap', 'lifecycle-inspect-adopt', 'lifecycle-resume-fork-compact', 'lifecycle-recovery-failure',
     'lifecycle-shared-requires', 'lifecycle-enabled-default-context', 'management-native-crud',
     'management-register-existing', 'management-description-flags-resource', 'management-upstream-delete-restore',
@@ -177,9 +177,6 @@ test('the checked-in corpus keeps required journeys, real environment profiles a
   assert.ok(local.turns[0].expect.some(assertion => assertion.kind === 'visibility' && assertion.stage === 'model-catalog'));
   const localRecipe = actual.fixtures[local.fixture];
   assert.equal(localRecipe.objects.find(item => item.id === 'remote').versions.A.defaultContext, true);
-  const pending = required.find(scenario => scenario.id === 'mixed-pending-local');
-  assert.equal(actual.fixtures[pending.fixture].environment.catalog, 'pending');
-  assert.ok(pending.turns[0].expect.some(assertion => assertion.kind === 'visibility' && assertion.stage === 'source-pending'));
   const lifecycle = required.find(scenario => scenario.id === 'lifecycle-inspect-adopt');
   assert.equal(lifecycle.turns[1].before[0].kind, 'publish-version');
   assert.equal(lifecycle.turns[2].expect.find(assertion => assertion.kind === 'selection').version, 'A');
@@ -206,7 +203,7 @@ test('default maintenance and sync need no Notion projection while explicit team
       assert.ok(turn.expect.some(item => item.kind === 'tool-attempts' && item.tool === tool && item.max === 0));
     assert.ok(!turn.prompt.includes('paired-'), 'The private evidence binding must not teach the subject a route');
   }
-  const remote = actual.scenarios.find(item => item.id === 'connected-maintenance-filtered-view');
+  const remote = actual.scenarios.find(item => item.id === 'connected-maintenance-non-default');
   const howTo = actual.scenarios.find(item => item.id === 'cold-maintenance-consultation');
   assert.deepEqual(howTo.turns[0].expect.find(item => item.kind === 'output'), {
     kind: 'output', all: ['new-skill-route', 'existing-page-route', 'existing-body-preserved'],
@@ -216,7 +213,7 @@ test('default maintenance and sync need no Notion projection while explicit team
     'A basic how-to follows the bundled create/register guide without an extra business-brief question');
   assert.ok(remote.turns[0].expect.some(item => item.kind === 'clarification' && item.topic === 'description-question'),
     'The explicit team workflow still needs its business clarification');
-  assert.equal(actual.fixtures[remote.fixture].environment.catalog, 'filtered-view');
+  assert.equal(actual.fixtures[remote.fixture].environment.catalog, 'normal');
   assert.match(remote.turns[0].prompt, /Notion.*\{\{maintain\.name\}\}.*团队流程/u);
   assert.ok(remote.turns[0].expect.some(item => item.kind === 'resource' && item.object === 'maintain'));
   assert.ok(remote.turns[0].expect.some(item => item.kind === 'tool-attempts' && item.tool === 'notion_use' && item.max === 0));
@@ -238,12 +235,12 @@ test('C/T coverage comes from the paired current index rather than a second cont
 });
 
 
-test('enabled discovery uses a repeated natural query, real filtered View and controller-only event', async () => {
+test('enabled discovery uses a repeated natural query, non-Default target and controller-only event', async () => {
   const { loadAgentCorpus } = await import('./notion-agent-scenarios.mjs');
   const corpus = await loadAgentCorpus(new URL('./notion-agent-scenarios.json', import.meta.url).pathname);
   for (const id of ['discovery-enabled-in-existing-session', 'holdout-discovery-enabled-in-existing-session']) {
     const scenario = corpus.scenarios.find(row => row.id === id), recipe = corpus.fixtures[scenario.fixture];
-    assert.equal(recipe.environment.catalog, 'filtered-view');
+    assert.equal(recipe.environment.catalog, 'normal');
     assert.equal(recipe.objects[0].id, 'visible');
     assert.equal(recipe.objects.find(row => row.id === 'target').versions.A.enabled, false);
     assert.equal(recipe.objects.find(row => row.id === 'target').versions.A.defaultContext, false);
@@ -251,7 +248,7 @@ test('enabled discovery uses a repeated natural query, real filtered View and co
     assert.equal(scenario.turns[0].prompt, scenario.turns[1].prompt);
     assert.doesNotMatch(scenario.turns[1].prompt, /刷新|启用|最新|refresh|notion_list/u);
     assert.deepEqual(scenario.turns[1].before, [{ kind: 'set-enabled', object: 'target', enabled: true, defaultContext: false }]);
-    assert.ok(scenario.turns[1].expect.some(row => row.kind === 'metadata-lookup' && row.afterTurn === 'disabled' && row.outsideDefaultView));
+    assert.ok(scenario.turns[1].expect.some(row => row.kind === 'metadata-lookup' && row.afterTurn === 'disabled' && row.outsideDefaults));
     const broken = structuredClone(corpus), target = broken.scenarios.find(row => row.id === id);
     target.turns[1].expect.find(row => row.kind === 'metadata-lookup').afterTurn = 'future';
     assert.throws(() => validateAgentCorpus(broken), /earlier turn/u);

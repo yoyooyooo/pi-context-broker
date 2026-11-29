@@ -16,7 +16,7 @@ import { readNotionAgentCliProcesses } from './notion-agent-cli-process.mjs';
 import { observeGraphSdk } from './notion-skill-graph-model-evidence.mjs';
 import { safeRequestMetrics } from './notion-default-context.mjs';
 import { verifyBundledRuntime } from './verify-package-closure.mjs';
-import { candidateSourceConfig, inspectCandidatePackageRegistration, candidatePayloadBodies, candidateTaskExtensionSource, candidateTransportCoverage } from './verify-pi-daily-candidate.mjs';
+import { candidateSourceConfig, inspectCandidatePackageRegistration, candidatePayloadBodies, candidateTaskExtensionSource, candidateTransportCoverage, observeCandidateConsumer, finishCandidateConsumer } from './verify-pi-daily-candidate.mjs';
 import { dailyObserverPreloadSource, observedDailyHostProcess, observedRows, ownedPiProcesses } from './pi-host-observation.mjs';
 
 // This is an implementation of the existing candidate entry, not another host
@@ -89,23 +89,12 @@ export async function workflowCatalogFault(bindings, ownedStateRoot) {
   return { mode: 'store-unavailable', expectedErrorCode: 'STATE_UNAVAILABLE', proof };
 }
 
-export async function awaitWorkflowCatalog(file, timeoutMs, { pendingOnly = false, sourceId, library, expectedFailure } = {}) {
-  assert.ok(!pendingOnly || !expectedFailure, 'A catalog cannot be both pending and a verified failure');
+export async function awaitWorkflowCatalog(file, timeoutMs, { sourceId, library, expectedFailure } = {}) {
   const startedAt = performance.now();
   while (performance.now() - startedAt < timeoutMs) {
     const events = await rows(file);
-    const starts = events.filter(row => row.phase === 'started' && row.kind === 'sdk' && row.operation === 'list' &&
+    const starts = events.filter(row => row.phase === 'started' && row.kind === 'sdk' && ['local-reserve', 'local-view'].includes(row.operation) &&
       row.source_id === sourceId && typeof row.library === 'string' && row.library.replaceAll('-', '') === library.replaceAll('-', ''));
-    if (pendingOnly) {
-      const started = starts[0];
-      if (started) {
-        assert.ok(!events.some(row => row.phase === 'completed' && row.requestId === started.requestId),
-          'The real pending catalog window ended before the first user input');
-        return { mode: 'pending', requestId: started.requestId, startedNs: started.monotonicNs, waitedMs: performance.now() - startedAt };
-      }
-      await new Promise(resolveDelay => setTimeout(resolveDelay, 25));
-      continue;
-    }
     const completed = events.find(row => row.phase === 'completed' && starts.some(start => start.requestId === row.requestId));
     if (completed) {
       if (expectedFailure) {
@@ -281,7 +270,7 @@ export async function bindPairedWorkflowEvidence(bindings, brokerRoot, scenario)
 
 async function input(config) {
   assert.equal(config.version, 1); assert.equal(config.scope, 'notion-agent-workflow');
-  const fields = ['version', 'scope', 'scenarioFile', 'scenarioId', 'profile', 'bindingsFile', 'brokerRoot', 'cliRoot', 'sourceId', 'library', 'additionalLibrary', 'packageIndex', 'evidenceRoot', 'model', 'thinkingLevel', 'timeoutMs', 'catalogTimeoutMs', 'viewId', 'retestOf'];
+  const fields = ['version', 'scope', 'scenarioFile', 'scenarioId', 'profile', 'bindingsFile', 'brokerRoot', 'cliRoot', 'sourceId', 'library', 'additionalLibrary', 'packageIndex', 'evidenceRoot', 'model', 'thinkingLevel', 'timeoutMs', 'catalogTimeoutMs', 'retestOf'];
   assert.ok(Object.keys(config).every(key => fields.includes(key)), 'Unsupported natural workflow configuration field');
   for (const key of ['timeoutMs', 'catalogTimeoutMs']) if (config[key] !== undefined)
     assert.ok(Number.isSafeInteger(config[key]) && config[key] > 0 && config[key] <= 2_147_483_647,
@@ -312,7 +301,6 @@ async function input(config) {
     assert.ok(config.additionalLibrary && bindings.private.fixture.libraries, 'Library journeys require two independently prepared roots');
     assert.equal(bindings.private.fixture.libraries.A.library_id, config.library);
     assert.equal(bindings.private.fixture.libraries.B.library_id, config.additionalLibrary.library);
-    assert.equal(config.viewId, undefined, 'Library journeys use complete root catalogs');
   } else assert.equal(config.additionalLibrary, undefined, 'Additional Sources are reserved for the finite Library journeys');
   return { corpus, bindings, scenario };
 }
@@ -326,8 +314,7 @@ export function agentWorkflowSourceConfig(original, options, additionalLibrary) 
   assert.match(additionalLibrary.library, /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/u);
   assert.notEqual(additionalLibrary.library, options.library, 'The additional root must be distinct');
   assert.ok(!config.sources.some(source => source.id === additionalLibrary.sourceId), 'Do not replace an existing Source');
-  config.sources.push({ id: additionalLibrary.sourceId, type: 'notion', library: additionalLibrary.library,
-    cacheDir: join(options.cacheDir, additionalLibrary.sourceId), prefetch: false });
+  config.sources.push({ id: additionalLibrary.sourceId, type: 'notion', library: additionalLibrary.library });
   return config;
 }
 
@@ -407,7 +394,7 @@ export async function workflowToolHistory(segments) {
   for (const segment of segments) {
     const files = segment.observer.files, tasks = await identity(files.tasks);
     const responses = [];
-    for (const end of (await rows(files.sdk)).filter(row => row.phase === 'sdk-end' && ['read', 'list'].includes(row.operation))) {
+    for (const end of (await rows(files.sdk)).filter(row => row.phase === 'sdk-end' && ['read', 'local-read', 'list'].includes(row.operation))) {
       const directory = join(dirname(files.sdk), 'sdk-responses'), path = resolve(directory, end.responseFile);
       assert.equal(dirname(path), directory, 'SDK response must stay in its observed segment');
       assert.equal(end.responseFile, end.requestId + '.json', 'Retain the original SDK response filename');
@@ -418,7 +405,27 @@ export async function workflowToolHistory(segments) {
   return { version: 1, artifacts: sdkSegments.map(segment => segment.tasks), sdkSegments };
 }
 
-async function writeObservers(control, config, sourceCache, bodies, index) {
+/** Bind the observed local V response to the same host operation and clock. */
+export async function workflowLocalViews(segment) {
+  const output = [], events = await rows(segment.observer.files.sdk);
+  for (const end of events.filter(row => row.phase === 'sdk-end' && row.status === 'completed'
+    && ['local-view', 'local-reserve'].includes(row.operation))) {
+    assert.equal(end.resultObserved, true);
+    const starts = segment.source.events.filter(row => row.phase === 'started' && row.kind === 'sdk'
+      && row.requestId === 'sdk:' + end.pid + ':' + end.requestId && row.operation === end.operation);
+    assert.equal(starts.length, 1, 'A local View needs its original SDK caller');
+    const start = starts[0];
+    assert.equal(start.pid, end.pid); assert.ok(typeof start.source_id === 'string' && typeof start.library === 'string');
+    const directory = join(dirname(segment.observer.files.sdk), 'sdk-responses');
+    const path = resolve(directory, end.responseFile);
+    assert.equal(dirname(path), directory); assert.equal(end.responseFile, end.requestId + '.json');
+    output.push({ requestId: end.requestId, operation: end.operation, pid: end.pid, completedNs: end.monotonic_ns,
+      sourceId: start.source_id, library: start.library, artifact: await identity(path) });
+  }
+  return output;
+}
+
+async function writeObservers(control, config, storeRoot, bodies, index) {
   await mkdir(control, { recursive: true, mode: 0o700 });
   const payloads = join(control, 'payloads'), branches = join(control, 'branches'), responses = join(control, 'sdk-responses'), toolResults = join(control, 'tool-results');
   for (const path of [payloads, branches, responses, toolResults]) await mkdir(path, { mode: 0o700 });
@@ -439,7 +446,7 @@ async function writeObservers(control, config, sourceCache, bodies, index) {
     ownerPackage: { packageName: '@earendil-works/pi-coding-agent', binName: 'pi' } }), { flag: 'wx', mode: 0o600 });
   await writeFile(sdkPreload, "import fs from 'node:fs';import {channel} from 'node:diagnostics_channel';import {createHash} from 'node:crypto';import {isMainThread} from 'node:worker_threads';const hash=value=>createHash('sha256').update(value).digest('hex');\n"
     + safeRequestMetrics.toString() + '\nif(isMainThread&&process.ppid===' + process.pid + '){const sdk=(' + observeGraphSdk.toString()
-    + ')({channel,fs,safeMetrics:safeRequestMetrics,paths:' + JSON.stringify({ ledger: files.sdk, responses, outputRoot: sourceCache })
+    + ')({channel,fs,safeMetrics:safeRequestMetrics,paths:' + JSON.stringify({ ledger: files.sdk, responses, storeRoot: storeRoot })
     + '});let done=false;const finish=()=>{if(!done){done=true;sdk.close();}};process.once("beforeExit",finish);process.once("exit",finish);}\n', { flag: 'wx', mode: 0o600 });
   return { files, extensions, processDirectory, hostDirectory, preloads: [hostPreload, sourcePreload, sdkPreload] };
 }
@@ -492,10 +499,8 @@ export async function runAgentWorkflow(config) {
   await save(projectSettings, agentWorkflowProjectSettings(registration.projectSettings, scenario));
   const ownedStateRoot = join(stateRoot, 'state'); await mkdir(ownedStateRoot, { mode: 0o700 });
   await save(join(ownedStateRoot, 'agent-workflow-owner.json'), { runId: fixture.runId, fixtureRoot: fixture.root, token: fixture.ownership.token });
-  const sourceCache = join(stateRoot, 'broker-cache'), sourceConfigPath = join(evidence, 'source-config.json');
-  const viewId = fixture.viewId ?? config.viewId;
-  if (fixture.viewId && config.viewId) assert.equal(config.viewId, fixture.viewId, 'Use the owned fixture View');
-  const candidateSource = agentWorkflowSourceConfig(source, { sourceId: config.sourceId, library: config.library, cacheDir: sourceCache, viewId }, config.additionalLibrary);
+  const sourceConfigPath = join(evidence, 'source-config.json');
+  const candidateSource = agentWorkflowSourceConfig(source, { sourceId: config.sourceId, library: config.library }, config.additionalLibrary);
   if (scenario.fixture.environment?.offline === true) {
     const selected = candidateSource.sources.find(item => item.id === config.sourceId);
     selected.discovery = { ...selected.discovery, offline: true };
@@ -507,7 +512,6 @@ export async function runAgentWorkflow(config) {
   await mkdir(env.NTN_SKILLS_CONFIG_HOME, { recursive: true, mode: 0o700 });
   await save(join(env.NTN_SKILLS_CONFIG_HOME, 'config.json'), { default_library: config.library });
   if (scenario.fixture.environment?.catalog === 'unauthorized') env.NOTION_API_TOKEN = 'secret_owned_agent_workflow_invalid_identity';
-  if (scenario.fixture.environment?.catalog === 'filtered-view') assert.ok(fixture.viewId, 'A filtered-view scenario requires a real owned Notion View binding');
   const selectedHost = await resolveHost('pi'), host = { ...selectedHost, parent_pid: process.pid, launcher: await identity(selectedHost.path) };
   let selection;
   const result = { version: 1, scope: config.scope, status: 'running', runId, evidence, startedAt: new Date().toISOString(), plan,
@@ -517,15 +521,15 @@ export async function runAgentWorkflow(config) {
       temporaryRoot: env.TMPDIR, projectContext, temporaryFiles: 'environment-convention-not-sandbox', model: 'magpie/group/worker', thinkingLevel: 'high' },
     segments: [], events: [], turns: scenario.turns.map(turn => ({ id: turn.id, status: 'not_run' })), retestOf: config.retestOf ?? null };
   await save(join(evidence, 'config.json'), config); await save(join(evidence, 'initial-bindings.json'), bindings); await save(join(evidence, 'initial-state.json'), {
-    cache: 'cold', stateRoot, ownedStateRoot, sourceCache, schedulerRoot: env.NTN_SKILLS_SCHEDULER_ROOT, temporaryRoot: env.TMPDIR, projectContext,
+    cache: 'cold', stateRoot, ownedStateRoot, storeRoot: env.NTN_SKILLS_HOME, schedulerRoot: env.NTN_SKILLS_SCHEDULER_ROOT, temporaryRoot: env.TMPDIR, projectContext,
     temporaryFiles: 'environment-convention-not-sandbox', oracle: 'independent', createdAt: result.startedAt });
   await save(join(evidence, 'started.json'), result);
   const implementation = await workflowImplementationEvidence(evidence, { registration, settingsIdentity: before.settings });
-  let rpc, segment, currentSession, segmentIndex = 0;
+  let rpc, segment, currentSession, consumer, segmentIndex = 0;
   const forkBindings = new Map();
   const start = async resume => {
     const control = join(evidence, 'observation-' + (++segmentIndex));
-    const observer = await writeObservers(control, { ...config, runId }, sourceCache, Object.values(bindings.private.bodies), segmentIndex);
+    const observer = await writeObservers(control, { ...config, runId }, env.NTN_SKILLS_HOME, Object.values(bindings.private.bodies), segmentIndex);
     const args = agentWorkflowArgs(config, sessions, observer.extensions);
     if (resume) args.push('--session', resume);
     const actualEnv = { ...env, NODE_OPTIONS: [process.env.NODE_OPTIONS, ...observer.preloads.map(path => '--import=' + JSON.stringify(path))].filter(Boolean).join(' ') };
@@ -558,12 +562,9 @@ export async function runAgentWorkflow(config) {
     segment.commandsArtifact = await identity(join(control, 'commands.json'));
     const catalogMode = scenario.fixture.environment?.catalog ?? 'normal';
     const catalogSelection = workflowSelectedLibrary(config, await rpc.command('get_entries'));
-    if (['normal', 'filtered-view'].includes(catalogMode) && !scenario.fixture.environment?.offline)
+    if (catalogMode === 'normal' && !scenario.fixture.environment?.offline)
       segment.catalogBarrier = await awaitWorkflowCatalog(observer.files.source, config.catalogTimeoutMs ?? 90000,
         { ...catalogSelection, expectedFailure: await workflowCatalogFault(bindings, ownedStateRoot) });
-    else if (catalogMode === 'pending')
-      segment.catalogBarrier = await awaitWorkflowCatalog(observer.files.source, config.catalogTimeoutMs ?? 90000,
-        { pendingOnly: true, ...catalogSelection });
     else segment.catalogBarrier = { mode: catalogMode, waited: false };
   };
   const close = async () => {
@@ -592,6 +593,7 @@ export async function runAgentWorkflow(config) {
       observed.sourceObservationWindow = { startedNs: started, endedNs: receipt.endedNs, includesStartup: first };
       observed.backgroundSource = (owner.source?.events ?? []).filter(event => !observed.source.includes(event));
       observed.sourceCoverage = owner.source?.complete === true && owner.source.errors.length === 0;
+      observed.visibility = { ...observed.visibility, localViews: await workflowLocalViews(owner) };
       const cliProcesses = await readNotionAgentCliProcesses({ directory: owner.observer.processDirectory,
         sourceObservation: owner.source, expectedEntries: [result.baseline[2], result.cliFiles[1]] });
       observed.cliProcesses = { version: 1, artifacts: cliProcesses.artifacts,
@@ -621,6 +623,17 @@ export async function runAgentWorkflow(config) {
   try {
     result.mcpAuthorization = await prepareWorkflowMcpAuthorization(scenario, { cli: cliFiles[1].path,
       cwd, env, evidence, expectedCli: cliFiles[1] });
+    if (!scenario.fixture.environment?.offline && !await workflowCatalogFault(bindings, ownedStateRoot)) {
+      consumer = await observeCandidateConsumer({ library: config.library, additionalLibrary: config.additionalLibrary?.library },
+        { environment: env, evidence, defaultEntry: cliFiles[1].realpath });
+      try {
+        result.initialServiceSync = await consumer.sync(config.library);
+        if (config.additionalLibrary) result.additionalServiceSync = await consumer.sync(config.additionalLibrary.library);
+      } catch (error) {
+        if (scenario.fixture.environment?.catalog !== 'unauthorized') throw error;
+        result.expectedServiceRejection = { code: error.code ?? error.name, message: error.message };
+      }
+    }
     await start();
     for (let index = 0; index < scenario.turns.length; index++) {
       const declared = corpus.scenarios.find(item => item.id === scenario.id).turns[index], receipt = result.turns[index];
@@ -738,6 +751,13 @@ export async function runAgentWorkflow(config) {
         if (segment) segment.source = await readSourceObservation(segment.observer.files.source);
       }
     }
+    try {
+      await consumer?.close();
+      result.sourceCost = await finishCandidateConsumer(consumer, {
+        hostDirectories: result.segments.map(item => item.observer.hostDirectory),
+        sourceObservations: result.segments.map(item => item.source),
+      });
+    } catch (error) { result.sourceCostError = { code: error.code ?? error.name, message: error.message }; result.status = 'failed'; }
     // A later external event failure must not erase already completed turns.
     try { await analyzeObserved(); }
     catch (error) { result.analysisError = { code: error.code ?? error.name, message: error.message }; result.status = 'failed'; }

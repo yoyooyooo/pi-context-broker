@@ -35,7 +35,7 @@ function delayPlan(facts) {
       ['root', '/v1/pages/' + library.library_id],
       ['children', '/v1/blocks/' + library.library_id + '/children'],
       ['skills-schema', '/v1/data_sources/' + library.skills.data_source_id],
-    ].map(([label, path]) => ({ label: 'post-catalog-' + label, stage: 'post_catalog', operation: 'list', path, delay_ms: 12000 })),
+    ].map(([label, path]) => ({ label: 'post-service-sync-' + label, stage: 'post_service_sync', operation: 'service-sync', path, delay_ms: 12000 })),
     ...[0, 1].map(index => ({ label: 'final-consume-' + (index ? 'required' : 'root'), stage: 'final_consume',
       operation: 'consume', path: '/v1/pages/' + facts.members[index].legacy_page_id, delay_ms: 18000 })),
   ].map(item => ({ ...item, method: 'GET' }));
@@ -57,9 +57,9 @@ function activeOwner(events, item, piPid) {
     return { request_id: request.request_id, manager_pid: child.child_pid };
   }
   // The public manager still verifies the consumer scope after its child closes.
-  // Release that matching GET immediately; only a ready-result-followed SDK list
-  // can own the delayed post-catalog response.
-  if (item.label === 'post-catalog-root' && management.length) {
+  // Release that matching GET immediately; only a ready-result-followed service-sync
+  // can own the delayed post-service-sync response.
+  if (item.label === 'post-service-sync-root' && management.length) {
     assert.equal(sdk.length, 0);
     const request = one(management, 'One unfinished management request owns this metadata GET');
     const child = one(own.filter(row => row.kind === 'manager_transport' && row.event === 'spawn'),
@@ -67,7 +67,7 @@ function activeOwner(events, item, piPid) {
     return { deferred: true, request_id: request.request_id, manager_pid: child.child_pid };
   }
   assert.equal(management.length, 0, 'A consumer SDK hold cannot overlap management');
-  if (['post_catalog', 'final_consume'].includes(item.stage)) {
+  if (['post_service_sync', 'final_consume'].includes(item.stage)) {
     const ready = one(own.filter(row => row.kind === 'context-broker.notion-materialization' && row.event === 'result'),
       'Post-management holds require the actual ready receipt');
     assert.ok(['ready', 'already_ready'].includes(ready.status));
@@ -221,7 +221,7 @@ export function assertColdMaterializationBudget({ receipt, facts, source, events
         assert.ok(BigInt(end.observer_monotonic_ns) < BigInt(start.observer_monotonic_ns),
           'The original read and discovery operations must settle before management');
       else assert.ok(BigInt(begin.observer_monotonic_ns) > BigInt(managed.observer_monotonic_ns),
-        'Post-catalog and final consume must follow the actual ready management result');
+        'Service synchronization and final consume must follow the actual ready management result');
     }
     assert.ok(BigInt(proof.reached_monotonic_ns) >= BigInt(request.started_monotonic_ns));
     assert.ok(milliseconds(proof.released_monotonic_ns, proof.reached_monotonic_ns) >= proof.delay_ms);
@@ -234,7 +234,7 @@ export function assertColdMaterializationBudget({ receipt, facts, source, events
   assert.equal(new Set([...receipt.holds, ...receipt.deferred_holds].map(proof => proof.sequence)).size,
     receipt.holds.length + receipt.deferred_holds.length, 'Immediate releases cannot also prove delayed SDK holds');
   for (const proof of receipt.deferred_holds) {
-    assert.equal(proof.label, 'post-catalog-root'); assert.equal(proof.stage, 'management_pending');
+    assert.equal(proof.label, 'post-service-sync-root'); assert.equal(proof.stage, 'management_pending');
     assert.equal(proof.operation, 'management'); assert.equal(proof.delay_ms, 0); assert.equal(proof.sdk_id, undefined);
     assert.equal(proof.request_id, start.request_id); assert.equal(proof.manager_pid, spawn.child_pid);
     const request = one(source.filter(row => row.sequence === proof.sequence), 'Immediate release requires its original HTTP record');
@@ -270,11 +270,11 @@ export function assertColdMaterializationBudget({ receipt, facts, source, events
   assert.ok(milliseconds(close.observer_monotonic_ns, discovery.observer_monotonic_ns) > 180000,
     'Actual discovery followed by the original manager must cross the former shared 180s limit');
 
-  const lists = own.filter(row => row.kind === 'context-broker.notion-sdk' && row.operation === 'list' && row.event === 'start'
+  const synchronizations = own.filter(row => row.kind === 'context-broker.notion-sdk' && row.operation === 'service-sync' && row.event === 'start'
     && BigInt(row.observer_monotonic_ns) > BigInt(managed.observer_monotonic_ns));
-  const refreshed = one(lists, 'A real complete post-management catalog must precede normal consumption');
+  const refreshed = one(synchronizations, 'The actual post-management service synchronization must precede normal consumption');
   const end = one(own.filter(row => row.kind === 'context-broker.notion-sdk' && row.event === 'end' && row.id === refreshed.id),
-    'The complete post-management catalog must settle');
+    'The complete post-management service synchronization must settle');
   assert.equal(end.status, 'completed');
   const consumed = one(own.filter(row => row.kind === 'context-broker.notion-sdk-result' && row.operation === 'consume' && row.value?.status === 'ready'),
     'One final ordinary ready consume is required');
@@ -289,9 +289,9 @@ export function assertColdMaterializationBudget({ receipt, facts, source, events
   assert.ok(completed >= BigInt(consumeEnd.observer_monotonic_ns));
   const discoveryEnd = one(own.filter(row => row.kind === 'context-broker.notion-sdk' && row.event === 'end' && row.id === discovery.id),
     'Slow discovery must retain its original terminal');
-  const catalogHolds = receipt.holds.filter(proof => proof.stage === 'post_catalog');
+  const catalogHolds = receipt.holds.filter(proof => proof.stage === 'post_service_sync');
   const consumeHolds = receipt.holds.filter(proof => proof.stage === 'final_consume');
-  assert.ok(catalogHolds.every(proof => proof.sdk_id === refreshed.id), 'Every post-catalog delay belongs to the actual refreshed SDK operation');
+  assert.ok(catalogHolds.every(proof => proof.sdk_id === refreshed.id), 'Every post-service-sync delay belongs to the actual refreshed SDK operation');
   assert.ok(consumeHolds.every(proof => proof.sdk_id === consumeStart.id), 'Every final body delay belongs to the actual ready consume');
   const discoveryMs = milliseconds(discoveryEnd.observer_monotonic_ns, discovery.observer_monotonic_ns);
   const catalogMs = milliseconds(end.observer_monotonic_ns, refreshed.observer_monotonic_ns);
@@ -301,14 +301,14 @@ export function assertColdMaterializationBudget({ receipt, facts, source, events
   const finalizationMs = milliseconds(consumeEnd.observer_monotonic_ns, managed.observer_monotonic_ns);
   const nonManagementMs = milliseconds(consumeEnd.observer_monotonic_ns, discovery.observer_monotonic_ns) - managementMs;
   assert.ok(discoveryMs >= 114000 && discoveryMs < 180000, 'Observed discovery must fit its own 180s allowance');
-  assert.ok(catalogMs >= 36000, 'The actual post-management catalog must include its 36s HTTP delay');
+  assert.ok(catalogMs >= 36000, 'The actual post-management service synchronization must include its 36s HTTP delay');
   assert.ok(consumeMs >= 36000, 'The actual final consume must include both 18s owner delays');
   assert.ok(finalizationMs >= 72000 && finalizationMs < 180000, 'Observed finalization must fit its own 180s allowance');
   assert.ok(nonManagementMs > 180000, 'Discovery and finalization together must cross the former shared 180s limit');
   return { version: 1, kind: 'cold-budget-phase-observation', pi_pid: piPid, manager_pid: spawn.child_pid, request_id: start.request_id,
-    discovery_sdk_id: discovery.id, catalog_sdk_id: refreshed.id, consume_sdk_id: consumeStart.id,
+    discovery_sdk_id: discovery.id, service_sync_sdk_id: refreshed.id, consume_sdk_id: consumeStart.id,
     total_ms: milliseconds(completed, sent), initial_read_ms: milliseconds(discovery.observer_monotonic_ns, sent),
-    discovery_ms: discoveryMs, management_ms: managementMs, post_catalog_ms: catalogMs, final_consume_ms: consumeMs,
+    discovery_ms: discoveryMs, management_ms: managementMs, post_service_sync_ms: catalogMs, final_consume_ms: consumeMs,
     observed_finalization_ms: finalizationMs, observed_non_management_ms: nonManagementMs,
     delayed_http_count: receipt.holds.filter(proof => proof.delay_ms > 0).length, immediate_management_releases: receipt.deferred_holds.length };
 

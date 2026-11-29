@@ -97,8 +97,8 @@ test('candidate package override changes only the reviewed local package slot', 
 });
 
 test('candidate source preserves local discovery and refuses ambiguous daily source changes', () => {
-  const original = { skillRoots: ['/real/skills'], ruleRoots: ['/real/rules'], discoveryCatalogs: ['/real/catalog.yaml'], sources: [{ id: 'local', type: 'filesystem', roots: ['/real/other'] }, { id: 'notion', type: 'notion', library: 'old', prefetch: false }] };
-  const input = { sourceId: 'notion', library: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', cacheDir: '/owned/cache' };
+  const original = { skillRoots: ['/real/skills'], ruleRoots: ['/real/rules'], discoveryCatalogs: ['/real/catalog.yaml'], sources: [{ id: 'local', type: 'filesystem', roots: ['/real/other'] }, { id: 'notion', type: 'notion', library: 'old' }] };
+  const input = { sourceId: 'notion', library: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa' };
   const candidate = candidateSourceConfig(original, input);
   assert.deepEqual(candidate.skillRoots, original.skillRoots); assert.deepEqual(candidate.sources[0], original.sources[0]);
   assert.equal(original.sources[1].library, 'old'); assert.equal(candidate.sources[1].library, input.library);
@@ -743,18 +743,17 @@ test('exact body counts exclude tool definitions, details, and call arguments, r
   assert.equal(candidatePayloadBodies({ messages: [{ content: JSON.stringify({ content: body }) }] }, [file])[0].occurrences, 1);
 });
 
-test('candidate View is explicit, remains in the same source, and cannot leak from a different library', () => {
+test('candidate source refuses retired directory authorities and private stores', () => {
   const library = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
-  const viewId = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
-  const original = { sources: [{ id: 'notion', type: 'notion', library, default_view_id: viewId, prefetch: false }] };
-  const input = { sourceId: 'notion', library, cacheDir: '/owned/cache' };
-  assert.equal(candidateSourceConfig(original, input).sources[0].default_view_id, viewId);
-  const selected = 'cccccccc-cccc-4ccc-8ccc-cccccccccccc';
-  assert.equal(candidateSourceConfig(original, { ...input, viewId: selected }).sources[0].default_view_id, selected);
-  assert.equal(original.sources[0].default_view_id, viewId);
-  assert.throws(() => candidateSourceConfig(original, { ...input, library: selected }));
-  assert.equal(candidateSourceConfig(original, { ...input, library: selected, viewId }).sources[0].default_view_id, viewId);
-  for (const invalid of ['', 'first', null, true]) assert.throws(() => candidateSourceConfig(original, { ...input, viewId: invalid }));
+  const source = { id: 'notion', type: 'notion', library };
+  const input = { sourceId: 'notion', library };
+  assert.deepEqual(candidateSourceConfig({ sources: [source] }, input), { sources: [source] });
+  for (const [key, value] of [['default_view_id', 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb'],
+    ['profile_id', 'old-profile'], ['cacheDir', '/old/private-store'], ['prefetch', false]]) {
+    const original = { sources: [{ ...source, [key]: value }] }, before = structuredClone(original);
+    assert.throws(() => candidateSourceConfig(original, input), new RegExp(key, 'u'));
+    assert.deepEqual(original, before);
+  }
 });
 
 test('proof matching cannot combine owner and snapshot from different records', () => {
@@ -1054,29 +1053,28 @@ test('interaction provenance snapshots actual registered files without altering 
   handlers.get('session_shutdown')({}); assert.equal(writes.at(-1).complete, true);
 });
 
-function preparedObservationFixture({ kind = 'candidate', storage = 'entry', refresh = false, canonical = false } = {}) {
+function preparedObservationFixture({ kind = 'candidate', inspect = false, refresh = false, canonical = false } = {}) {
     const handlers = new Map(), rows = [], saved = new Map(), reads = [], baseDir = '/installed/pi-compact-ui';
     const probes = [], id = 'read-call', scope = 'a'.repeat(64), owner = 'skill://skill-test?library=8368ca66-006e-5da4-82e0-744dfa23c8e8', snapshot = 's_' + 'b'.repeat(64);
     const resource = kind === 'resource', relative = resource ? 'references/rates.md' : 'SKILL.md';
     const mainBody = Buffer.from('完整正文\n'), resourceBody = Buffer.from('精确资源\n'), body = resource ? resourceBody : mainBody;
-    const path = '/cache/notion/scopes/' + scope + '/records/' + sha(owner) + '/' +
-      (storage === 'resource' ? 'resources' : 'entries') + '/' + snapshot + '/tree/' + relative;
-    const manifestPath = path.slice(0, -('/tree/' + relative).length) + '/.broker-entry.json', ref = owner;
+    const path = '/state/ntn-skills/packages/' + snapshot + '/tree/' + relative;
+    const manifestPath = path.slice(0, -('/tree/' + relative).length) + '/manifest.json', ref = owner;
     const mainId = 'file-' + 'd'.repeat(64), resourceId = 'file-' + 'f'.repeat(64);
     const mainRef = skillFileRef(owner, 'SKILL.md', snapshot);
     const resourceRef = skillFileRef(owner, 'references/rates.md', snapshot);
     const locator = { type: 'shared_skill', library_id: '8368ca66-006e-5da4-82e0-744dfa23c8e8', page_id: 'page', database_id: 'db' };
     const binding = { record: { id: owner, kind: 'skill', locator, entrypoint: 'SKILL.md', ref: skillFileRef(owner, 'SKILL.md') },
       scope, snapshot_id: snapshot, version_id: 'c'.repeat(64), body_sha256: sha(mainBody), ref: mainRef };
-    const manifest = { version: 1, projection: 'entry', manifest_complete: true, scope, id: owner, snapshot_id: snapshot,
-      version_id: binding.version_id, ref: binding.ref, entrypoint: 'SKILL.md',
-      files: [{ path: 'SKILL.md', sha256: sha(mainBody), bytes: mainBody.length, ref: mainRef },
-        { path: 'references/rates.md', sha256: sha(resourceBody), bytes: resourceBody.length, ref: resourceRef }],
+    const manifest = { scope, record: binding.record, snapshot_id: snapshot,
+      version_id: binding.version_id, entrypoint: 'SKILL.md',
+      files: [{ path: 'SKILL.md', sha256: sha(mainBody), bytes: mainBody.length, mode: '100644' },
+        { path: 'references/rates.md', sha256: sha(resourceBody), bytes: resourceBody.length, mode: '100644' }],
       file_bindings: [{ path: 'SKILL.md', file_id: mainId, page_id: locator.page_id },
         { path: 'references/rates.md', file_id: resourceId, page_id: 'resource-page' }] };
     const originals = new Map([[baseDir + '/package.json', Buffer.from('{"name":"pi-compact-ui"}')],
       [baseDir + '/index.ts', Buffer.from('public implementation')], [path, body]]);
-    if (storage !== 'resource') originals.set(manifestPath, Buffer.from(JSON.stringify(manifest)));
+    originals.set(manifestPath, Buffer.from(JSON.stringify(manifest)));
     const fs = { openSync: () => 1, writeSync: (_fd, line) => rows.push(JSON.parse(line)), closeSync: () => {},
       readFileSync: path => { reads.push(path); assert.ok(originals.has(path), 'no unrelated files'); return originals.get(path); },
       existsSync: path => saved.has(path), realpathSync: path => { probes.push(path); return path; }, lstatSync: () => ({ isFile: () => true }),
@@ -1112,7 +1110,7 @@ function preparedObservationFixture({ kind = 'candidate', storage = 'entry', ref
     const result = () => handlers.get('tool_result')({ ...event, isError: false, content: [{ type: 'text', text: body.toString() }] });
     const proof = resource ? { version: 2, toolCallId: id, id: owner, scope, snapshot_id: snapshot, version_id: binding.version_id,
       path: relative, ref: resourceRef, file_id: resourceId, sha256: sha(body), bytes: body.length,
-      loaded: false, delivered_complete_text: true, ...(storage === 'resource' ? { purpose: 'inspect' } : {}) }
+      loaded: false, delivered_complete_text: true, ...(inspect ? { purpose: 'inspect' } : {}) }
       : { version: 3, toolCallId: id, snapshotId: snapshot, bodySha256: sha(body), bytes: body.length, binding,
         ...(refresh ? { purpose: 'inspect' } : {}) };
     const message = { role: 'toolResult', toolName: 'read', toolCallId: id, content: [{ type: 'text', text: body.toString() + '\nfooter' }],
@@ -1162,7 +1160,7 @@ test('unavailable reader evidence records an observation gap without changing th
 test('canonical fixed File observation uses its prior registration for main and scalar resources', () => {
   for (const options of [
     { kind: 'selected' }, { kind: 'selected', refresh: true },
-    { kind: 'resource' }, { kind: 'resource', storage: 'resource' },
+    { kind: 'resource' }, { kind: 'resource', inspect: true },
   ]) {
     const value = preparedObservationFixture({ ...options, canonical: true }); value.call(); value.result();
     assert.deepEqual(value.probes, []);
@@ -1172,7 +1170,7 @@ test('canonical fixed File observation uses its prior registration for main and 
     assert.deepEqual(JSON.parse(value.saved.get(observation.inputArtifact.path)), { ...value.original, path: value.path });
     assert.deepEqual(value.saved.get(observation.file.artifact.path), value.body);
     assert.equal(observation.originalInputSha256, sha(JSON.stringify(value.original)));
-    assert.deepEqual(value.reads.slice(2), options.storage === 'resource' ? [value.path] : [value.manifestPath, value.path]);
+    assert.deepEqual(value.reads.slice(2), [value.manifestPath, value.path]);
   }
 });
 
@@ -1192,7 +1190,7 @@ test('canonical File observation refuses absent, ambiguous, unfixed or changed a
     value => { value.proof.file_id = 'file-' + 'e'.repeat(64); },
     value => { value.proof.version_id = 'e'.repeat(64); },
   ]) {
-    const value = preparedObservationFixture({ kind: 'resource', storage: 'resource', canonical: true }); alter(value);
+    const value = preparedObservationFixture({ kind: 'resource', inspect: true, canonical: true }); alter(value);
     value.call(); value.result(); value.handlers.get('context_with_system')({ messages: [value.message] });
     assert.equal(value.rows.some(row => row.phase === 'prepared_read'), false);
     assert.deepEqual(value.probes, []); assert.ok(value.reads.every(path => path.startsWith('/installed/')));
@@ -1206,7 +1204,7 @@ test('canonical File observation refuses absent, ambiguous, unfixed or changed a
 });
 
 test('native tool-result completion seals a resource read before provider reuse changes its receipt', () => {
-  for (const options of [{ kind: 'resource' }, { kind: 'resource', storage: 'resource', canonical: true }]) {
+  for (const options of [{ kind: 'resource' }, { kind: 'resource', inspect: true, canonical: true }]) {
     const value = preparedObservationFixture(options); value.call(); value.result();
     assert.equal(value.rows.some(row => row.phase === 'prepared_read'), false);
     const original = structuredClone(value.message);
@@ -1292,7 +1290,7 @@ test('prepared-read observation waits for the same current Notion receipt before
 test('prepared observations seal selected refresh and scalar resource inputs without probing unrelated files', () => {
   for (const options of [
     { kind: 'selected' }, { kind: 'selected', refresh: true },
-    { kind: 'resource' }, { kind: 'resource', storage: 'resource' },
+    { kind: 'resource' }, { kind: 'resource', inspect: true },
   ]) {
     const value = preparedObservationFixture(options); value.call(); value.result();
     assert.equal(value.reads.length, 2); assert.deepEqual(value.probes, []);
@@ -1303,11 +1301,9 @@ test('prepared observations seal selected refresh and scalar resource inputs wit
     assert.deepEqual(value.saved.get(observation.file.artifact.path), value.body);
     assert.equal(observation.originalInputSha256, sha(JSON.stringify(value.original)));
     assert.equal(observation.preparedInputSha256, sha(JSON.stringify(value.input)));
-    assert.deepEqual(value.reads.slice(2), options.storage === 'resource' ? [value.path] : [value.manifestPath, value.path]);
-    if (options.storage === 'resource') {
-      assert.equal(observation.projection, 'resource'); assert.equal(observation.manifest, undefined);
-      assert.deepEqual(value.probes, [value.path]);
-    } else assert.ok(observation.manifest);
+    assert.deepEqual(value.reads.slice(2), [value.manifestPath, value.path]);
+    assert.ok(observation.manifest);
+    assert.deepEqual(value.probes, [value.path, value.manifestPath]);
     value.handlers.get('session_shutdown')({}); assert.equal(value.rows.at(-1).complete, true);
   }
 });
@@ -1323,7 +1319,7 @@ test('resource observation requires an unambiguous prior selected owner before a
     value => { value.input.refresh = true; },
     value => { value.input.offset = 1; },
   ]) {
-    const value = preparedObservationFixture({ kind: 'resource', storage: 'resource' }); alter(value);
+    const value = preparedObservationFixture({ kind: 'resource', inspect: true }); alter(value);
     value.call(); value.result(); value.handlers.get('context_with_system')({ messages: [value.message] });
     assert.equal(value.rows.some(row => row.phase === 'prepared_read'), false);
     assert.deepEqual(value.probes, []); assert.ok(value.reads.every(path => path.startsWith('/installed/')));
@@ -1332,7 +1328,7 @@ test('resource observation requires an unambiguous prior selected owner before a
 });
 
 test('prepared observations reject changed flags, versions, File identities and partial scalar receipts before probing', () => {
-  const selected = { kind: 'selected', refresh: true }, resource = { kind: 'resource', storage: 'resource' };
+  const selected = { kind: 'selected', refresh: true }, resource = { kind: 'resource', inspect: true };
   for (const [options, alter] of [
     [selected, value => { delete value.input.refresh; }],
     [selected, value => { value.input.refresh = false; }],
@@ -1357,10 +1353,10 @@ test('resource observation seals neither a symlink nor mismatched or partial imm
     value => { value.originals.set(value.path, Buffer.from('wrong bytes')); },
     value => { value.message.content = [{ type: 'text', text: 'partial' }]; },
   ]) {
-    const value = preparedObservationFixture({ kind: 'resource', storage: 'resource' }); value.call(); value.result(); alter(value);
+    const value = preparedObservationFixture({ kind: 'resource', inspect: true }); value.call(); value.result(); alter(value);
     value.handlers.get('context_with_system')({ messages: [value.message] });
     assert.equal(value.rows.some(row => row.phase === 'prepared_read'), false);
-    assert.ok(value.reads.every(path => path.startsWith('/installed/') || path === value.path));
+    assert.ok(value.reads.every(path => path.startsWith('/installed/') || path === value.path || path === value.manifestPath));
     assert.equal([...value.saved.keys()].some(path => /prepared-(?:input|body|manifest)-/u.test(path)), false);
   }
 });

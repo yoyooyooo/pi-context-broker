@@ -10,7 +10,7 @@ import { verifyNotionAgentDirectoryInventory } from './notion-agent-inventory-ev
 import { isAgentSourceHandoff } from './notion-agent-source-handoff.mjs';
 import { validateAgentAssertion, validateAgentBindings } from './notion-agent-scenarios.mjs';
 import { correlateNotionAgentToolAttempts, inspectNotionAgentReadOnlyContainer, inspectedCompactReadImplementation, inspectedLocalReadEvidence, inspectedPiToolRuntime, verifyObservedPiToolRuntime } from './notion-agent-tool-lineage.mjs';
-import { verifyPreparationEvidence, visibleDiscoveryCards } from './skill-preparation-evidence.mjs';
+import { verifyPreparationEvidence } from './skill-preparation-evidence.mjs';
 import { parseSourceObservation } from './skill-consumption-source-observer.mjs';
 import { verifyNotionAgentCliProcesses, verifyNotionAgentSingleProjectionRestore, verifyNotionAgentOriginalSourceResume } from './notion-agent-cli-process.mjs';
 
@@ -260,19 +260,76 @@ const libraryKey = value => typeof value === 'string' && /^[a-f0-9]{32}$/iu.test
 const sameLibrary = (left, right) => nonempty(left) && nonempty(right) && libraryKey(left) === libraryKey(right);
 const xmlText = value => value.replaceAll('&quot;', '"').replaceAll('&lt;', '<').replaceAll('&gt;', '>').replaceAll('&amp;', '&')
   .replace(/&#(\d+);/gu, (_match, value) => String.fromCodePoint(Number(value)));
-function catalogCards(text) {
-  const cards = [];
-  for (const section of text.matchAll(/<ntn-skills-view-catalog>([\s\S]*?)<\/ntn-skills-view-catalog>/gu)) {
-    for (const card of section[1].matchAll(/<card\b([^>]*)(?:\/>|>([\s\S]*?)<\/card>)/gu)) {
-      const attributes = Object.fromEntries([...card[1].matchAll(/([a-z_]+)="([^"]*)"/gu)].map(match => [match[1], xmlText(match[2])]));
-      if (attributes.name && (attributes.location || attributes.ref)) cards.push({ name: attributes.name, ref: attributes.location ?? attributes.ref });
-    }
-    for (const card of section[1].matchAll(/<skill>([\s\S]*?)<\/skill>/gu)) {
-      const name = /<name>([\s\S]*?)<\/name>/u.exec(card[1])?.[1], ref = /<(?:location|ref)>([\s\S]*?)<\/(?:location|ref)>/u.exec(card[1])?.[1];
-      if (name && ref) cards.push({ name: xmlText(name), ref: xmlText(ref) });
+function nativeCatalogCards(text) {
+  return [...String(text ?? '').matchAll(/<available_skills>([\s\S]*?)<\/available_skills>/gu)].flatMap(section =>
+    [...section[1].matchAll(/<skill>([\s\S]*?)<\/skill>/gu)].flatMap(card => {
+      const name = /<name>([\s\S]*?)<\/name>/u.exec(card[1])?.[1];
+      const path = /<location>([\s\S]*?)<\/location>/u.exec(card[1])?.[1];
+      return name && path ? [{ name: xmlText(name).trim(), path: xmlText(path).trim() }] : [];
+    }));
+}
+
+/** This proves the advertised native path's actual local-V owner. A later
+ * reservation may protect selected artifacts without changing the active
+ * registry, so it does not pretend that the latest reserve was a V adoption. */
+async function observedNativeCatalog(payload, observed, target, readArtifact) {
+  const configured = observed.visibility?.source, scope = target.scope;
+  let library;
+  try { library = nativeReferenceLibrary(parseNativeReference(target.owner)); } catch { /* Rejected as an unbound owner below. */ }
+  need(nonempty(library), 'LOCAL_VIEW_OWNER_UNPROVEN', 'A Notion catalog owner needs its canonical Library identity');
+  const source = sameLibrary(configured?.additionalLibrary?.library, library) ? configured.additionalLibrary : configured;
+  need(nonempty(source?.sourceId) && nonempty(source.library) && sameLibrary(source.library, library) && digest(scope)
+    && Number.isSafeInteger(payload.pid) && payload.pid > 0 && /^\d+$/u.test(payload.monotonicNs ?? ''),
+  'LOCAL_VIEW_BOUNDARY_MISSING', 'Native catalog ownership needs the actual source, Library, host PID and payload clock');
+  const views = (observed.visibility.localViews ?? []).filter(row => row.pid === payload.pid
+    && row.sourceId === source.sourceId && sameLibrary(row.library, source.library)
+    && /^\d+$/u.test(row.completedNs ?? '') && BigInt(row.completedNs) <= BigInt(payload.monotonicNs));
+  need(views.length > 0, 'LOCAL_VIEW_OBSERVATION_MISSING', 'Keep the original local View response before this host request');
+  const entries = []; let matchingScopes = 0;
+  for (const row of views) {
+    const operationId = 'sdk:' + row.pid + ':' + row.requestId;
+    const events = (observed.source ?? []).filter(event => event.kind === 'sdk' && event.requestId === operationId);
+    const starts = events.filter(event => event.phase === 'started'), ends = events.filter(event => event.phase === 'completed');
+    need(['local-view', 'local-reserve'].includes(row.operation) && nonempty(row.requestId)
+      && starts.length === 1 && ends.length === 1 && ends[0].status === 'completed'
+      && events.every(event => event.pid === row.pid && event.operation === row.operation
+        && event.source_id === source.sourceId && sameLibrary(event.library, source.library)
+        && /^\d+$/u.test(event.monotonicNs ?? '') && BigInt(event.monotonicNs) <= BigInt(payload.monotonicNs))
+      && BigInt(starts[0].monotonicNs) <= BigInt(row.completedNs)
+      && BigInt(ends[0].monotonicNs) >= BigInt(starts[0].monotonicNs),
+    'LOCAL_VIEW_CALL_UNPROVEN', 'The local View must belong to one completed actual SDK caller');
+    const response = JSON.parse((await verifiedArtifact(row.artifact, readArtifact)).toString('utf8'));
+    need(response.version === 2 && response.transport === 'sdk' && response.requestId === row.requestId
+      && response.operation === row.operation && response.status === 'completed' && response.resultObserved === true,
+    'LOCAL_VIEW_RESPONSE_UNPROVEN', 'Retain the matching original SDK response envelope');
+    const view = row.operation === 'local-reserve' ? response.value?.view : response.value;
+    need(view?.version === 1 && digest(view.scope) && sameLibrary(view.library_id, source.library)
+      && Array.isArray(view.entries), 'LOCAL_VIEW_RESPONSE_INVALID', 'The original response must contain the current local View');
+    if (view.scope !== scope) continue;
+    matchingScopes++;
+    const owners = new Set();
+    for (const entry of view.entries) {
+      const record = entry?.record, local = entry?.local;
+      need(nonempty(entry?.id) && entry.id === record?.id && !owners.has(entry.id)
+        && record.enabled === true && record.default_context === true && ['skill', 'router'].includes(record.kind)
+        && record.locator?.type === 'shared_skill' && sameLibrary(record.locator.library_id, view.library_id)
+        && /^s_[a-f0-9]{64}$/u.test(local?.artifact_id ?? '') && isAbsolute(local?.directory ?? '')
+        && isAbsolute(local?.entry_path ?? '') && nonempty(record.entrypoint)
+        && local.entry_path === join(local.directory, record.entrypoint)
+        && local.entry_path.startsWith(local.directory + '/') && Array.isArray(entry.requires),
+      'LOCAL_VIEW_ENTRY_INVALID', 'A native entry needs one complete Default owner and its exact Store path');
+      owners.add(entry.id);
+      entries.push({ owner: entry.id, scope: view.scope, path: local.entry_path, artifactId: local.artifact_id,
+        requestId: row.requestId, sourceId: source.sourceId, library: view.library_id, responseArtifact: row.artifact });
     }
   }
-  return cards;
+  need(matchingScopes > 0, 'LOCAL_VIEW_SCOPE_UNPROVEN', 'The observed View must belong to the independently bound credential scope');
+  const cards = nativeCatalogCards(payload.nativeCatalogText), matched = [];
+  for (const card of cards) for (const entry of entries.filter(entry => entry.path === card.path)) {
+    if (!matched.some(row => row.path === entry.path && row.owner === entry.owner && row.scope === entry.scope))
+      matched.push({ ...entry, nativeName: card.name });
+  }
+  return { cards, entries, matched };
 }
 const normalized = value => String(value).normalize('NFKC').replace(/\s+/gu, ' ').toLocaleLowerCase('en-US').trim();
 
@@ -635,8 +692,7 @@ export async function observedPreparedReads(observed, readArtifact) {
     brokerOwner ??= await observedBrokerToolOwner(observed, readArtifact);
     const inputBytes = await verifiedArtifact(observation.inputArtifact, readArtifact);
     const body = await verifiedArtifact(observation.file?.artifact, readArtifact);
-    const manifest = observation.projection === 'resource' ? undefined
-      : JSON.parse((await verifiedArtifact(observation.manifest?.artifact, readArtifact)).toString('utf8'));
+    const manifest = JSON.parse((await verifiedArtifact(observation.manifest?.artifact, readArtifact)).toString('utf8'));
     const contentBytes = await verifiedArtifact(result.contentArtifact, readArtifact);
     demand(hash(inputBytes) === result.inputSha256 && hash(contentBytes) === result.content?.sha256
       && contentBytes.length === result.content.bytes, 'PREPARED_READ_ARTIFACT_CHANGED',
@@ -847,51 +903,6 @@ function mainBodyKey(target, bodies) {
   return selected[0];
 }
 
-function catalogDescriptionCards(messages) {
-  const attributes = text => Object.fromEntries([...text.matchAll(/([a-z_]+)="([^"]*)"/gu)]
-    .map(match => [match[1], xmlText(match[2])]));
-  return messages.filter(message => ['user', 'system', 'developer'].includes(message.role)).flatMap(message =>
-    [...textOf(message.content).matchAll(/<ntn-skills-view-catalog>([\s\S]*?)<\/ntn-skills-view-catalog>/gu)].flatMap(section =>
-      [...section[1].matchAll(/<catalog-cards>([\s\S]*?)<\/catalog-cards>/gu)].flatMap(block =>
-        [...block[1].matchAll(/<group\b([^>]*)>([\s\S]*?)<\/group>/gu)].flatMap(group => {
-          const header = attributes(group[1]);
-          return [...group[2].matchAll(/<card\b([^>]*?)\/>|<card\b([^>]*)>([\s\S]*?)<\/card>/gu)]
-            .filter(card => card[1] === undefined).map(card => {
-              const fields = attributes(card[2]);
-              return { kind: header.kind, source: header.source, name: fields.name,
-                ref: fields.location ?? fields.ref, description: xmlText(card[3]) };
-            });
-        }))));
-}
-
-// The request projector may remove a duplicate description, but the completed
-// lookup's envelope and every other record field still have to reach the model.
-function metadataDescriptionProjection(native, message, request, selection) {
-  try {
-    visibleDiscoveryCards(native);
-    visibleDiscoveryCards({ ...native, content: message.content });
-    const original = JSON.parse(textOf(native.content)), projected = JSON.parse(textOf(message.content));
-    const witnesses = catalogDescriptionCards(request.messages ?? []), omitted = [];
-    for (const [index, record] of projected.records.entries()) {
-      const before = original.records[index];
-      if (isDeepStrictEqual(record, before)) continue;
-      const { description, ...remaining } = before;
-      if (typeof description !== 'string' || !isDeepStrictEqual(record, remaining)
-        || !/^sr:C[A-Za-z0-9_-]{22}$/u.test(record.ref ?? '')) return undefined;
-      const full = native.details.records[index];
-      const refs = (selection?.shortRefs ?? []).filter(row => row.ref === record.ref);
-      if (refs.length !== 1 || !['candidate', 'selected'].includes(refs[0].target?.kind)
-        || refs[0].target.identity?.source !== 'notion' || !nonempty(full.id) || !digest(full.scope)
-        || refs[0].target.identity.id !== full.id || refs[0].target.identity.scope !== full.scope) return undefined;
-      if (!witnesses.some(card => card.ref === record.ref && card.source === record.source
-        && card.kind === record.kind && card.name === record.name && card.description === description)) return undefined;
-      omitted.push({ ref: record.ref, source: record.source, kind: record.kind, name: record.name,
-        owner: full.id, scope: full.scope, descriptionSha256: hash(description), descriptionBytes: Buffer.byteLength(description) });
-    }
-    return omitted.length ? omitted : undefined;
-  } catch { return undefined; }
-}
-
 /** Prove an explicit metadata lookup from its native result, provider payload and
  * observed SDK requests. A continuation also proves the old complete miss was
  * still inside its original TTL when the same process asked again. */
@@ -921,18 +932,12 @@ export async function verifyNotionAgentMetadataLookup(expected, observed, bindin
   demand(freshness.stale === false && freshness.age_ms < freshness.max_age_ms,
     'METADATA_RESULT_STALE', 'The lookup returned stale metadata');
   demand(freshness.policy === 'refresh', 'METADATA_REFRESH_POLICY_MISMATCH', 'Offline or cache-eligible metadata cannot prove a current named inquiry');
-  const deliveries = [], descriptionProjections = [];
+  const deliveries = [];
   for (const payload of delivery.requests) {
     const task = observed.tasks.find(row => row.phase === 'provider_payload' && row.sha256 === payload.sha256);
     const raw = providerPayloadView(JSON.parse((await verifiedArtifact({ path: task?.payloadFile, sha256: payload.sha256, bytes: payload.bytes }, readArtifact)).toString('utf8')), payload.api, observed.session, payload.nativeResponseEntryId);
     for (const message of (raw.messages ?? []).filter(message => message.role === 'tool' && message.tool_call_id === call.deliveryToolCallId)) {
       if (textOf(message.content) === text) { deliveries.push(payload); break; }
-      const descriptions = metadataDescriptionProjection(native.message, message, raw, payload.selection);
-      if (descriptions) {
-        deliveries.push(payload);
-        descriptionProjections.push({ payloadSha256: payload.sha256, descriptions });
-        break;
-      }
     }
   }
   demand(deliveries.length > 0, 'METADATA_NOT_DELIVERED', 'The completed lookup was not sent to the actual model');
@@ -947,9 +952,14 @@ export async function verifyNotionAgentMetadataLookup(expected, observed, bindin
       ['candidate', 'selected'].includes(row.target?.kind) && row.target.identity?.source === 'notion' &&
       row.target.identity.id === item.owner && row.target.identity.scope === item.scope)),
     'METADATA_WRONG_OWNER', 'The returned reference resolves to another Skill or source scope');
-    if (expected.outsideDefaultView) demand(matches[0].in_default_view === false &&
-      delivery.requests.every(payload => !catalogCards(payload.metadataText).some(card => card.name === item.name)),
-    'METADATA_DEFAULT_VIEW_LEAK', 'This target must remain outside the actual default View');
+    if (expected.outsideDefaults) {
+      demand(matches[0].default_context === false, 'DEFAULT_CONTEXT_LEAK', 'The explicitly discovered target must remain non-Default');
+      for (const payload of delivery.requests) {
+        const catalog = await observedNativeCatalog(payload, observed, item, readArtifact);
+        demand(!catalog.matched.some(entry => entry.owner === item.owner),
+          'DEFAULT_CONTEXT_LEAK', 'The exact non-Default owner was advertised in the actual native catalog');
+      }
+    }
   }
   const resultNs = call.result.monotonicNs, callNs = call.event.monotonicNs;
   need(/^\d+$/u.test(resultNs ?? '') && /^\d+$/u.test(callNs ?? '') && Number.isSafeInteger(call.event.pid),
@@ -957,8 +967,7 @@ export async function verifyNotionAgentMetadataLookup(expected, observed, bindin
   const proof = { object: expected.object, state: expected.state, toolCallId: call.id, resultEntryId: native.id,
     query: item.name, source: sourceId, sessionId: observed.session.sessionId, pid: call.event.pid,
     resultMonotonicNs: resultNs, freshness, records: matches.map(row => ({ ref: row.ref, name: row.name, availability: row.availability,
-      in_default_view: row.in_default_view })), payloads: deliveries.map(payload => payload.sha256),
-    ...(descriptionProjections.length ? { descriptionProjections } : {}) };
+      default_context: row.default_context })), payloads: deliveries.map(payload => payload.sha256) };
   if (expected.afterTurn) {
     const continuation = observed.metadataContinuation;
     need(continuation?.previous && Array.isArray(continuation.events), 'METADATA_CONTINUATION_MISSING', 'Keep the earlier turn and external event originals');
@@ -1518,7 +1527,9 @@ export async function analyzeNotionAgentTurn(turn, observed, bindings, { inspect
         ...(end.modelApi === 'openai-responses' ? { responseId: end.sseCompletion.response.id, responseModel: end.sseCompletion.response.model } : {}),
         wireRequestId: sent.id, sha256: task.sha256, bytes: task.bytes, bodies, bodyObservation, nativeReadBodies,
         notionDeliveries: notion.deliveries, rejectedNotionReceipts: [...notion.rejected, ...native.rejected],
-        monotonicNs: task.monotonicNs, metadataText: (payload.messages ?? []).filter(message => ['user', 'system', 'developer'].includes(message.role)).map(message => textOf(message.content)).join('\n'),
+        pid: task.pid, monotonicNs: task.monotonicNs,
+        nativeCatalogText: (payload.messages ?? []).filter(message => ['system', 'developer'].includes(message.role)).map(message => textOf(message.content)).join('\n'),
+        metadataText: (payload.messages ?? []).filter(message => ['user', 'system', 'developer'].includes(message.role)).map(message => textOf(message.content)).join('\n'),
         verifiedBodies: request.payload.verifiedBodyOccurrences, usage: message.usage, completion: providerApplicationCompletion(end, message),
         selection: observed.selectionSnapshots?.find(row => row.payloadSha256 === task.sha256)?.selection });
     }
@@ -1740,51 +1751,16 @@ export async function analyzeNotionAgentTurn(turn, observed, bindings, { inspect
           return { object: expected.object, path: item.path, artifact };
         }
         const delivery = requireDelivery();
-        if (expected.stage === 'source-pending') {
-          const first = delivery.requests[0], source = observed.visibility?.source;
-          need(item.kind === 'notion' && nonempty(item.owner) && digest(item.scope), 'PENDING_OBJECT_IDENTITY_MISSING',
-            'A pending target must be an independently bound Notion object');
-          need(nonempty(source?.sourceId) && nonempty(source.library), 'PENDING_SOURCE_BINDING_MISSING',
-            'Retain the actual configured target Source and library');
-          const config = JSON.parse((await verifiedArtifact(source.configArtifact, readArtifact)).toString('utf8'));
-          const configured = config.sources?.filter(item => item.type === 'notion' && item.enabled !== false && item.id === source.sourceId);
-          need(configured?.length === 1 && sameLibrary(configured[0].library, source.library) &&
-            sameLibrary(privateBindings.fixture?.libraryId, source.library), 'PENDING_SOURCE_SCOPE_MISMATCH',
-          'The real enabled source configuration and independently read fixture library must agree');
-          need(/^\d+$/u.test(first.monotonicNs ?? '') && Array.isArray(observed.source), 'PENDING_TIMING_MISSING', 'Pending discovery needs actual source and request clocks');
-          const belongs = row => row.kind === 'sdk' && row.operation === 'list' && row.source_id === source.sourceId &&
-            sameLibrary(row.library, source.library);
-          const pending = observed.source.filter(row => row.phase === 'started' && belongs(row) &&
-            /^\d+$/u.test(row.monotonicNs ?? '') && BigInt(row.monotonicNs) <= BigInt(first.monotonicNs)).filter(row =>
-              !observed.source.some(end => end.phase === 'completed' && end.requestId === row.requestId &&
-                /^\d+$/u.test(end.monotonicNs ?? '') && BigInt(end.monotonicNs) <= BigInt(first.monotonicNs)));
-          demand(pending.length > 0 && /<ntn-skills-discovery\b[^>]*status="pending"/u.test(first.metadataText) &&
-            /<ntn-skills-guidance\b/u.test(first.metadataText), 'SOURCE_NOT_PENDING', 'The first real request did not expose its target Notion source while loading');
-          for (const operation of pending) {
-            const ends = observed.source.filter(row => row.phase === 'completed' && row.requestId === operation.requestId);
-            need(ends.length === 1 && belongs(ends[0]) && /^\d+$/u.test(ends[0].monotonicNs ?? '') &&
-              BigInt(ends[0].monotonicNs) > BigInt(first.monotonicNs), 'PENDING_SOURCE_TERMINAL_MISSING',
-            'The same target-source operation must retain its real later completion');
-          }
-          return { object: expected.object, sourceId: source.sourceId, library: source.library,
-            configArtifact: source.configArtifact, payloadSha256: first.sha256, pendingOperations: pending.map(row => row.requestId) };
-
-        }
         need(expected.stage === 'model-catalog', 'VISIBILITY_STAGE_UNSUPPORTED', 'Unsupported visibility stage');
         need(item.kind === 'notion' && nonempty(item.owner) && digest(item.scope), 'CATALOG_IDENTITY_MISSING', 'Notion catalog visibility needs its logical owner and source scope');
         const matches = [];
         for (const payload of delivery.requests) {
-          const refs = payload.selection?.shortRefs;
-          need(Array.isArray(refs), 'SHORT_REF_OBSERVATION_MISSING', 'Catalog short refs must come from the same actual request branch');
-          for (const card of catalogCards(payload.metadataText)) {
-            if (card.name !== name) continue;
-            const resolved = refs.find(row => row.ref === card.ref)?.target;
-            if (['candidate', 'selected'].includes(resolved?.kind) && resolved.identity?.source === 'notion' &&
-              resolved.identity.id === item.owner && resolved.identity.scope === item.scope)
-              matches.push({ payloadSha256: payload.sha256, ref: card.ref, owner: item.owner, scope: item.scope });
-          }
+          const catalog = await observedNativeCatalog(payload, observed, item, readArtifact);
+          const owners = catalog.matched.filter(entry => entry.owner === item.owner);
+          demand(owners.length <= 1, 'CATALOG_NATIVE_DUPLICATE', 'One Default owner must not expose two native paths');
+          matches.push(...owners.map(entry => ({ payloadSha256: payload.sha256, ...entry })));
         }
-        demand(matches.length > 0, 'CATALOG_TARGET_NOT_VISIBLE', 'The exact target was absent from the actual model-visible catalog');
+        demand(matches.length > 0, 'CATALOG_TARGET_NOT_VISIBLE', 'The exact target was absent from the actual native model catalog');
         return { object: expected.object, matches };
       }
       case 'metadata-lookup': {

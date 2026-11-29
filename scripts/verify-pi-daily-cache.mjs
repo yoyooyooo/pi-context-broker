@@ -15,6 +15,7 @@ import { verifyBundledRuntime } from './verify-package-closure.mjs';
 import { cacheGraph, completeGraph, loadImmediateReuse, selectedWireBodies, validateImmediateConsumption, validateImmediateReuse,
   validateImmediateReuseConfig, verifyImmediateReuseFiles } from './cache-reuse-proof.mjs';
 import { loadGithubProviderBindings, validateGithubProviderBindingsRef, verifyGithubProviderBindingFiles } from './github-provider-http.mjs';
+import { observeCandidateConsumer, finishCandidateConsumer } from './verify-pi-daily-candidate.mjs';
 export { completeGraph } from './cache-reuse-proof.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -40,6 +41,7 @@ export function validateCacheConfig(config) {
   return { package: resolve(config.brokerRoot), out: resolve(config.evidenceRoot), library: config.library,
     query: config.query, maxAgeMs: config.expectedMaxAgeMs, pi: config.pi ?? 'pi',
     cwd: config.cwd ?? process.cwd(), home: userInfo().homedir,
+    consumerService: config.consumerService,
     ...(Object.hasOwn(config, 'immediateReuse') ? { immediateReuse: validateImmediateReuseConfig(config.immediateReuse) } : {}),
     ...(Object.hasOwn(config, 'githubProviderBindings') ? { githubProviderBindings: validateGithubProviderBindingsRef(config.githubProviderBindings) } : {}) };
 }
@@ -99,7 +101,7 @@ function resultPreload(output, ownerParentPid) {
     "const fd=fs.openSync(" + JSON.stringify(output) + ",'wx',0o600);let errors=0,count=0;",
     "const write=v=>fs.writeSync(fd,JSON.stringify({pid:process.pid,at:new Date().toISOString(),...v})+'\\n');",
     "write({event:'start'});",
-    "dc.subscribe('context-broker.notion-sdk-result',event=>{if(event.operation!=='consume')return;try{const line=JSON.stringify({event:'result',...event});if(Buffer.byteLength(line)>16777216)throw Error('RESULT_TOO_LARGE');write({event:'result',...event});count++;}catch{errors++;write({event:'error'});}});",
+    "dc.subscribe('context-broker.notion-sdk-result',event=>{if(!['consume','local-consume'].includes(event.operation))return;try{const line=JSON.stringify({event:'result',...event});if(Buffer.byteLength(line)>16777216)throw Error('RESULT_TOO_LARGE');write({event:'result',...event});count++;}catch{errors++;write({event:'error'});}});",
     "process.once('exit',()=>{write({event:'end',count,errors,complete:errors===0});fs.closeSync(fd);});",
     "}", ""
   ].join('\n');
@@ -143,6 +145,8 @@ async function snapshot(rpc, phaseDir, label) {
 }
 
 async function phase(name, opt, info, classifyDailyHttp, target, serializer) {
+  await opt.consumerWindow.idle();
+  const serviceOffset = (await observedRows(opt.consumerWindow.directory)).length;
   const phaseDir = join(opt.out, name);
   await mkdir(phaseDir, { mode: 0o700 });
   const observerDir = join(phaseDir, 'http'), sessions = join(phaseDir, 'sessions');
@@ -237,8 +241,12 @@ async function phase(name, opt, info, classifyDailyHttp, target, serializer) {
     assert.equal(consumeRows[0]?.event, 'start'); assert.equal(consumeRows.at(-1)?.event, 'end'); assert.equal(consumeRows.at(-1)?.complete, true);
     assert.ok(consumeRows.every(row => row.pid === receipt.host.pid));
     if (opt.githubProviderProof) await verifyGithubProviderBindingFiles(opt.githubProviderProof);
-    const partition = classifyDailyHttp(observed, sourcePids, new Set([receipt.host.pid]), {
+    const current = await opt.consumerWindow.idle();
+    const serviceRows = await observedRows(opt.consumerWindow.directory);
+    const servicePhase = [...serviceRows.slice(0, serviceOffset).filter(row => ['process_start', 'spawn'].includes(row.event)), ...serviceRows.slice(serviceOffset)];
+    const partition = classifyDailyHttp([...observed, ...servicePhase], sourcePids, new Set([receipt.host.pid]), {
       sourceObservation, sdkAttemptPolicy: 'recovered-metadata-rate-limit',
+      consumer: { ...opt.consumerWindow.receipt, current }, consumerComplete: false,
       githubProviderBindings: opt.githubProviderProof, githubProviderConsumes: consumeRows,
     });
     const sourceEvents = sourceObservation.events;
@@ -252,7 +260,8 @@ async function phase(name, opt, info, classifyDailyHttp, target, serializer) {
     const pending = observed.filter(row => row.event === 'http_created' && row.origin === 'https://api.notion.com' && !observed.some(end => ['http_end', 'http_error'].includes(end.event) && end.pid === row.pid && end.id === row.id));
     assert.equal(pending.length, 0, 'Unfinished Notion HTTP cannot prove cache reuse');
     receipt.operations = operations;
-    receipt.http = { sdk_requests: partition.sdk.length, doctor_cli_requests: partition.source.length - partition.sdk.length,
+    receipt.http = { sdk_requests: partition.sdk.length, doctor_cli_requests: partition.source.length - partition.service.length - partition.sdk.filter(row => row.attribution.owner !== 'service').length,
+      service_requests: partition.service.length, background_requests: partition.background.length,
       directory_requests: partition.sdk.filter(row => row.attribution.operation === 'list').length,
       metadata_requests: partition.sdk.filter(row => row.attribution.request_kind === 'notion_metadata').length,
       notion_body_requests: partition.sdk.filter(row => row.attribution.request_kind === 'notion_body').length,
@@ -266,9 +275,9 @@ async function phase(name, opt, info, classifyDailyHttp, target, serializer) {
       recovered_rate_limits: partition.recoveredRateLimits,
       other_plugin_requests: partition.otherPlugins.length, unattributed_host_requests: partition.unattributedHostHttp.length,
       proxy_tunnels: partition.proxyTunnels.length, host_transport_end: terminal[0],
-      scope: 'Actual owned Pi SDK plus bundled doctor CLI; independent HTTP matched by PID and response request ID, or an explicit fixed Source/blob/full-body binding for GitHub provider reads. Other plugins, unmatched host HTTP and proxy CONNECT remain separate. Worker transport is outside this observer.' };
+      scope: 'Actual owned Pi, bundled doctor CLI and the same independent service window. Physical requests are counted once; shared client metrics only attribute them. The complete service window is closed and verified after all phases.' };
     await save(join(phaseDir, 'http-partition.json'), partition);
-    const consumes = consumeRows.filter(row => row.event === 'result' && row.operation === 'consume');
+    const consumes = consumeRows.filter(row => row.event === 'result' && ['consume', 'local-consume'].includes(row.operation));
     if (name === 'D') assert.equal(consumes.length, 0);
     else {
       assert.equal(sourcePids.size, 0, 'Body phases must use SDK consumption, without a doctor subprocess');
@@ -276,7 +285,7 @@ async function phase(name, opt, info, classifyDailyHttp, target, serializer) {
       assert.equal(relevant.length, 1, 'One actual root consumption graph is required');
       const event = relevant[0], proof = completeGraph(event, target, opt);
       const operation = operations.find(row => row.requestId === 'sdk:' + receipt.host.pid + ':' + event.id);
-      assert.ok(operation && operation.operation === 'consume' && operation.library === opt.library && typeof operation.source_id === 'string');
+      assert.ok(operation && ['consume', 'local-consume'].includes(operation.operation) && operation.library === opt.library && typeof operation.source_id === 'string');
       assert.ok(providerBodies.length > 0);
       const bodies = opt.immediateReuse
         ? selectedWireBodies(proof.prepared, (await json(join(phaseDir, 'session-final.json'))).branch)
@@ -421,6 +430,11 @@ export async function runCache(config, { classifyDailyHttp }) {
   const result = { version: 1, kind: 'ordinary-pi-cache-reuse', status: 'failed', started_at: new Date().toISOString(),
     evidence: opt.out, plan: describePlan(opt, info), identity: info, phases: [] };
   try {
+    assert.ok(opt.consumerService?.entry && isAbsolute(opt.consumerService.entry), 'Declare the ordinary retained consumer CLI entry');
+    opt.consumerWindow = await observeCandidateConsumer({ library: opt.library,
+      consumerService: { ...opt.consumerService, supervised: true } },
+    { environment: process.env, evidence: opt.out, defaultEntry: opt.consumerService.entry });
+    await opt.consumerWindow.idle();
     if (opt.githubProviderBindings) {
       opt.githubProviderProof = await loadGithubProviderBindings(opt.githubProviderBindings, opt.library);
       result.github_provider_bindings = opt.githubProviderProof;
@@ -466,6 +480,14 @@ export async function runCache(config, { classifyDailyHttp }) {
   } catch (error) {
     result.error = { message: error.message };
   } finally {
+    try {
+      await opt.consumerWindow?.close();
+      const phases = result.phases.map(row => join(opt.out, row.phase));
+      result.sourceCost = await finishCandidateConsumer(opt.consumerWindow, {
+        hostDirectories: phases.map(path => join(path, 'http')),
+        sourceObservations: await Promise.all(phases.map(path => readSourceObservation(join(path, 'source.jsonl')))),
+      });
+    } catch (error) { result.status = 'failed'; result.sourceCostError = { message: error.message }; }
     result.completed_at = new Date().toISOString();
     await save(join(opt.out, 'result.json'), result);
   }

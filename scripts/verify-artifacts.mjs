@@ -124,12 +124,12 @@ try {
     managementBytes: await readFile(join(installed, "dist/ntn-skills-management.mjs")), sdkBytes: await readFile(join(installed, "dist/ntn-skills-sdk.mjs")),
     refBytes: await readFile(join(installed, "dist/ntn-skills-ref.cjs")) }) };
   const sdk = await import(pathToFileURL(join(installed, "dist/ntn-skills-sdk.mjs")).href);
-  assert.equal(sdk.SDK_VERSION, 3);
+  assert.equal(sdk.SDK_VERSION, 4);
   assert.equal(sdk.SKILL_REF_VERSION, 2);
   const pure = await import(pathToFileURL(join(installed, "dist/ntn-skills-ref.cjs")).href);
   assert.equal(pure.default.SKILL_REF_VERSION, 2);
   assert.equal(runtime.ref_sha256, selected.ref.sha256, "The installed parser must be the selected CLI artifact bytes");
-  for (const name of ["listCatalog", "consume", "readSkill", "readResources"])
+  for (const name of ["listCatalog", "consume", "readSkill", "readResources", "readLocalView", "reserveLocalSelection", "commitLocalSelection", "releaseLocalSelection", "consumeInstalled", "readInstalled", "serviceSync"])
     assert.equal(typeof sdk[name], "function", name + " must be exported by the actual installed SDK");
   const currentDocs = ["README.md", "fixed-resource-batches.md", "reference.md", "reference.zh-CN.md", "skill-consumption-runtime.md"];
   assert.deepEqual((await readdir(join(installed, "docs"))).sort(), currentDocs,

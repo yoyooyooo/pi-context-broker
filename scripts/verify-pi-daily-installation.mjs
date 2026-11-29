@@ -12,9 +12,9 @@ import { resolveHost } from '../packages/context-broker/scripts/context-broker-e
 import { sourceObserverPreloadSource, readSourceObservation } from './skill-consumption-source-observer.mjs';
 import { verifyNextWorktreePair } from './verify-next-worktrees.mjs';
 import { verifyArchiveInstallation as packageClosure } from './verify-package-closure.mjs';
-import { dailyObserverPreloadSource, observedDailyHostProcess, observedRows, ownedPiProcesses, validateDailyHostProcess } from './pi-host-observation.mjs';
-import { bindGithubProviderHttp } from './github-provider-http.mjs';
-export { dailyObserverPreloadSource, observedDailyHostProcess, observedRows, ownedPiProcesses, validateDailyHostProcess } from './pi-host-observation.mjs';
+import { observeCandidateConsumer } from './verify-pi-daily-candidate.mjs';
+import { dailyObserverPreloadSource, observedDailyHostProcess, observedRows, ownedPiProcesses, validateDailyHostProcess, classifyDailyHttp, completedDailyHttp } from './pi-host-observation.mjs';
+export { classifyDailyHttp, dailyObserverPreloadSource, observedDailyHostProcess, observedRows, ownedPiProcesses, validateDailyHostProcess } from './pi-host-observation.mjs';
 
 // The run action is deliberately explicit. Merely importing/checking this file
 // or generating a plan never launches Pi or changes the daily installation.
@@ -46,7 +46,8 @@ function plan(config) {
     reviewed_external_namespace_diagnostics: config.namespaceDiagnosticsReview ?? null,
     observation: 'Actual get_commands.sourceInfo, published-file SHA closure and passive SDK/process/HTTP observation. Every host Notion request and SDK attempt needs an exact independent HTTP match. Only the selected Library root census and its direct table descriptors may precede catalog metadata. Other host HTTP remains unattributed, with failures retained separately. This check does not establish all Pi/plugin HTTP success or zero external traffic. No source.command substitution or target -e argument.',
     preserved: ['HOME and normal agent directory', 'all settings packages and extensions', 'source/auth/model configuration', 'existing sessions', 'PATH and source.command'],
-    forbidden: ['provider or tool execution', 'Notion writes or Skill body loading', 'official ntn invocation', 'Tern execution', 'user-session restart'],
+    forbidden: ['provider or tool execution', 'Notion writes', 'official ntn invocation', 'Tern execution', 'user-session restart'],
+    consumer_service: 'Observe one complete supervised service window, including Default installation and background HTTP, then restore the ordinary supervisor.',
     execution: 'Run after both next worktrees are committed, rebuilt and selected by the ordinary daily entries. Bind the same target commits and build bytes on Pro and Mini; the source/build gate precedes a fresh pi -ns process.',
   };
 }
@@ -125,10 +126,8 @@ export function validateDailyReceipt(receipt, config, currentPair) {
     'Every owned ordinary Pi process must have a witnessed exit');
   assert.ok(receipt.actual_default_sdk?.source_observation_complete === true && receipt.actual_default_sdk.source_command_overridden === false
     && Array.isArray(receipt.actual_default_sdk.operations) && receipt.actual_default_sdk.operations.length > 0
-    && Array.isArray(receipt.actual_default_sdk.http) && receipt.actual_default_sdk.http.length > 0, 'Actual default SDK metadata evidence is required');
+    && Array.isArray(receipt.actual_default_sdk.http), 'Actual local SDK admission and explicit metadata evidence are required');
   validateDailySdkOperations(receipt.actual_default_sdk.operations, library);
-  const structure = validateDailyLibraryRequests(receipt.actual_default_sdk.http, library);
-  assert.deepEqual(receipt.library_structure, structure);
   assert.ok(Array.isArray(receipt.phases), 'The current daily command phases are required');
   const doctorPhases = receipt.phases.filter(phase => phase.command === '/context-broker doctor');
   assert.equal(doctorPhases.length, 1, 'One explicit doctor phase is required');
@@ -143,13 +142,27 @@ export function validateDailyReceipt(receipt, config, currentPair) {
     sha256: config.embeddedCliSha256, executable: receipt.host_process.node.path, phase: doctorPhase,
   });
   assert.deepEqual(receipt.explicit_doctor_cli, doctor, 'The doctor receipt differs from its independent observations');
-  assert.equal(receipt.notion_body_requests, structure.root_children_requests + doctor.library_structure.root_children_requests);
+  const structure = validateDailyLibraryRequests(receipt.actual_default_sdk.http, library, doctor);
+  assert.deepEqual(receipt.library_structure, structure);
+  const window = receipt.source_window;
+  assert.equal(window?.consumer?.supervised, true, 'A complete supervised service window is required');
+  assert.equal(window.consumer.entry, join(currentPair.cli.package_root, 'dist/ntn-skills.js'));
+  assert.equal(window.consumer.entry_sha256, config.cliEntrySha256);
+  assert.deepEqual(window.consumer.final.http_accounting, { included: ['notion_rest'], unmetered: ['notion_mcp', 'oauth'] });
+  assert.ok(window.consumer.restored_status?.pid > 0 && window.consumer.restored_status.pid !== window.consumer.pid,
+    'The ordinary supervisor must be restored after observation');
+  assert.deepEqual(window.consumer.restored_status.configuration, window.consumer.before.configuration);
+  const partition = classifyDailyHttp(window.observations, new Set(doctor.processes.map(row => row.pid)),
+    new Set([receipt.host_process.pid]), { consumer: window.consumer, sourceObservation: window.sourceObservation });
+  assert.deepEqual(window.partition, partition, 'Physical service accounting differs from the retained observations');
+  assert.deepEqual(receipt.actual_default_sdk.http, partition.sdk);
+  assert.deepEqual(receipt.actual_default_sdk.operations, window.sourceObservation.events.filter(row => row.phase === 'started' && row.kind === 'sdk'));
+  for (const [key, count] of Object.entries(dailyWindowCosts(partition, library))) assert.equal(receipt[key], count);
   assert.equal(receipt.actual_default_sdk.owner_pid, receipt.host_process.pid);
   assert.ok(receipt.actual_default_sdk.operations.every(operation => operation.pid === receipt.host_process.pid),
     'Default SDK observations must belong to the actual owned Pi process');
   assert.ok(Number.isInteger(receipt.metadata_http_requests) && receipt.metadata_http_requests > 0);
-  assert.equal(receipt.metadata_http_requests, receipt.actual_default_sdk.http.length + doctor.http.length - receipt.notion_body_requests);
-  for (const name of ['provider_invocations', 'tool_invocations', 'remote_mutations', 'skill_body_reads']) assert.equal(receipt[name], 0);
+  for (const name of ['provider_invocations', 'tool_invocations', 'remote_mutations']) assert.equal(receipt[name], 0);
   assert.match(receipt.harness?.sha256 ?? '', /^[a-f0-9]{64}$/);
   return { machine: receipt.machine, delivery, builds: current, started_at: receipt.started_at, finished_at: receipt.finished_at,
     actual_entry: receipt.autoload.actual_entry, session_id: receipt.initial_session.sessionId };
@@ -260,11 +273,12 @@ async function configurationSnapshot(config) {
   assert.ok(sources.length, 'No enabled Notion source');
   for (const source of sources) {
     assert.ok(source.command === undefined, 'Daily verification must exercise the default bundled SDK');
-    assert.ok(source.prefetch === false || source.prefetch === undefined, 'This metadata-only run requires disabled prefetch');
+    for (const key of ['cacheDir', 'prefetch', 'default_view_id', 'profile_id'])
+      assert.equal(source[key], undefined, 'The current source contract has no ' + key);
   }
   return {
     settings: { path: settingsPath, sha256: hash(raw), packages: settings.packages.length, selected_index: index, ...selectedIdentity, other_packages_sha256: hash(JSON.stringify(settings.packages.filter((_, i) => i !== index))) },
-    source: { path: sourcePath, sha256: hash(sourceBytes), sources: sources.map(source => ({ id: source.id, type: source.type, library: source.library, default_view_id: source.default_view_id, profile_id: source.profile_id, prefetch: source.prefetch ?? false, command_configured: false })) },
+    source: { path: sourcePath, sha256: hash(sourceBytes), sources: sources.map(source => ({ id: source.id, type: source.type, library: source.library, command_configured: false })) },
   };
 }
 
@@ -317,195 +331,11 @@ export function validateDailyDoctor(reports, review, sourceDatabaseIds, required
   return { status: 'retained-external-catalog-diagnostics', failures, catalog: review.catalog, reason: review.reason };
 }
 
-function recoveredMetadataRateLimits(sdk, sdkAttempts, observed, sourceObservation) {
-  const recoveries = [];
-  for (const request of sdk) {
-    const { operation, attempt } = sdkAttempts.get(request.attribution.request_id);
-    if (attempt.outcome === 'success') {
-      assert.ok(attempt.http_status >= 200 && attempt.http_status < 300, 'Successful SDK attempt needs HTTP 2xx');
-      continue;
-    }
-    assert.equal(attempt.outcome, 'failure');
-    assert.equal(attempt.http_status, 429, 'Only recovered metadata rate limits are accepted');
-    assert.equal(attempt.request_kind, 'notion_metadata');
-    assert.equal(attempt.rate_limit_reason, 'public_api_request_rate_limit');
-    assert.equal(request.origin, 'https://api.notion.com');
-    assert.equal(request.method, 'GET');
-    assert.match(request.path, /^\/v1\/(?:databases|data_sources)\/[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/u);
-    assert.equal(request.request_bytes, 0);
-    assert.equal(request.request_sha256, hash(''));
-    const events = sourceObservation.events.filter(row => row.requestId === operation.requestId);
-    const terminal = events.find(row => row.phase === 'completed');
-    assert.equal(terminal.errorCode, null, 'Recovered operation must have no SDK error');
-    assert.ok(Number.isFinite(attempt.retry_after_seconds) && attempt.retry_after_seconds >= 0, 'Recovery needs actual Retry-After');
-    const sameRequest = candidate => ['pid', 'origin', 'method', 'path', 'cursor_sha256', 'request_bytes', 'request_sha256']
-      .every(key => candidate[key] === request[key]);
-    const later = sdk.filter(candidate => {
-      const next = sdkAttempts.get(candidate.attribution.request_id);
-      return next.operation.requestId === operation.requestId && next.attempt.attempt > attempt.attempt
-        && sameRequest(candidate);
-    }).sort((a, b) => a.attribution.attempt - b.attribution.attempt);
-    const retried = later[0], recovered = later.find(candidate => candidate.attribution.outcome === 'success');
-    assert.ok(recovered, 'Rate limit has no later success for the same metadata request');
-    const next = sdkAttempts.get(retried.attribution.request_id).attempt;
-    const success = sdkAttempts.get(recovered.attribution.request_id).attempt;
-    assert.equal(next.request_kind, 'notion_metadata'); assert.equal(success.request_kind, 'notion_metadata');
-    assert.ok(success.http_status >= 200 && success.http_status < 300);
-    const between = events.slice(events.indexOf(attempt) + 1, events.indexOf(next));
-    const waits = between.filter(row => row.phase === 'wait' && row.wait_kind === 'retry');
-    assert.ok(waits.length && waits.every(row => Number.isFinite(row.milliseconds) && row.milliseconds >= 0),
-      'Recovery needs an observed retry wait');
-    const response = observed.find(row => row.event === 'http_end' && row.pid === request.pid && row.id === request.id);
-    const independentWaitMs = retried.started_ms - response.ended_ms;
-    const sdkWaitMs = next.started_ms - (attempt.started_ms + attempt.duration_ms);
-    for (const wait of [independentWaitMs, sdkWaitMs])
-      assert.ok(Number.isFinite(wait) && wait >= attempt.retry_after_seconds * 1000, 'Recovery did not observe Retry-After');
-    recoveries.push({ operation_request_id: operation.requestId, failed_request_id: attempt.request_id,
-      retry_request_id: next.request_id, successful_request_id: success.request_id, http_status: attempt.http_status,
-      rate_limit_reason: attempt.rate_limit_reason, retry_after_seconds: attempt.retry_after_seconds,
-      independent_wait_ms: independentWaitMs, sdk_wait_ms: sdkWaitMs,
-      retry_wait_ms: waits.reduce((sum, row) => sum + row.milliseconds, 0) });
-  }
-  return recoveries;
-}
-
-export function classifyDailyHttp(observed, sourcePids, hostPids, {
-  sourceObservation, sdkAttemptPolicy = 'successful', githubProviderBindings, githubProviderConsumes,
-} = {}) {
-  assert.ok(['successful', 'recovered-metadata-rate-limit'].includes(sdkAttemptPolicy));
-  assert.ok(!observed.some(row => row.event === 'http_observer_error'), 'Independent HTTP observer contains invalid evidence');
-  const parents = new Map();
-  for (const row of observed) {
-    if (row.event === 'process_start' && Number.isInteger(row.ppid)) parents.set(row.pid, row.ppid);
-    if (row.event === 'spawn' && Number.isInteger(row.child_pid)) parents.set(row.child_pid, row.pid);
-  }
-  const sdkAttempts = new Map(), providerAttempts = [], matchedSdk = new Set();
-  let providerMatches = new Map();
-  if (sourceObservation) {
-    assert.equal(sourceObservation.complete, true, 'Incomplete SDK observation cannot attribute host HTTP');
-    assert.deepEqual(sourceObservation.errors, [], 'SDK observation contains invalid or missing evidence');
-    const events = sourceObservation.events;
-    assert.ok(Array.isArray(events) && events[0]?.phase === 'source_observer_start'
-      && events.at(-1)?.phase === 'source_observer_end' && events.at(-1)?.complete === true);
-    const starts = events.filter(event => event.phase === 'started');
-    const operations = new Map(starts.map(event => [event.requestId, event]));
-    assert.equal(operations.size, starts.length, 'Duplicate source operation');
-    for (const attempt of events.filter(event => event.phase === 'attempt')) {
-      const operation = operations.get(attempt.requestId);
-      assert.ok(operation, 'An HTTP attempt has no original source operation');
-      if (operation.kind !== 'sdk') continue;
-      assert.ok(hostPids.has(operation.pid), 'SDK operation belongs to another process');
-      if (attempt.request_kind === 'provider' && attempt.request_id === null && githubProviderBindings) {
-        providerAttempts.push({ operation, attempt });
-        continue;
-      }
-      assert.ok(typeof attempt.request_id === 'string' && attempt.request_id.length > 0,
-        'SDK HTTP without a request ID remains unattributed');
-      assert.ok(!sdkAttempts.has(attempt.request_id), 'An SDK request ID cannot identify multiple attempts');
-      sdkAttempts.set(attempt.request_id, { operation, attempt });
-    }
-    for (const operation of starts.filter(event => event.kind === 'sdk')) {
-      assert.ok(hostPids.has(operation.pid), 'SDK operation belongs to another process');
-      assert.ok(['library-selection', 'candidates', 'library', 'list', 'files', 'consume', 'read', 'read-resources', 'resolve'].includes(operation.operation));
-      const terminal = events.filter(event => event.phase === 'completed' && event.requestId === operation.requestId);
-      assert.equal(terminal.length, 1, 'SDK operation needs one actual terminal');
-      assert.equal(terminal[0].pid, operation.pid);
-      assert.equal(terminal[0].operation, operation.operation);
-      assert.equal(terminal[0].sdkStarted, true);
-      assert.equal(terminal[0].status, 'completed');
-      const metrics = events.filter(event => event.phase === 'metrics' && event.requestId === operation.requestId);
-      assert.equal(metrics.length, 1);
-      assert.equal(metrics[0].observed, true);
-      assert.equal(metrics[0].complete, true, 'Truncated or absent metrics cannot prove SDK HTTP coverage');
-      assert.equal(metrics[0].total_requests, events.filter(event => event.phase === 'attempt' && event.requestId === operation.requestId).length);
-      if (operation.operation === 'library-selection' || operation.operation === 'candidates') {
-        assert.equal(metrics[0].total_requests, 0, 'Local SDK operation cannot perform HTTP');
-        assert.equal(events.filter(event => event.requestId === operation.requestId && ['attempt', 'wait'].includes(event.phase)).length,
-          0, 'Local SDK operation cannot contain an HTTP trace');
-      }
-    }
-    providerMatches = bindGithubProviderHttp(observed, events, providerAttempts, hostPids,
-      githubProviderConsumes, githubProviderBindings);
-  }
-  const source = [], sdk = [], otherPlugins = [], unattributedHostHttp = [], proxyTunnels = [];
-  const requests = observed.filter(row => row.event === 'http_start' || row.event === 'http_created' && row.transport === 'proxy-connect'
-    && !observed.some(sent => sent.event === 'http_start' && sent.pid === row.pid && sent.id === row.id));
-  for (const request of requests) {
-    let pid = request.pid, role;
-    const visited = new Set();
-    while (Number.isInteger(pid) && !visited.has(pid)) {
-      visited.add(pid);
-      if (sourcePids.has(pid)) { role = 'source'; break; }
-      if (hostPids.has(pid)) { role = pid === request.pid ? 'host' : 'other-plugin'; break; }
-      pid = parents.get(pid);
-    }
-    if (request.method === 'CONNECT' || request.transport === 'proxy-connect') {
-      assert.ok(['host', 'source', 'other-plugin'].includes(role), 'Proxy tunnel has no verified process ancestry');
-      assert.equal(request.method, 'CONNECT'); assert.equal(request.transport, 'proxy-connect');
-      const proxy = new URL(request.origin), target = new URL('https://' + request.authority);
-      assert.ok(['http:', 'https:'].includes(proxy.protocol) && proxy.origin === request.origin, 'Proxy tunnel has no exact proxy origin');
-      assert.ok(typeof request.authority === 'string' && /^(?:\[[0-9a-f:.]+\]|[a-z0-9.-]+):[0-9]+$/iu.test(request.authority)
-        && target.hostname && !target.username && !target.password && target.pathname === '/' && !target.search && !target.hash,
-      'Proxy tunnel has no authority-form target');
-      assert.equal(request.path, null);
-      if (request.event === 'http_start') assert.equal(request.request_bytes, 0, 'CONNECT must not carry an application request body');
-      const outcomes = observed.filter(row => ['http_end', 'http_error'].includes(row.event) && row.id === request.id && row.pid === request.pid);
-      assert.ok(outcomes.length <= 1 && outcomes.every(row => !sdkAttempts.has(row.response_request_id)),
-        'A proxy tunnel cannot replace an SDK response or have multiple terminal outcomes');
-      proxyTunnels.push({ ...request, role, outcomes });
-      continue;
-    }
-    if (role === 'host') {
-      const origin = new URL(request.origin);
-      assert.ok(['http:', 'https:'].includes(origin.protocol) && origin.origin === request.origin, 'Host HTTP has no exact origin');
-      const outcomes = observed.filter(row => ['http_end', 'http_error'].includes(row.event) && row.id === request.id && row.pid === request.pid);
-      const hasSdkAttempt = outcomes.some(row => sdkAttempts.has(row.response_request_id));
-      const providerMatch = providerMatches.get(`${request.pid}:${request.id}`);
-      // The target includes every Notion request and every declared SDK attempt.
-      // Other host traffic stays unknown; it cannot satisfy or hide an SDK attempt.
-      if (origin.hostname !== 'api.notion.com' && !hasSdkAttempt && !providerMatch) {
-        unattributedHostHttp.push({ ...request, outcomes });
-        continue;
-      }
-      const terminal = observed.filter(row => row.event === 'http_end' && row.id === request.id && row.pid === request.pid);
-      assert.equal(terminal.length, 1, 'Host HTTP needs one independent response');
-      const match = providerMatch ?? sdkAttempts.get(terminal[0].response_request_id);
-      assert.ok(match && match.operation.pid === request.pid, 'Host HTTP has no exact SDK request ID match');
-      const matchKey = providerMatch?.key ?? match.attempt.request_id;
-      assert.ok(!matchedSdk.has(matchKey), 'One SDK attempt cannot account for two HTTP requests');
-      assert.equal(match.attempt.method, request.method);
-      assert.equal(providerMatch ? providerMatch.providerBinding.response_status : match.attempt.http_status, terminal[0].status);
-      assert.equal(match.attempt.request_bytes, request.request_bytes);
-      if (sdkAttemptPolicy === 'successful') assert.equal(match.attempt.outcome, 'success');
-      const attributed = { ...request, attribution: { kind: 'sdk', operation: match.operation.operation,
-        library: match.operation.library, source_id: match.operation.source_id,
-        requestId: match.operation.requestId, attempt: match.attempt.attempt, request_id: match.attempt.request_id,
-        request_kind: match.attempt.request_kind, response_bytes: match.attempt.response_bytes,
-        outcome: match.attempt.outcome, http_status: match.attempt.http_status,
-        rate_limit_reason: match.attempt.rate_limit_reason ?? null, retry_after_seconds: match.attempt.retry_after_seconds ?? null,
-        body_kind: match.attempt.body_kind ?? null, target: match.attempt.target ?? null,
-        ...(providerMatch ? { provider_binding: providerMatch.providerBinding } : {}) },
-        ...(Object.hasOwn(terminal[0], 'library_structure') ? { structure: terminal[0].library_structure } : {}) };
-      matchedSdk.add(matchKey); sdk.push(attributed); source.push(attributed);
-    } else {
-      assert.ok(role === 'source' || role === 'other-plugin', 'HTTP without a verified source or other-plugin process ancestry');
-      if (role === 'source') source.push(completedDailyHttp(request, observed));
-      else otherPlugins.push(request);
-    }
-  }
-  assert.equal(matchedSdk.size, sdkAttempts.size + providerMatches.size, 'An SDK attempt lacks independent HTTP evidence');
-  // The explicit provider fallback already requires a unique complete HTTP 200.
-  // Metadata retry accounting still uses only actual response request IDs.
-  const recoveredRateLimits = sdkAttemptPolicy === 'recovered-metadata-rate-limit'
-    ? recoveredMetadataRateLimits(sdk.filter(row => !row.attribution.provider_binding), sdkAttempts, observed, sourceObservation) : [];
-  return { source, sdk, otherPlugins, unattributedHostHttp, proxyTunnels, recoveredRateLimits };
-}
-
 export function validateDailySdkOperations(operations, library) {
   assert.ok(rootId(library));
-  assert.ok(Array.isArray(operations) && operations.some(row => row.operation === 'list'), 'Actual SDK catalog discovery is required');
+  assert.ok(Array.isArray(operations) && operations.some(row => row.operation === 'local-reserve'), 'Actual local catalog admission is required');
   for (const row of operations) {
-    assert.ok(['library-selection', 'candidates', 'library', 'list'].includes(row.operation), 'Daily metadata cannot consume Skill bodies or resources');
+    assert.ok(['local-reserve', 'local-view', 'local-release', 'library-selection', 'candidates', 'library', 'list'].includes(row.operation), 'Daily metadata cannot deliver Skill bodies or resources');
     if (row.operation === 'library-selection') assert.ok(row.library === null || row.library === library, 'Local selection names another Library');
     else assert.equal(row.library, library, 'Metadata belongs to another Library, even if its Source or Skill name matches');
   }
@@ -588,7 +418,7 @@ function validateLibraryRequestGroup(group, library, operation, requestId, previ
 
 /** Establish physical bounds only from independently observed, completed HTTP
  * responses. Names and SDK counters cannot authorize a table or body request. */
-export function validateDailyLibraryRequests(requests, library) {
+export function validateDailyLibraryRequests(requests, library, doctor) {
   assert.ok(rootId(library));
   const groups = new Map();
   for (const request of requests) {
@@ -600,28 +430,37 @@ export function validateDailyLibraryRequests(requests, library) {
     assert.ok(!group.length || group[0].attribution.operation === attribution.operation);
     group.push(request); groups.set(attribution.requestId, group);
   }
-  let previous, rootReads = 0;
+  let previous = doctor ? validateLibraryRequestGroup(doctor.http, library, 'doctor', 'doctor:' + doctor.processes[0].pid,
+    undefined, { pid: doctor.processes[0].pid, owner_pid: doctor.processes[0].parent_pid }).scope : undefined;
+  let rootReads = 0;
   const proofs = [];
   for (const [requestId, group] of groups) {
     const { scope, proof } = validateLibraryRequestGroup(group, library, group[0].attribution.operation, requestId, previous);
     proofs.push(proof); rootReads += proof.root_children_requests; previous = scope;
   }
-  assert.ok(rootReads > 0, 'No actual Library root validation was observed');
-  return { library_id: library, root_children_requests: rootReads, operations: proofs };
+  assert.ok(rootReads > 0 || doctor, 'No actual Library root validation was observed');
+  return { library_id: library, root_children_requests: rootReads, operations: proofs,
+    ...(doctor ? { structure_owner: { kind: 'doctor', pid: doctor.processes[0].pid } } : {}) };
 }
 
-function completedDailyHttp(request, observed) {
-  const terminal = observed.filter(row => ['http_end', 'http_error'].includes(row.event)
-    && row.pid === request.pid && row.id === request.id);
-  assert.equal(terminal.length, 1, 'A bundled CLI HTTP request needs one independent terminal');
-  const response = terminal[0];
-  assert.ok(response.event === 'http_end' && response.status >= 200 && response.status < 300,
-    'A bundled CLI HTTP request did not complete with HTTP 2xx');
-  return { ...request, response,
-    ...(Object.hasOwn(response, 'library_structure') ? { structure: response.library_structure } : {}) };
+function dailyWindowCosts(partition, library) {
+  const notion = partition.source.filter(row => row.origin === 'https://api.notion.com');
+  const body = notion.filter(row => row.method === 'GET' && /^\/v1\/(?:pages\/[^/]+\/markdown|blocks\/[^/]+\/children)$/u.test(row.path));
+  const semanticWrites = partition.source.filter(row => row.method !== 'GET' && row.method !== 'HEAD'
+    && !(row.method === 'POST' && (row.origin === 'https://api.notion.com'
+      && /^\/v1\/(?:data_sources\/[^/]+\/query|databases\/[^/]+\/query|views\/[^/]+\/queries|search)$/u.test(row.path)
+      || /\/git-upload-pack$/u.test(row.path))));
+  return { physical_http_requests: partition.source.length, service_http_requests: partition.service.length,
+    background_http_requests: partition.background.length, sdk_attributed_requests: partition.sdk.length,
+    notion_body_requests: body.length, metadata_http_requests: notion.length - body.length,
+    library_root_structure_requests: body.filter(row => row.path === '/v1/blocks/' + library + '/children').length,
+    provider_http_requests: partition.source.length - notion.length, remote_mutations: semanticWrites.length,
+    http_request_body_bytes: partition.source.reduce((sum, row) => sum + (Number.isSafeInteger(row.request_bytes) ? row.request_bytes : 0), 0),
+    http_response_body_bytes: partition.source.reduce((sum, row) => sum + (Number.isSafeInteger(row.response?.response_bytes) ? row.response.response_bytes : 0), 0),
+    unknown_request_body_sizes: partition.source.filter(row => !Number.isSafeInteger(row.request_bytes)).length,
+    unknown_response_body_sizes: partition.source.filter(row => !Number.isSafeInteger(row.response?.response_bytes)).length };
 }
 
-/** A CLI receipt has its own process and HTTP evidence; it never supplies SDK metrics. */
 export function validateDailyDoctorCli(observed, { library, hostPid, entry, sha256, executable, phase }) {
   assert.ok(rootId(library) && Number.isSafeInteger(hostPid) && hostPid > 0);
   assert.ok(isAbsolute(entry) && isAbsolute(executable)); assert.match(sha256, /^[a-f0-9]{64}$/u);
@@ -755,7 +594,7 @@ async function run(config) {
   const result = { version: 2, kind: 'actual-daily-pi-autoload-and-diagnostics', scope: 'ordinary-pi-startup-and-metadata', status: 'running',
     delivery, library, started_at: startedAt, evidence, plan: plan(config), harness: await fileIdentity(fileURLToPath(import.meta.url)),
     modifications: { user_settings: 0, source_config: 0, harness_model_credential_files_read: 0, old_sessions_read: 0, target_extensions_injected: 0, source_command_overrides: 0 }, phases: [] };
-  let rpc, observedRpc, before, broker;
+  let rpc, observedRpc, before, broker, consumer;
   try {
     result.worktrees_before = await verifyNextWorktreePair(config);
     result.machine = result.worktrees_before.machine;
@@ -780,7 +619,7 @@ async function run(config) {
     const embeddedRef = await fileIdentity(join(config.brokerRoot, 'dist/ntn-skills-ref.cjs'));
     const sdkManifest = await json(join(config.brokerRoot, 'dist/ntn-skills-runtime.json'));
     assert.equal(sdkManifest.version, 1); assert.equal(sdkManifest.package, 'ntn-skills');
-    assert.equal(sdkManifest.sdk_version, 3);
+    assert.equal(sdkManifest.sdk_version, 4);
     assert.equal(sdkManifest.cli_sha256, embedded.sha256); assert.equal(sdkManifest.sdk_sha256, embeddedSdk.sha256);
     assert.equal(sdkManifest.skill_ref_version, 2); assert.equal(sdkManifest.ref_sha256, embeddedRef.sha256);
     const selectedRef = await fileIdentity(join(config.cliRoot, 'dist/ref.cjs'));
@@ -804,6 +643,9 @@ async function run(config) {
     const args = ['-ns', '--session-dir', sessions];
     result.launch = { host: 'pi', cwd, args: ['--mode', 'rpc', ...args], normal_user_settings: true, preexisting_node_options_preserved: Boolean(process.env.NODE_OPTIONS), observer_sha256: hash(await readFile(preload)), source_observer_sha256: hash(await readFile(sdkPreload)) };
     await save(join(evidence, 'result.json'), result);
+    consumer = await observeCandidateConsumer({ library, consumerService: { entry: standalone.realpath, supervised: true } },
+      { environment: process.env, evidence, defaultEntry: standalone.realpath });
+    await consumer.idle();
     rpc = await startRpc({ host: 'pi', cwd, env, args, timeoutMs: 120000 });
     observedRpc = rpc;
     const initial = safeState(await rpc.command('get_state'));
@@ -844,7 +686,8 @@ async function run(config) {
     assert.equal(rpc.frames.filter(frame => ['agent_start', 'tool_execution_start'].includes(frame.type) || frame.type === 'message_start' && frame.message?.role === 'assistant').length, 0, 'Metadata verification must not invoke provider or tools');
     result.rpc_frame_counts = Object.fromEntries([...new Set(rpc.frames.map(frame => frame.type))].map(type => [type, rpc.frames.filter(frame => frame.type === type).length]));
     await rpc.closeInput(); rpc = undefined;
-    const observed = await observedRows(observerDir);
+    const consumerReceipt = await consumer.close();
+    const observed = [...await observedRows(observerDir), ...consumerReceipt.http];
     result.host_process = observedDailyHostProcess(host, await ownedPiProcesses(processLedger), observed, result.launch.args);
     const doctorProof = validateDailyDoctorCli(observed, {
       library, hostPid: result.host_process.pid, entry: embedded.realpath, sha256: embedded.sha256,
@@ -857,17 +700,20 @@ async function run(config) {
     assert.equal(sourceOwners[0].pid, result.host_process.pid, 'SDK observation belongs to a different Pi process');
     const sdkOperations = sourceObservation.events.filter(row => row.kind === 'sdk' && row.phase === 'started');
     validateDailySdkOperations(sdkOperations, library);
-    const partition = classifyDailyHttp(observed, new Set(doctorProof.processes.map(row => row.pid)), new Set(owned.filter(row => row.event === 'spawn').map(row => row.pid)), { sourceObservation });
+    const partition = classifyDailyHttp(observed, new Set(doctorProof.processes.map(row => row.pid)), new Set(owned.filter(row => row.event === 'spawn').map(row => row.pid)), { sourceObservation, consumer: consumerReceipt });
+    result.source_window = { consumer: consumerReceipt, observations: observed, sourceObservation, partition };
+    result.service_http_accounting = consumerReceipt.final.http_accounting;
     const http = partition.source;
-    result.library_structure = validateDailyLibraryRequests(partition.sdk, library);
-    const sourceDatabaseIds = [...new Set(result.library_structure.operations.flatMap(operation => operation.databases.map(database => database.database_id)))];
+    result.library_structure = validateDailyLibraryRequests(partition.sdk, library, doctorProof);
+    const sourceDatabaseIds = [...new Set([...result.library_structure.operations, ...doctorProof.library_structure.operations].flatMap(operation => operation.databases.map(database => database.database_id)))];
     result.namespace_diagnostics = validateDailyDoctor(doctorReports, namespaceReview, sourceDatabaseIds, config.expectedFindRecord.selection);
     result.other_plugin_http = partition.otherPlugins.map(request => ({ ...request, process: observed.find(row => row.event === 'process_start' && row.pid === request.pid), outcome: observed.find(row => ['http_end', 'http_error'].includes(row.event) && row.id === request.id) }));
     result.unattributed_host_http = partition.unattributedHostHttp;
     result.proxy_tunnels = partition.proxyTunnels;
-    result.http_accounting_scope = 'The verified target includes every host request to api.notion.com, every complete SDK attempt and the verified bundled CLI process tree. SDK attempts are paired by PID, response request ID, method, status and request bytes. Other plugin child-process HTTP is separate. Proxy CONNECT tunnels retain their process ancestry, target and original outcomes separately; they are transport setup, do not count as application requests and cannot satisfy SDK HTTP evidence. Non-Notion host HTTP without SDK attribution remains in unattributed_host_http with its original failures or missing outcomes; it is excluded from target costs and does not establish global Pi/plugin health or zero external traffic. Worker transport is outside this passive process observer.';
+    result.http_accounting_scope = 'One complete observed service window plus the actual Pi and explicit doctor. Physical HTTP is counted once, including background Default work; shared client metrics provide attribution and are not added again. Other plugins and proxy tunnels stay separate. Native Git wire bytes remain unknown.';
     assert.ok(http.length, 'No real HTTP metadata request was observed');
-    const doctorRequests = http.filter(request => request.attribution?.kind !== 'sdk');
+    const serviceIds = new Set(partition.service.map(request => request.pid + ':' + request.id));
+    const doctorRequests = http.filter(request => request.attribution?.kind !== 'sdk' && !serviceIds.has(request.pid + ':' + request.id));
     assert.deepEqual(doctorRequests.map(request => [request.pid, request.id]), doctorProof.http.map(request => [request.pid, request.id]),
       'Every non-SDK source request must belong to the independently verified doctor');
     for (const request of http) {
@@ -877,15 +723,16 @@ async function run(config) {
     result.actual_default_sdk = { entry: embeddedSdk.realpath, sha256: embeddedSdk.sha256, owner_pid: sourceOwners[0].pid, operations: sdkOperations,
       http: partition.sdk, source_observation_complete: sourceObservation.complete, source_command_overridden: false, catalog_cli_children: 0 };
     result.explicit_doctor_cli = doctorProof;
-    result.notion_body_requests = result.library_structure.root_children_requests + doctorProof.library_structure.root_children_requests;
-    result.metadata_http_requests = http.length - result.notion_body_requests;
-    result.provider_invocations = 0; result.tool_invocations = 0; result.remote_mutations = 0;
-    result.skill_body_reads = 0;
+    Object.assign(result, dailyWindowCosts(partition, library));
+    assert.equal(result.remote_mutations, 0, 'Consumption or diagnostics performed a semantic remote write');
+    result.provider_invocations = 0; result.tool_invocations = 0;
     result.status = 'passed';
   } catch (error) {
     result.status = error.status === 'blocked' ? 'blocked' : 'failed'; result.error = { code: error.code ?? 'DAILY_VERIFICATION_FAILED', message: error.message };
   } finally {
     if (rpc) await rpc.stop().catch(error => { result.shutdown_error = error.message; });
+    try { await consumer?.close(); }
+    catch (error) { result.status = 'failed'; result.service_shutdown_error = error.message; }
     if (observedRpc) {
       await save(join(evidence, 'rpc.json'), observedRpc.frames);
       await save(join(evidence, 'rpc-lifecycle.json'), observedRpc.lifecycle);

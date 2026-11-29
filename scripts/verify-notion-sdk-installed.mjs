@@ -73,6 +73,9 @@ if (!worker) {
   await mkdir(env.HOME, { mode: 0o700 });
   let result = { status: 'failed', error: 'NO_RESULT' };
   try {
+    const consumer = await service.startConsumer(env, { entrypoint: join(packageRoot, 'dist/ntn-skills.mjs') });
+    await writeFile(join(out, 'consumer-service.json'), JSON.stringify({ pid: consumer.pid, status: consumer.status,
+      entry: join(packageRoot, 'dist/ntn-skills.mjs'), cli_sha256: runtime.cli_sha256 }, null, 2) + '\n');
     const child = childProcess.spawn(process.execPath, [fileURLToPath(import.meta.url), '--worker',
       ...[...options].flat()], { cwd: out, env, stdio: ['ignore', 'pipe', 'pipe'] });
     const stdout = [], stderr = [];
@@ -95,7 +98,7 @@ if (!worker) {
       assert.ok(countQueries(fixture.notion.library.skills.data_source_id) >= 2, 'Catalog must page beyond 100 rows');
     result = { ...result, runtime, package_unchanged: true, http_requests: service.requests.length,
       semantic_writes: 0, fixture: options.get('--fixture'),
-      boundary: 'Actual independently installed Broker and SDK v3 against controlled current Notion HTTP.',
+      boundary: 'Actual independently installed Broker, SDK v4 and separate paired consumption service against controlled current Notion HTTP; http_requests includes all service work.',
       not_run: ['Pi session', 'provider/model', 'live Notion', 'OMP', 'Tern'] };
     await writeFile(join(out, 'result.json'), JSON.stringify(result, null, 2) + '\n');
   } finally { await service.close(); }
@@ -109,7 +112,7 @@ if (!worker) {
   for (const name of ['spawn', 'spawnSync', 'exec', 'execSync', 'execFile', 'execFileSync', 'fork']) {
     const original = childProcess[name];
     childProcess[name] = function(...values) {
-      processEvents.push({ api: name, command: basename(String(values[0])) });
+      processEvents.push({ api: name, command: String(values[0]), args: Array.isArray(values[1]) ? values[1] : [] });
       return original.apply(this, values);
     };
   }
@@ -123,7 +126,10 @@ if (!worker) {
     await jiti.import(join(packageRoot, 'src/resource-read-types.ts'));
   const { parseNativeReference } = await jiti.import(join(packageRoot, 'src/native-reference.ts'));
   const source = { type: 'notion', id: 'current-sdk', namespace: 'current-sdk',
-    library: fixture.notion.library.library_id, cacheDir: join(out, 'host-cache'), prefetch: false };
+    library: fixture.notion.library.library_id };
+  const processIdentityRead = event => event.api === 'spawnSync' && event.command === '/bin/ps'
+    && event.args.length === 4 && event.args[0] === '-p' && /^\d+$/.test(event.args[1])
+    && event.args[2] === '-o' && event.args[3] === 'lstart=';
   let directory, selected, loaded;
   const expectedFile = path => {
     const file = fixture.expected.files.find(file => file.path === path);
@@ -138,10 +144,11 @@ if (!worker) {
     try {
       const details = await run();
       const events = sdkEvents.slice(sdkBefore), ended = events.filter(event => event.event === 'end');
-      assert.equal(processEvents.length, processesBefore, 'Broker consumption must not spawn CLI children');
+      const children = processEvents.slice(processesBefore);
+      assert.ok(children.every(processIdentityRead), 'Broker consumption may only inspect process birth identity; it must not spawn a CLI');
       assert.equal(events.filter(event => event.event === 'start').length, ended.length);
       results.push({ name, status: 'passed', elapsed_ms: performance.now() - started, sdk_calls: ended.length,
-        requests: ended.map(event => event.request_metrics), child_starts: 0, ...details });
+        requests: ended.map(event => event.request_metrics), child_starts: children.length, process_identity_reads: children.length, cli_child_starts: 0, ...details });
       await writeFile(join(out, 'progress.json'), JSON.stringify(results, null, 2) + '\n');
     } catch (error) {
       results.push({ name, status: 'failed', code: error.code ?? error.name, message: error.message });
@@ -175,7 +182,7 @@ if (!worker) {
     const warm = await loadNotionSkill(selected, source, out);
     assert.equal(warm.snapshotId, loaded.snapshotId);
     verified(await readFile(warm.path), expectedFile('SKILL.md'));
-    for (const event of sdkEvents.slice(before).filter(event => event.event === 'end')) {
+    for (const event of sdkEvents.slice(before).filter(event => event.event === 'end' && event.operation === 'consume')) {
       assert.equal(event.metrics_observed, true);
       assert.equal(event.request_metrics.requests.notion_body, 0);
       assert.equal(event.request_metrics.requests.notion_write, 0);
@@ -258,13 +265,13 @@ if (!worker) {
     assert.equal(sdkEvents.length, before);
   });
   await scenario('cancel-before-materialization', async () => {
-    const controller = new AbortController(), cacheDir = join(out, 'cancelled-host-cache');
+    const controller = new AbortController();
     const cancel = event => { if (event.event === 'end' && event.operation === 'consume') controller.abort(); };
     topic.subscribe(cancel);
     try {
-      await assert.rejects(prepareNotionSkills([selected], { ...source, cacheDir }, out,
+      await assert.rejects(prepareNotionSkills([selected], source, out,
         { purpose: 'use', signal: controller.signal }), { code: 'SOURCE_CANCELLED' });
-      await assert.rejects(readdir(cacheDir), { code: 'ENOENT' });
+      await assert.rejects(readdir(join(out, 'host-cache')), { code: 'ENOENT' });
     } finally { topic.unsubscribe(cancel); }
   });
   await writeFile(join(out, 'result.json'), JSON.stringify({ status: 'passed', node: process.version,

@@ -268,43 +268,46 @@ function preparedReadTransition(call, tasks, session, evidence) {
     'A fixed selected read cannot silently advance to another version');
   }
   const { input, manifest, body, content } = evidence, path = input?.path;
-  const tail = projection => '/scopes/' + scope + '/records/' + sha(owner) + '/' + projection + '/' + snapshot + '/tree/' + relative;
-  const resourceStorage = resource && typeof path === 'string' && path.endsWith(tail('resources'));
+  const tail = '/packages/' + snapshot + '/tree/' + relative;
   require(object(input) && isDeepStrictEqual(input, { ...original, path }) && isAbsolute(path ?? '') && resolve(path) === path
-    && (path.endsWith(tail('entries')) || resourceStorage)
+    && path.endsWith(tail)
     && observation.originalInputSha256 === event.inputSha256 && observation.preparedInputSha256 === result.inputSha256
     && sha(JSON.stringify(input)) === result.inputSha256 && observation.file?.path === path && observation.file.realpath === path,
   'The executed parameters must preserve every original flag and change only the exact immutable file path');
-  if (resourceStorage) require(observation.projection === 'resource' && observation.manifest === undefined && manifest === undefined,
-    'Independent resource storage must not invent an entry manifest');
-  else {
-    const manifestPath = path.slice(0, -('/tree/' + relative).length) + '/.broker-entry.json';
-    require(object(manifest) && manifest.version === 1 && manifest.projection === 'entry' && manifest.manifest_complete === true
-      && manifest.scope === scope && manifest.id === owner && manifest.snapshot_id === snapshot && manifest.version_id === version
-      && manifest.entrypoint === 'SKILL.md' && manifest.ref === (resource ? ownerTarget.ref : binding.ref)
+  {
+    const manifestPath = path.slice(0, -('/tree/' + relative).length) + '/manifest.json';
+    require(object(manifest) && manifest.scope === scope && manifest.record?.id === owner
+      && manifest.record.kind === identity.kind && isDeepStrictEqual(manifest.record.locator, identity.locator)
+      && manifest.snapshot_id === snapshot && manifest.version_id === version && manifest.entrypoint === 'SKILL.md'
       && observation.manifest?.path === manifestPath && observation.manifest.realpath === manifestPath
-      && Array.isArray(manifest.files) && manifest.files.length > 0 && Array.isArray(manifest.file_bindings)
-      && manifest.files.length >= manifest.file_bindings.length, 'The complete entry manifest must retain this owner and snapshot');
+      && Array.isArray(manifest.files) && manifest.files.length > 0
+      && (manifest.file_bindings === undefined || Array.isArray(manifest.file_bindings))
+      && manifest.files.length >= (manifest.file_bindings?.length ?? 0), 'The complete core manifest must retain this owner and snapshot');
+    const fileBindings = manifest.file_bindings ?? [];
     const paths = new Set(), ids = new Set(), pages = new Set();
     for (const file of manifest.files) {
-      const bindings = manifest.file_bindings.filter(value => value.path === file.path), fileBinding = bindings[0];
+      const bindings = fileBindings.filter(value => value.path === file.path), fileBinding = bindings[0];
       require(bindings.length <= 1 && nonempty(file.path) && !paths.has(file.path) && digest(file.sha256)
-        && Number.isSafeInteger(file.bytes) && file.bytes >= 0 && fixed(file.ref, file.path, snapshot),
+        && !/[\\:\p{Cc}\p{Cf}\p{Cs}]/u.test(file.path)
+        && file.path.split('/').every(part => part && part !== '.' && part !== '..')
+        && Number.isSafeInteger(file.bytes) && file.bytes >= 0 && (file.mode === undefined || ['100644', '100755'].includes(file.mode)),
       'Every manifest member needs its unique fixed path and content evidence');
       paths.add(file.path);
       if (fileBinding) {
         require(nonempty(fileBinding.file_id) && nonempty(fileBinding.page_id)
-          && !ids.has(fileBinding.file_id) && !pages.has(fileBinding.page_id), 'Native File bindings must be unique');
+          && !ids.has(fileBinding.file_id) && !pages.has(fileBinding.page_id)
+          && (file.path === manifest.entrypoint) === (fileBinding.page_id === identity.locator.page_id), 'Native File bindings must be unique');
         ids.add(fileBinding.file_id); pages.add(fileBinding.page_id);
       }
     }
-    require(manifest.file_bindings.every(binding => paths.has(binding.path)), 'Native bindings cannot name an undeclared file');
-    const mainBinding = manifest.file_bindings.find(value => value.path === 'SKILL.md');
-    const file = manifest.files.find(value => value.path === relative), fileBinding = manifest.file_bindings.find(value => value.path === relative);
+    require(fileBindings.every(binding => paths.has(binding.path)), 'Native bindings cannot name an undeclared file');
+    const mainBinding = fileBindings.find(value => value.path === 'SKILL.md');
+    const file = manifest.files.find(value => value.path === relative), fileBinding = fileBindings.find(value => value.path === relative);
     require((mainBinding === undefined || mainBinding.page_id === identity.locator.page_id) && file?.bytes === proof.bytes && file.sha256 === bodyHash
-      && file.ref === (resource ? proof.ref : binding.ref) && (!resource || fileBinding?.file_id === fileId),
+      && nativeFileRef(owner, relative, snapshot) === (resource ? proof.ref : binding.ref) && (!resource || fileBinding?.file_id === fileId),
     'The materialized file must retain its complete bytes and any native File binding');
-    if (!resource && proof.directory !== undefined) require(isDeepStrictEqual(proof.directory.files, manifest.files),
+    if (!resource && proof.directory !== undefined) require(isDeepStrictEqual(proof.directory.files,
+      manifest.files.map(file => ({ path: file.path, bytes: file.bytes, sha256: file.sha256, ref: nativeFileRef(owner, file.path, snapshot) }))),
       'The inspected complete directory cannot be replaced by a smaller materialization manifest');
   }
   const text = value => typeof value === 'string' ? value : Array.isArray(value) && value.every(part => part?.type === 'text')

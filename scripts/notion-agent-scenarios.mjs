@@ -113,7 +113,7 @@ export function validateAgentFixtureRecipe(recipe) {
   }
   if (recipe.environment !== undefined) {
     keys(recipe.environment, ['catalog', 'offline', 'mcpAuthorization'], ['catalog'], 'fixture.environment');
-    assert.ok(['normal', 'pending', 'unauthorized', 'filtered-view'].includes(recipe.environment.catalog), 'Unsupported catalog precondition');
+    assert.ok(['normal', 'unauthorized'].includes(recipe.environment.catalog), 'Unsupported catalog precondition');
     if (recipe.environment.offline !== undefined) assert.equal(typeof recipe.environment.offline, 'boolean');
     if (recipe.environment.mcpAuthorization !== undefined) {
       assert.equal(recipe.environment.mcpAuthorization, 'cli-login', 'MCP setup must use the public CLI login');
@@ -173,7 +173,7 @@ export function validateAgentAssertion(assertion) {
     selection: [['object', 'version'], ['object']],
     'selection-any': [['objects'], ['objects']],
     visibility: [['object', 'stage'], ['object', 'stage']],
-    'metadata-lookup': [['object', 'state', 'outsideDefaultView', 'afterTurn'], ['object', 'state']],
+    'metadata-lookup': [['object', 'state', 'outsideDefaults', 'afterTurn'], ['object', 'state']],
     'content-search': [['object', 'query', 'body'], ['object', 'query', 'body']],
     resource: [['object', 'path', 'version'], ['object', 'path']],
     output: [['all', 'none', 'any'], []],
@@ -206,12 +206,12 @@ export function validateAgentAssertion(assertion) {
   }
   if (assertion.kind === 'visibility') {
     id(assertion.object, 'visibility.object');
-    assert.ok(['native-discovery', 'model-catalog', 'source-pending'].includes(assertion.stage), 'Unsupported visibility stage');
+    assert.ok(['native-discovery', 'model-catalog'].includes(assertion.stage), 'Unsupported visibility stage');
   }
   if (assertion.kind === 'metadata-lookup') {
     id(assertion.object, 'metadata-lookup.object');
     assert.ok(['present', 'absent'].includes(assertion.state), 'metadata-lookup.state must be present or absent');
-    if (assertion.outsideDefaultView !== undefined) assert.equal(typeof assertion.outsideDefaultView, 'boolean');
+    if (assertion.outsideDefaults !== undefined) assert.equal(typeof assertion.outsideDefaults, 'boolean');
     if (assertion.afterTurn !== undefined) {
       id(assertion.afterTurn, 'metadata-lookup.afterTurn');
       assert.equal(assertion.state, 'present', 'A metadata continuation must discover the externally enabled target');

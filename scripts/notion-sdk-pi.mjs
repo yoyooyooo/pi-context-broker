@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
-import { mkdir, readFile, readdir, realpath, rename, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, readdir, readlink, realpath, rename, writeFile } from 'node:fs/promises';
 import { dirname, isAbsolute, join, resolve } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -15,9 +15,9 @@ import { assertWireSources } from './provider-body-contract.mjs';
 export { assertWireSources } from './provider-body-contract.mjs';
 import { materializationScenarios, runMaterializationScenario, verifyMaterializationEvidence } from './notion-sdk-pi-materialization.mjs';
 
-export const scenarios = Object.freeze(['default-view', 'http-cache-recovery', 'http-warm-restart', 'http-warm-directory-expired', 'http-smart-revalidate', 'http-smart-current', 'http-interruption', 'working-set', ...materializationScenarios]);
+export const scenarios = Object.freeze(['local-distribution', 'http-cache-recovery', 'http-warm-restart', 'http-warm-directory-expired', 'http-smart-revalidate', 'http-smart-current', 'http-interruption', 'working-set', ...materializationScenarios]);
 const isWarmRestart = name => ['http-warm-restart', 'http-warm-directory-expired', 'http-smart-revalidate'].includes(name);
-export const usage = `Current SDK v3, actual Pi, controlled Notion and provider HTTP.
+export const usage = `Current SDK v4, paired consumption service, actual Pi, controlled Notion and provider HTTP.
 node scripts/notion-sdk-pi.mjs doctor|run --package ABS --fixture ABS --source-http-helper ABS [--pi ABS] [--scenario all|${scenarios.join('|')}]
 run additionally requires --out NEW_ABS. --pi selects one explicit installed entry; there is no fallback.
 node scripts/notion-sdk-pi.mjs evidence --evidence ABS
@@ -26,6 +26,9 @@ This entry does not certify a natural model, live Notion or the ordinary daily P
 const hash = value => createHash('sha256').update(value).digest('hex');
 const save = async (path, value) => writeFile(path, JSON.stringify(value, null, 2) + '\n', { mode: 0o600 });
 const rows = async path => (await readFile(path, 'utf8').catch(error => { if (error.code === 'ENOENT') return ''; throw error; })).split('\n').filter(Boolean).map(JSON.parse);
+const processIdentityRead = row => row.api === 'spawnSync' && row.command === '/bin/ps'
+  && Array.isArray(row.args) && row.args.length === 4 && row.args[0] === '-p' && /^\d+$/u.test(row.args[1])
+  && row.args[2] === '-o' && row.args[3] === 'lstart=';
 
 export function parseArgs(args) {
   if (args.length === 1 && ['--help', '-h'].includes(args[0])) return { action: 'help' };
@@ -79,12 +82,8 @@ export function currentServiceFacts(original) {
   property(main, 'default').checkbox = true;
   sample.notion.main = main;
   sample.expected.catalog_count = sample.notion.skills.length;
-  const view = { id: id(700010), name: 'Current acceptance default', type: 'table', data_source_id: sample.notion.library.skills.data_source_id,
-    parent: { type: 'database_id', database_id: sample.database }, url: 'https://www.notion.so/?v=' + id(700010) };
-  sample.view_dynamics = { view, tags_property_id: 'tags', observations: [
-    { id: 'initial', query_id: id(700011), tags: [], filter: { property: 'default', checkbox: { equals: true } }, member_page_ids: [owners.a] },
-    { id: 'off', query_id: id(700012), tags: [], filter: { property: 'default', checkbox: { equals: true } }, member_page_ids: [] },
-  ] };
+  delete sample.view_dynamics;
+  sample.empty_view_inventory = true;
   return { sample, owners };
 }
 
@@ -249,15 +248,18 @@ async function nativeBodyEvidence(stateRoot, library, owners) {
       assert.ok(Number.isSafeInteger(file.body_verified_at) && file.body_verified_at >= 0);
       return file.body_sha256;
     })));
+    const objects = [];
+    for (const digest of [...digests].sort()) {
+      const path = join('acquisition', 'blobs', digest);
+      const bytes = await readFile(join(stateRoot, path)); assert.equal(hash(bytes), digest);
+      objects.push({ path, sha256: digest, bytes: bytes.length });
+    }
     for (const row of manifests) {
       const manifest = JSON.parse(row.manifest);
       const entry = manifest.files.find(file => file.path === manifest.entrypoint); assert.ok(entry);
-      digests.add(entry.sha256);
-    }
-    const objects = [];
-    for (const digest of [...digests].sort()) {
-      const bytes = await readFile(join(stateRoot, 'objects', digest)); assert.equal(hash(bytes), digest);
-      objects.push({ sha256: digest, bytes: bytes.length });
+      const path = join('packages', row.id, 'tree', entry.path), bytes = await readFile(join(stateRoot, path));
+      assert.equal(hash(bytes), entry.sha256); assert.equal(bytes.length, entry.bytes);
+      objects.push({ path, sha256: entry.sha256, bytes: bytes.length });
     }
     return { captured_at_ms: Date.now(), state_path: join(stateRoot, 'state.sqlite'), scope, native, observations, snapshots, objects, protected_sqlite: protectedSqlite };
   } finally { database.close(); }
@@ -290,7 +292,13 @@ async function ageOwnedNativeBodyEvidence(stateRoot, library, owners) {
 function phaseCost(events, source, pid, phase, elapsedMs, originals, maxAgeMs) {
   const ends = events.filter(row => row.kind === 'context-broker.notion-sdk' && row.event === 'end' && row.observer_pid === pid);
   assert.ok(ends.length > 0);
-  const metrics = ends.map(row => { assert.ok(row.request_metrics, 'Every phase needs actual SDK metrics'); return row.request_metrics; });
+  const metrics = ends.flatMap(row => {
+    if (!row.request_metrics) {
+      assert.ok(row.operation.startsWith('local-') || ['library-selection', 'candidates'].includes(row.operation), 'Every remote-capable operation needs actual SDK metrics');
+      return [];
+    }
+    return [row.request_metrics];
+  });
   const sum = field => metrics.reduce((total, value) => {
     assert.ok(Number.isFinite(value[field]) && value[field] >= 0, 'Missing actual metric: ' + field);
     return total + value[field];
@@ -316,10 +324,11 @@ async function runScenario(name, info, out) {
   if (materializationScenarios.includes(name)) return runMaterializationScenario(name, info, out, { runCommand, lifecycleObserver, selectProviderCall, assertWireSources });
   const base = join(out, name); await mkdir(base, { mode: 0o700 });
   const { sample, owners } = currentServiceFacts(info.fixture);
+  if (name !== 'local-distribution') for (const row of [sample.notion.main, ...sample.notion.skills]) property(row, 'default').checkbox = false;
   await save(join(base, 'source-facts.json'), sample);
   const { startSdkSourceFixture } = await import(pathToFileURL(info.helper).href);
   const service = await startSdkSourceFixture(sample, join(base, 'source-http.jsonl'));
-  const wire = [], steps = [], wireAssertions = []; let plan = { mode: 'complete' }, sequence = 0, rpc, failure;
+  const wire = [], steps = [], wireAssertions = []; let plan = { mode: 'complete' }, sequence = 0, rpc, failure, consumer;
   const provider = await startLoopbackMock({ selectCall: context => selectProviderCall(context, plan), limits: { maxRequests: 100 },
     onBody: async (record, bytes) => { const file = `provider-${String(wire.length + 1).padStart(3, '0')}.json`; await writeFile(join(base, file), bytes, { mode: 0o600 }); wire.push({ file, sha256: hash(bytes), body: JSON.parse(bytes), record }); } });
   const agentDir = join(base, 'agent'), sessions = join(base, 'sessions');
@@ -328,14 +337,14 @@ async function runScenario(name, info, out) {
   const directoryExpired = name === 'http-warm-directory-expired' || metadataRevalidation;
   const maxAge = isWarmRestart(name) || name === 'http-smart-current' ? '5m' : '0';
   const source = { type: 'notion', id: 'current-sdk', namespace: 'current-sdk', library: sample.notion.library.library_id,
-    discovery: { maxAge: name === 'http-smart-current' ? '0' : name === 'http-warm-directory-expired' ? '1s' : maxAge }, activation: { maxAge }, cacheDir: join(base, 'broker-cache'), prefetch: false };
+    discovery: { maxAge: name === 'http-smart-current' ? '0' : name === 'http-warm-directory-expired' ? '1s' : maxAge }, activation: { maxAge } };
   const config = join(agentDir, 'context-broker/config.yml'), control = join(base, 'control.json');
   await save(config, { sources: [source] }); await save(control, { action: 'none' });
   await save(join(agentDir, 'settings.json'), { compaction: { enabled: false, keepRecentTokens: 1, reserveTokens: 1024 }, retry: { enabled: false, maxRetries: 0, provider: { maxRetries: 0 } } });
   const providerExtension = join(base, 'provider.mjs'), observerExtension = join(base, 'lifecycle.mjs'), preload = join(base, 'observer.mjs');
   await writeFile(providerExtension, renderHttpWrapper({ helperUrl: new URL('./mock-provider-adapter.mjs', import.meta.url).href, serializerUrl: pathToFileURL(info.identity.serializer.serializer.path).href }));
   await writeFile(observerExtension, "import { appendFileSync, readFileSync, writeFileSync } from 'node:fs';\nexport default " + lifecycleObserver.toString() + '\n');
-  await writeFile(preload, `import { channel } from 'node:diagnostics_channel';\nimport { appendFileSync } from 'node:fs';\nimport childProcess from 'node:child_process';\nimport { syncBuiltinESMExports } from 'node:module';\nconst activeSdk = new Set();\nconst emit = (kind, event) => appendFileSync(process.env.CURRENT_SDK_EVENTS, JSON.stringify({kind, observer_pid:process.pid, ...event})+'\\n');\nfor(const topic of ['context-broker.notion-sdk','context-broker.notion-sdk-result']) channel(topic).subscribe(event=>{if(topic==='context-broker.notion-sdk') {if(event.event==='start')activeSdk.add(event.id);else if(event.event==='end')activeSdk.delete(event.id);}emit(topic,event);});\nfor(const api of ['spawn','spawnSync','exec','execSync','execFile','execFileSync','fork']) { const original=childProcess[api]; childProcess[api]=function(...args){emit('child_process',{api,command:String(args[0]).split('/').at(-1),active_sdk_ids:[...activeSdk]});return original.apply(this,args);}; }\nsyncBuiltinESMExports();\n`);
+  await writeFile(preload, `import { channel } from 'node:diagnostics_channel';\nimport { appendFileSync } from 'node:fs';\nimport childProcess from 'node:child_process';\nimport { syncBuiltinESMExports } from 'node:module';\nconst activeSdk = new Set();\nconst emit = (kind, event) => appendFileSync(process.env.CURRENT_SDK_EVENTS, JSON.stringify({kind, observer_pid:process.pid, ...event})+'\\n');\nfor(const topic of ['context-broker.notion-sdk','context-broker.notion-sdk-result']) channel(topic).subscribe(event=>{if(topic==='context-broker.notion-sdk') {if(event.event==='start')activeSdk.add(event.id);else if(event.event==='end')activeSdk.delete(event.id);}emit(topic,event);});\nfor(const api of ['spawn','spawnSync','exec','execSync','execFile','execFileSync','fork']) { const original=childProcess[api]; childProcess[api]=function(...args){emit('child_process',{api,command:String(args[0]),args:Array.isArray(args[1])?args[1]:[],active_sdk_ids:[...activeSdk]});return original.apply(this,args);}; }\nsyncBuiltinESMExports();\n`);
   const env = isolatedEnv({ base, agentDir, PATH: dirname(process.execPath) + ':/usr/bin:/bin:/usr/sbin:/sbin',
     NOTION_API_TOKEN: info.fixtureEnv.NOTION_API_TOKEN, NOTION_API_BASE_URL: service.origin,
     NTN_SKILLS_NOTION_INTERVAL_MS: '100', NTN_SKILLS_REQUEST_TRACE_LIMIT: '10000',
@@ -351,7 +360,8 @@ async function runScenario(name, info, out) {
   const checkSources = (body, present, absent = []) => {
     assertWireSources(body, present, absent);
     const captured = wire.find(item => item.body === body); assert.ok(captured);
-    const original = text => ({ text, bytes: Buffer.byteLength(text), sha256: hash(text) });
+    const original = value => { const item = typeof value === 'string' ? { text: value } : value;
+      return { ...item, bytes: Buffer.byteLength(item.text), sha256: hash(item.text) }; };
     const proof = { provider_file: captured.file, present: present.map(original), absent: absent.map(original) };
     wireAssertions.push(proof); return proof.provider_file;
   };
@@ -392,6 +402,10 @@ async function runScenario(name, info, out) {
   };
   try {
     if (metadataRevalidation) service.setPhase('cold');
+    const serviceEnv = { ...env }; delete serviceEnv.NODE_OPTIONS;
+    consumer = await service.startConsumer(serviceEnv, { entrypoint: join(info.packageRoot, 'dist/ntn-skills.mjs') });
+    await save(join(base, 'consumer-service.json'), { pid: consumer.pid, status: consumer.status,
+      entry: join(info.packageRoot, 'dist/ntn-skills.mjs'), cli_sha256: info.identity.broker.runtime.cli_sha256 });
     rpc = await startRpc({ host: info.host, args, cwd: base, env, timeoutMs: 120000 });
     const a1 = sourceText(service.notion, owners.a), b1 = sourceText(service.notion, owners.b), c1 = sourceText(service.notion, owners.c);
     let records;
@@ -427,7 +441,9 @@ async function runScenario(name, info, out) {
       await readPhase('metadata', 1000);
       assert.equal(receipt.costs.at(-1).markdown_requests, 0);
       assert.deepEqual(bodyTimes(receipt.states.metadata), bodyTimes(receipt.states.cold), 'Metadata success must retain original body-proof times');
+      await consumer.close();
       receipt.aging = await ageOwnedNativeBodyEvidence(env.NTN_SKILLS_HOME, source.library, receipt.owners);
+      consumer = await service.startConsumer(serviceEnv, { entrypoint: join(info.packageRoot, 'dist/ntn-skills.mjs') });
       await save(join(base, 'smart-revalidate.json'), receipt);
       await delay(1100);
       service.setPhase('body-expiry');
@@ -452,9 +468,11 @@ async function runScenario(name, info, out) {
       assert.notEqual(warmPid, coldPid); assert.notEqual(warm.session_file, cold.session_file);
       assert.equal(warm.branch.some(entry => entry.customType === 'context-broker-selected-graph'), false);
       await step(metadataRevalidation ? 'a new Pi revalidates expired current evidence without downloading Skill bodies'
-        : directoryExpired ? 'a new Pi refreshes expired metadata while reusing five-minute originals'
+        : directoryExpired ? 'an explicit directory query refreshes expired metadata while a new Pi reuses five-minute originals'
         : 'a new Pi process reuses the five-minute cache with no Notion HTTP', async () => {
         const started = Date.now();
+        assert.equal(service.requests.length, coldRequests, 'Pi startup must not own remote directory refresh');
+        if (directoryExpired) await list();
         checkSources(await ordinary('$current-demo Apply this Skill to the new task.'), [a1, b1], [c1]);
         const elapsed = Date.now() - started;
         if (!directoryExpired) assert.equal(service.requests.length, coldRequests, 'Warm restart issued Notion HTTP');
@@ -541,16 +559,78 @@ async function runScenario(name, info, out) {
         assert.deepEqual(selected.replacement.nodes.map(node => node.name).sort(), ['Current acceptance C', 'Current demo']);
       });
       await save(join(base, 'smart-current.json'), { version: 1, max_age_ms: 300000, processes, proofs, selected, owners });
-    } else if (name === 'default-view') {
-      await step('default metadata only before activation', async () => { const body = await ordinary('Describe the available capabilities.'); checkSources(body, [], [a1, b1, c1]); records = await list(); const row = records.find(row => row.ref === refFor(records, 'a')); assert.equal(row.in_default_view, true); });
-      await step('Default Context removal does not consume a body', async () => { property(service.notion.main, 'default').checkbox = false; service.setPhase('default-off', { viewObservationId: 'off' }); records = await list(); const row = records.find(row => row.ref === refFor(records, 'a')); assert.equal(row.in_default_view, false); checkSources(wire.at(-1).body, [], [a1, b1, c1]); });
-      await step('Default Context can return without fetching bodies', async () => { property(service.notion.main, 'default').checkbox = true; service.setPhase('default-on', { viewObservationId: 'initial' }); records = await list(); assert.equal(records.find(row => row.ref === refFor(records, 'a')).in_default_view, true); assert.equal(service.requests.filter(item => /\/markdown$/.test(item.path)).length, 0, 'Metadata discovery must not fetch any source body'); });
-      await step('activate a fixed root and its Required before flag edits', async () => { await use(refFor(records, 'a')); checkSources(wire.at(-1).body, [a1, b1]); });
-      const active = await show(), fixed = active.nodes.find(node => node.root).ref;
-      await step('Default Context removal preserves the active closure', async () => { property(service.notion.main, 'default').checkbox = false; service.setPhase('active-default-off', { viewObservationId: 'off' }); records = await list(); assert.equal(records.find(row => row.ref === refFor(records, 'a')).in_default_view, false); checkSources(await ordinary('Continue the active task after Default Context was disabled.'), [a1, b1]); assert.deepEqual((await show()).nodes.map(node => node.snapshot_id), active.nodes.map(node => node.snapshot_id)); });
-      await step('Enabled removal blocks current admission while preserving active originals', async () => { for (const row of [service.notion.main, ...service.notion.skills].filter(row => row.id === owners.a)) property(row, 'enabled').checkbox = false; records = await list(); assert.equal(records.some(row => row.name === 'Current demo'), false); const denied = await tool('notion_use', { ref: fixed, refresh: true }); assert.equal(denied.frame.isError, true); assert.equal(denied.text, 'SOURCE_REFERENCE_MISSING'); await save(join(base, 'qualification-change.json'), { ref_origin: 'working_set.show.roots', ref: fixed, fixed_snapshot_ids: active.nodes.map(node => node.snapshot_id), controlled_source_enabled: false, present_in_fresh_directory: false, refresh_error_code: denied.text, interpretation: 'Fresh eligible directory has no owner; catalog absence alone does not establish a deletion or authorization denial.' }); checkSources(await ordinary('Continue the existing task after Enabled was disabled.'), [a1, b1]); assert.deepEqual((await show()).nodes.map(node => node.snapshot_id), active.nodes.map(node => node.snapshot_id)); });
-      await step('compact restores fixed originals despite business Enabled being off', async () => { await compact('disabled-fixed-compact'); checkSources(await ordinary('Continue with the fixed version after compaction.'), [a1, b1]); assert.deepEqual((await show()).nodes.map(node => node.snapshot_id), active.nodes.map(node => node.snapshot_id)); });
-      await step('Enabled and Default Context restoration admits current metadata again', async () => { for (const row of [service.notion.main, ...service.notion.skills].filter(row => row.id === owners.a)) { property(row, 'enabled').checkbox = true; property(row, 'default').checkbox = true; } service.setPhase('reenabled-default-on', { viewObservationId: 'initial' }); records = await list(); assert.equal(records.find(row => row.ref === refFor(records, 'a')).in_default_view, true); checkSources(await ordinary('Continue after the Skill was enabled again.'), [a1, b1]); });
+    } else if (name === 'local-distribution') {
+      const sdk = await import(pathToFileURL(join(info.packageRoot, 'dist/ntn-skills-sdk.mjs')).href);
+      const localOptions = { env: serviceEnv, library: source.library };
+      const receipt = { version: 1, views: {}, service: [], registry: {}, proofs: {}, local_http: [] };
+      const commands = async () => (await rpc.command('get_commands')).commands.filter(row => row.sourceInfo?.source === 'extension:context-broker-local-store');
+      const sync = async phase => {
+        service.setPhase(phase);
+        const before = service.requests.length, started = performance.now();
+        const result = await sdk.serviceSync({ library: source.library }, localOptions);
+        receipt.service.push({ phase, elapsed_ms: performance.now() - started, http_requests: service.requests.length - before, result });
+        const view = await sdk.readLocalView(localOptions); receipt.views[phase] = view; return view;
+      };
+      const local = async (phase, operation, backgroundService = false) => {
+        const before = service.requests.length, started = performance.now();
+        const previous = new Set((await rows(join(base, 'sdk.jsonl'))).filter(row => row.event === 'end').map(row => row.id));
+        const value = await operation();
+        const ends = (await rows(join(base, 'sdk.jsonl'))).filter(row => row.event === 'end' && !previous.has(row.id));
+        for (const row of ends) assert.ok(row.metrics_observed || row.operation.startsWith('local-') || row.operation === 'library-selection',
+          'A nonlocal SDK operation must expose its request metrics');
+        const observed = { phase, elapsed_ms: performance.now() - started, http_requests: service.requests.length - before,
+          foreground_http_requests: ends.reduce((sum, row) => sum + (row.request_metrics?.total_requests ?? 0), 0), background_service: backgroundService };
+        receipt.local_http.push(observed);
+        assert.equal(observed.foreground_http_requests, 0, 'Local Pi input must not own remote work');
+        if (!backgroundService) assert.equal(observed.http_requests, 0, 'A quiescent local input must include zero total service HTTP');
+        return value;
+      };
+      await step('cold Pi input stays local before the service publishes Default packages', async () => {
+        const cold = await local('cold', () => ordinary('Describe the available local capabilities.'), true);
+        receipt.proofs.cold = checkSources(cold, [], [a1, b1, c1]);
+        receipt.registry.cold = await commands(); assert.equal(receipt.registry.cold.length, 0);
+      });
+      receipt.service.push({ phase: 'startup-background', http_requests: service.requests.length,
+        observation: 'All service requests started before the explicit sync, including those overlapping the cold local input.' });
+      const view = await step('the service installs the complete Default and Requires trees before V and S publication', () => sync('default-on'));
+      assert.equal(view.entries.length, 1);
+      const root = view.entries[0]; assert.equal(root.record.locator.page_id, owners.a); assert.equal(root.requires.length, 1);
+      for (const entry of [root, ...root.requires]) {
+        const installed = await sdk.readInstalled({ library: source.library, scope: view.scope, artifact_id: entry.local.artifact_id, complete: true }, localOptions);
+        assert.ok(installed);
+      }
+      const links = await readdir(view.projection_root); assert.equal(links.length, 1);
+      assert.equal(await readlink(join(view.projection_root, links[0])), root.local.directory);
+      const nativeName = `${source.namespace}/${root.record.alias}`.replace(/[^a-z0-9-]/gu, '-');
+      const native = { text: a1, name: nativeName, nativePath: root.local.entry_path };
+      await step('the next independent native command uses the complete real file and delivers Requires once', async () => {
+        receipt.proofs.native = checkSources(await local('native', () => ordinary('/skill:' + nativeName + ' Apply these installed instructions.')), [native, b1], [c1]);
+        receipt.registry.installed = await commands(); assert.deepEqual(receipt.registry.installed.map(row => row.name), ['skill:' + nativeName]);
+      });
+      const active = await show(); receipt.accepted = active.nodes.map(node => node.snapshot_id);
+      await step('Default removal revokes native discovery while keeping accepted fixed originals', async () => {
+        for (const row of [service.notion.main, ...service.notion.skills].filter(row => row.id === owners.a)) property(row, 'default').checkbox = false;
+        const removed = await sync('default-off'); assert.equal(removed.entries.length, 0);
+        receipt.proofs.removed = checkSources(await local('after-removal', () => ordinary('Continue the existing task after Default was removed.')), [native, b1], [c1]);
+        receipt.registry.removed = await commands(); assert.equal(receipt.registry.removed.length, 0);
+        assert.deepEqual((await show()).nodes.map(node => node.snapshot_id), receipt.accepted);
+      });
+      await step('Default restoration returns one native registry entry and leaves accepted pins unchanged', async () => {
+        for (const row of [service.notion.main, ...service.notion.skills].filter(row => row.id === owners.a)) property(row, 'default').checkbox = true;
+        const restored = await sync('default-restored'); assert.equal(restored.entries.length, 1);
+        receipt.proofs.restored = checkSources(await local('restored', () => ordinary('Continue after Default installation returns.')), [native, b1], [c1]);
+        receipt.registry.restored = await commands(); assert.deepEqual(receipt.registry.restored.map(row => row.name), ['skill:' + nativeName]);
+        assert.deepEqual((await show()).nodes.map(node => node.snapshot_id), receipt.accepted);
+      });
+      await step('a stopped service leaves fixed native reads and complete supporting files usable', async () => {
+        await consumer.close();
+        const support = info.fixture.expected.files.find(file => file.path === 'references/guide.txt'); assert.ok(support);
+        const result = await local('offline-supporting-read', () => tool('read', { path: join(root.local.directory, support.path) }));
+        assert.equal(result.frame.isError, false, result.text); assert.ok(result.text.includes(support.content.trim()));
+        receipt.proofs.offline = checkSources(wire.at(-1).body, [native, b1], [c1]);
+      });
+      receipt.total_service_http_requests = service.requests.length;
+      await save(join(base, 'local-distribution.json'), receipt);
     } else {
       records = await step('fresh current catalogue over actual HTTP', list);
       const a = refFor(records, 'a'), c = refFor(records, 'c');
@@ -585,7 +665,8 @@ async function runScenario(name, info, out) {
         });
         await step('lost fixed object and compaction remain nonblocking', async () => {
           const active = await show(); const dependency = active.nodes.find(node => !node.root); assert.ok(dependency);
-          const object = join(env.NTN_SKILLS_HOME, 'objects', dependency.body_sha256), retained = join(base, 'retained-object-' + dependency.body_sha256);
+          const manifest = JSON.parse(await readFile(join(env.NTN_SKILLS_HOME, 'packages', dependency.snapshot_id, 'manifest.json'), 'utf8'));
+          const object = join(env.NTN_SKILLS_HOME, 'packages', dependency.snapshot_id, 'tree', manifest.entrypoint), retained = join(base, 'retained-object-' + dependency.body_sha256);
           const original = await readFile(object); assert.equal(hash(original), dependency.body_sha256); await rename(object, retained); await save(join(base, 'object-loss.json'), { original_path: object, retained_path: retained, sha256: hash(original), bytes: original.length });
           replaceBody(service, owners.a, '# Current A changed again\n\nA replacement version 3.\n', 3); replaceBody(service, owners.b, '# Current B changed again\n\nB replacement version 3.\n', 3);
           await compact('lost-object-compact');
@@ -603,7 +684,7 @@ async function runScenario(name, info, out) {
     }
     const events = await rows(join(base, 'sdk.jsonl')), starts = events.filter(row => row.kind === 'context-broker.notion-sdk' && row.event === 'start'), ends = events.filter(row => row.kind === 'context-broker.notion-sdk' && row.event === 'end');
     assert.ok(starts.length); assert.equal(starts.length, ends.length); assert.deepEqual(starts.map(row => row.id).sort(), ends.map(row => row.id).sort());
-    assert.equal(events.filter(row => row.kind === 'child_process' && row.active_sdk_ids.length > 0).length, 0, 'Broker consumption may not spawn a CLI');
+    assert.ok(events.filter(row => row.kind === 'child_process' && row.active_sdk_ids.length > 0).every(processIdentityRead), 'Broker consumption may only inspect process identity; CLI children are forbidden');
     assert.deepEqual(service.unexpected, []); assert.ok(service.requests.every(row => row.method === 'GET' || row.method === 'POST' && /\/(?:query|queries)$/.test(row.path)));
     assert.ok(wire.every(row => row.record.phase === 'responded' && row.record.status === 200));
     return { name, status: 'passed', evidence: base, steps, provider_requests: wire.length, source_requests: service.requests.length, sdk_operations: ends.length, semantic_writes: 0,
@@ -717,7 +798,7 @@ export async function verifyEvidence(directory) {
     for (const proof of proofs) {
       assert.ok(wire.some(row => row.file === proof.provider_file));
       for (const original of [...proof.present, ...proof.absent]) { assert.equal(Buffer.byteLength(original.text), original.bytes); assert.equal(hash(original.text), original.sha256); }
-      assertWireSources(JSON.parse(await readFile(join(base, proof.provider_file), 'utf8')), proof.present.map(item => item.text), proof.absent.map(item => item.text));
+      assertWireSources(JSON.parse(await readFile(join(base, proof.provider_file), 'utf8')), proof.present, proof.absent);
     }
     const source = await rows(join(base, 'source-http.jsonl')); assert.ok(source.length > 0);
     const events = await rows(join(base, 'sdk.jsonl'));
@@ -734,8 +815,35 @@ export async function verifyEvidence(directory) {
     assert.ok(source.every(row => row.method === 'GET' || row.method === 'POST' && /\/(?:query|queries)$/.test(row.path)));
     const starts = events.filter(row => row.kind === 'context-broker.notion-sdk' && row.event === 'start'), ends = events.filter(row => row.kind === 'context-broker.notion-sdk' && row.event === 'end');
     assert.ok(starts.length > 0); assert.deepEqual(starts.map(row => row.id).sort(), ends.map(row => row.id).sort());
-    assert.equal(events.filter(row => row.kind === 'child_process' && row.active_sdk_ids.length > 0).length, 0);
+    assert.ok(events.filter(row => row.kind === 'child_process' && row.active_sdk_ids.length > 0).every(processIdentityRead));
     const lifecycle = JSON.parse(await readFile(join(base, 'rpc-lifecycle.json'), 'utf8')); assert.equal(lifecycle.at(-1).event, 'close'); assert.equal(lifecycle.at(-1).code, 0); assert.equal(lifecycle.at(-1).signal, null);
+    if (entry.name === 'local-distribution') {
+      const receipt = JSON.parse(await readFile(join(base, 'local-distribution.json'), 'utf8'));
+      assert.equal(receipt.version, 1);
+      assert.deepEqual(receipt.service.map(row => row.phase), ['startup-background', 'default-on', 'default-off', 'default-restored']);
+      assert.equal(receipt.total_service_http_requests, source.length);
+      assert.equal(receipt.service.reduce((sum, row) => sum + row.http_requests, 0), source.length,
+        'Every service request, including installation and revalidation, belongs to the total cost');
+      assert.ok(receipt.local_http.length >= 5 && receipt.local_http.every(row => row.foreground_http_requests === 0 && row.elapsed_ms >= 0
+        && (row.phase === 'cold' && row.background_service === true || row.http_requests === 0)));
+      assert.deepEqual(receipt.registry.cold, []); assert.deepEqual(receipt.registry.removed, []);
+      const initial = receipt.views['default-on'], restored = receipt.views['default-restored'];
+      assert.equal(initial.entries.length, 1); assert.equal(initial.entries[0].requires.length, 1);
+      assert.equal(receipt.views['default-off'].entries.length, 0); assert.equal(restored.entries.length, 1);
+      const root = initial.entries[0], nativeName = receipt.registry.installed[0]?.name;
+      assert.ok(nativeName?.startsWith('skill:')); assert.equal(receipt.registry.installed.length, 1);
+      assert.deepEqual(receipt.registry.restored.map(row => row.name), [nativeName]);
+      assert.ok(root.record.default_context && root.record.enabled !== false && root.record.kind !== 'prompt');
+      assert.ok(isAbsolute(root.local.directory) && isAbsolute(root.local.entry_path));
+      for (const key of ['native', 'removed', 'restored', 'offline']) {
+        const matching = proofs.filter(proof => proof.provider_file === receipt.proofs[key]); assert.equal(matching.length, 1);
+        assert.equal(matching[0].present.length, 2);
+        const native = matching[0].present.find(item => item.nativePath !== undefined);
+        assert.equal(native?.nativePath, root.local.entry_path); assert.equal(native.name, nativeName.slice(6));
+        const bytes = await readFile(native.nativePath); assert.equal(hash(bytes), native.sha256); assert.equal(bytes.length, native.bytes);
+      }
+      assert.ok(ends.some(row => row.operation === 'local-consume' && row.status === 'completed'));
+    }
     if (entry.name === 'http-smart-current') {
       const receipt = JSON.parse(await readFile(join(base, 'smart-current.json'), 'utf8'));
       const launch = JSON.parse(await readFile(join(base, 'launch.json'), 'utf8'));

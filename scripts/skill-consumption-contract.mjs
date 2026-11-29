@@ -163,7 +163,7 @@ export function validateConsumptionGates(config = consumptionGateConfiguration()
         'GATE_RELEASE_HANDOFF_MISSING', 'Preserve each verified attempt and consume its producer-selected artifact.');
     }
   }
-  return { status: 'gate-wiring-valid', sdkVersion: 3, requiredTests: required.length,
+  return { status: 'gate-wiring-valid', sdkVersion: 4, consumerContractVersion: 2, resourceReadContractVersion: 2, requiredTests: required.length,
     cliSourceRevision: revision.groups.revision, installedSdk: 'required_current_http',
     piSession: 'not_run', providerModel: 'not_run', deferredHosts: ['OMP', 'Tern'],
     ciPiCache: ['http-warm-restart', 'http-warm-directory-expired', 'http-smart-revalidate', 'http-smart-current'],

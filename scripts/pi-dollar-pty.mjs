@@ -14,7 +14,7 @@ import { currentServiceFacts, validateCurrentFixture, resolveInstalledPiSerializ
 import { renderHttpWrapper, startLoopbackMock } from './mock-provider-adapter.mjs';
 import { verifyBundledRuntime } from './verify-package-closure.mjs';
 
-const usage = `Actual Pi terminal completion and latency over current SDK HTTP.
+const usage = `Actual Pi terminal completion, local Store and paired service cost.
 node scripts/pi-dollar-pty.mjs --package ABS --pi ABS --fixture ABS --source-http-helper ABS --out NEW_ABS [--samples 20]
 The package is a standalone candidate; Pi is an explicit maintained CLI entry.
 Results separate controlled HTTP/PTY from live Notion and actual model behavior.
@@ -203,6 +203,10 @@ function observer(api) {
 const menu = text => /→ \$[^\n]+\[skill\]/u.test(text);
 const remote = text => /\$acceptance-c@pty \[skill\]/u.test(text);
 const selectedRemote = text => /→ \$acceptance-c@pty \[skill\]/u.test(text);
+const editorDraft = text => {
+  const lines = text.split('\n'), borders = lines.flatMap((line, index) => /^─{10}/u.test(line) ? [index] : []);
+  return borders.length >= 2 ? lines.slice(borders.at(-2) + 1, borders.at(-1)).join('\n').trim() : undefined;
+};
 
 async function measureProvider(packageRoot, piRoot, context, localRoot, service, out) {
   const { readCandidateSnapshot } = await import(pathToFileURL(join(packageRoot, 'dist/ntn-skills-sdk.mjs')).href);
@@ -254,6 +258,7 @@ export async function run(options) {
       assert.notEqual(piRoot, dirname(piRoot)); piRoot = dirname(piRoot); }
     assertSupportedPiVersion(pi.version);
     const runtime = JSON.parse(await readFile(join(packageRoot, 'dist/ntn-skills-runtime.json'), 'utf8'));
+    const sdk = await import(pathToFileURL(join(packageRoot, 'dist/ntn-skills-sdk.mjs')).href);
     const hashes = verifyBundledRuntime({ manifest: runtime, expectedVersion: runtime.package_version, cliBytes: await readFile(join(packageRoot, 'dist/ntn-skills.mjs')), managementBytes: await readFile(join(packageRoot, 'dist/ntn-skills-management.mjs')), sdkBytes: await readFile(join(packageRoot, 'dist/ntn-skills-sdk.mjs')), refBytes: await readFile(join(packageRoot, 'dist/ntn-skills-ref.cjs')) });
     const original = validateCurrentFixture(JSON.parse(await readFile(options.fixture, 'utf8'))), { sample, owners } = currentServiceFacts(original);
     // Metadata names are deliberate fixture facts. Keep them and the namespace
@@ -268,6 +273,8 @@ export async function run(options) {
     const fixtureEnv = JSON.parse(await readFile(original.env, 'utf8')); assert.equal(fixtureEnv.NOTION_API_TOKEN, 'current-sdk-controlled-token');
     const { startSdkSourceFixture } = await import(pathToFileURL(options['source-http-helper']).href);
     service = await startSdkSourceFixture(sample, join(out, 'source-http.jsonl'));
+    const body = owner => { const row = service.notion.skills.find(row => row.id === owner), content = Object.values(row.properties).find(value => value.id === 'content');
+      return JSON.parse(content.rich_text.map(value => value.plain_text ?? value.text?.content ?? '').join('')).frontmatter + service.notion.bodies[owner]; };
     const wire = [], serializer = await resolveInstalledPiSerializer(piRoot, pi.version);
     provider = await startLoopbackMock({ selectCall: () => null, limits: { maxRequests: 30 }, onBody: async (record, bytes) => {
       const path = join(out, `provider-${wire.length + 1}.json`); await writeFile(path, bytes, { mode: 0o600 }); wire.push({ record, body: JSON.parse(bytes), path });
@@ -288,7 +295,7 @@ export async function run(options) {
       const base = join(directory, 'home'), agentDir = join(base, 'agent'), sessions = join(base, 'sessions');
       await mkdir(join(agentDir, 'context-broker'), { recursive: true }); await mkdir(sessions);
       const config = join(agentDir, 'context-broker/config.json');
-      const source = { type: 'notion', id: 'pty-source', namespace: 'pty', library: sample.notion.library.library_id, discovery: { maxAge }, activation: { maxAge: '0' }, prefetch: false, cacheDir: join(cold ? base : state, 'broker-cache') };
+      const source = { type: 'notion', id: 'pty-source', namespace: 'pty', library: sample.notion.library.library_id, discovery: { maxAge }, activation: { maxAge: '0' } };
       await save(config, { skillRoots: [localRoot], sources: [source] });
       await save(join(agentDir, 'settings.json'), { compaction: { enabled: false }, retry: { enabled: false, maxRetries: 0, provider: { maxRetries: 0 } } });
       const env = isolatedEnv({ base, agentDir, PATH: dirname(process.execPath) + ':/usr/bin:/bin:/usr/sbin:/sbin', TERM: 'xterm-256color', COLORTERM: 'truecolor',
@@ -297,6 +304,10 @@ export async function run(options) {
         PTY_OBSERVER: join(directory, 'observer.jsonl'), PTY_SDK_EVENTS: join(directory, 'sdk.jsonl'), NODE_OPTIONS: '--import=' + preload, CTX_MOCK_PROVIDER_BASE_URL: provider.baseUrl });
       for (const [key, suffix] of [['NTN_SKILLS_CONFIG_HOME', 'config'], ['NTN_SKILLS_HOME', 'store'], ['NTN_SKILLS_CACHE_HOME', 'cache'], ['NTN_SKILLS_DATA_HOME', 'data'], ['NTN_SKILLS_SCHEDULER_ROOT', 'scheduler']]) env[key] = join(cold ? base : state, 'ntn', suffix);
       await mkdir(env.NTN_SKILLS_CONFIG_HOME, { recursive: true }); await save(join(env.NTN_SKILLS_CONFIG_HOME, 'config.json'), { default_library: sample.notion.library.library_id });
+      const serviceEnv = { ...env }; delete serviceEnv.NODE_OPTIONS;
+      const consumer = await service.startConsumer(serviceEnv, { entrypoint: join(packageRoot, 'dist/ntn-skills.mjs') });
+      await save(join(directory, 'consumer-service.json'), { pid: consumer.pid, status: consumer.status,
+        entrypoint: join(packageRoot, 'dist/ntn-skills.mjs'), cli_sha256: hash(await readFile(join(packageRoot, 'dist/ntn-skills.mjs'))) });
       const args = ['--offline', '--no-extensions', '--no-skills', '--no-mcp', '--session-dir', sessions, '-e', providerExtension, '-e', join(packageRoot, 'src/index.ts'), '-e', observerExtension, '--model', 'context-broker-e2e/fake'];
       await save(join(directory, 'launch.json'), { command, args, cwd: base, runtime: result.identity.node, source, source_origin: sourceOrigin, shared_owned_state: cold ? null : state,
         host_startup_network: 'Pi --offline disables only package/catalog/tool/version startup network; SDK and provider use actual controlled loopback HTTP.' });
@@ -308,14 +319,18 @@ export async function run(options) {
         await active.key('\x1b[B\x1b[B\r', 'trust-owned-project-session-only');
       }
       const ready = await active.wait(text => text.includes('PTY_READY'), 'ready', 60000);
-      return { terminal: active, directory, ready, startup_ms: ms(ready, active.started), base, source, env };
+      return { terminal: active, directory, ready, startup_ms: ms(ready, active.started), base, source, env, serviceEnv, consumer };
     };
+    const synchronize = context => sdk.serviceSync({ library: context.source.library }, { env: context.serviceEnv })
+      .then(value => ({ value }), error => ({ error: { code: error.code, message: error.message } }));
     const finish = async () => { const old = active; await old?.close(); if (active === old) active = undefined; };
+    const clearDraft = async name => { await active.key('\x05\x15', name); await active.wait(text => editorDraft(text) === '', name + '-empty'); };
     const caseResult = async value => { result.cases.push(value); await save(join(out, 'result.json'), result); };
-    // Cold local-first and background same-screen publication. The source gate
-    // controls the external HTTP boundary, never the consumer snapshot.
+    // Cold local-first while the independent service works. Native admission
+    // occurs at the next independent input, not as an idle UI hot update.
     const hold = service.holdNext({ method: 'GET', path: '/v1/pages/' + sample.notion.root.id });
     let current = await start('cold-local-first');
+    const installing = synchronize(current);
     let written = await active.key('$', 'first-dollar');
     let shown = await active.wait(menu, 'first-dollar-menu');
     const localFirstMs = ms(shown, written);
@@ -328,30 +343,42 @@ export async function run(options) {
     await active.wait(text => !menu(text), 'cleared-editor');
     await active.key('$', 'restore-bare-prefix'); await active.wait(menu, 'bare-prefix-before-release');
     await bounded(hold.reached, 'cold HTTP gate');
-    const viewHold = service.holdNext({ method: 'GET', path: '/v1/views' });
     const released = process.hrtime.bigint().toString(); hold.release();
-    const [heldView] = await Promise.all([bounded(viewHold.reached, 'Default View HTTP gate', 60000), active.wait(remote, 'background-remote-while-view-held', 60000)]);
-    assert.equal(service.requests.find(row => row.sequence === heldView.sequence).terminal, 'pending');
-    const duringView = await rows(join(current.directory, 'sdk.jsonl'));
-    const inFlightList = duringView.find(row => row.operation === 'list' && row.event === 'start');
-    assert.ok(inFlightList); assert.equal(duringView.some(row => row.id === inFlightList.id && row.event === 'end'), false);
-    const metadataEnd = (await rows(service.eventsPath)).filter(row => row.event === 'end' && row.sequence < heldView.sequence && row.terminal === 'finished'
-      && row.method === 'POST' && row.path === '/v1/data_sources/' + sample.notion.library.skills.data_source_id + '/query').at(-1);
-    assert.ok(metadataEnd);
-    const publicationFrame = active.matches.get('background-remote-while-view-held');
-    const backgroundUpdate = { catalog_query_end_to_frame_observed_ms: ms(publicationFrame.parent_parsed_ns, metadataEnd.monotonic_ns),
-      metadata_http_end: metadataEnd, frame: publicationFrame,
-      method: 'Same parent Node clock: last full-catalog Skills data-source page response finished to parsing the target ANSI frame before Default View completion; the remote menu remains visible when the View request is held. Later View initialization metadata is excluded. Includes client decode/cache publication, Pi scheduling, PTY bridge IPC and xterm observer overhead; no Python/Node clock subtraction.' };
-    assert.ok(backgroundUpdate.catalog_query_end_to_frame_observed_ms >= 0);
-    await save(join(current.directory, 'held-view-publication.json'), { http: heldView, sdk_operation: inFlightList, terminal_frame: 'background-remote-while-view-held.screen.txt' });
-    viewHold.release(); await bounded(viewHold.closed, 'released View HTTP close');
-    const listDeadline = Date.now() + 60000;
-    while (!(await rows(join(current.directory, 'sdk.jsonl'))).some(row => row.id === inFlightList.id && row.event === 'end' && row.status === 'completed')) {
-      if (Date.now() > listDeadline) throw new Error('Catalog/View operation did not finish after release'); await delay(30);
-    }
-    const sourceEvents = await rows(service.eventsPath), finalCatalog = sourceEvents.filter(row => row.event === 'end').at(-1);
-    await caseResult({ case: 'cold-local-first-background-update', status: 'passed', evidence: current.directory, first_dollar_ms: localFirstMs, background_release_ns: released,
-      default_view_held_during_remote_publication: true, held_view_http_sequence: heldView.sequence, background_update: backgroundUpdate, last_source_event: finalCatalog ?? null });
+    const installed = await bounded(installing, 'complete Default installation', 120000);
+    assert.equal(installed.error, undefined); assert.equal(installed.value.results.length, 1);
+    const view = installed.value.results[0].view; assert.equal(view.entries.length, 1);
+    await save(join(current.directory, 'service-sync.json'), installed);
+    assert.ok(!(await rows(join(current.directory, 'sdk.jsonl'))).some(row => row.event === 'start'
+      && ['list', 'consume', 'service-sync'].includes(row.operation)), 'Pi startup and menus cannot own the remote service job');
+    const completed = process.hrtime.bigint().toString();
+    await active.key('\x1b', 'close-before-independent-input'); await active.wait(text => !menu(text), 'closed-before-independent-input');
+    await clearDraft('clear-before-independent-input');
+    const adoptionInput = 'Use the newly available local catalog for the next request.';
+    const acceptedAt = await active.key(adoptionInput + '\r', 'next-independent-input');
+    await active.wait(text => text.includes(adoptionInput) && /\bOK\b/u.test(text), 'next-independent-response');
+    await active.key('$', 'reopen-after-independent-input');
+    const reopened = await active.wait(remote, 'local-menu-after-independent-input');
+    const publicationFrame = active.matches.get('local-menu-after-independent-input');
+    const backgroundUpdate = { service_complete_to_next_input_menu_ms: ms(publicationFrame.parent_parsed_ns, completed),
+      next_input_to_menu_frame_ms: ms(reopened, acceptedAt), frame: publicationFrame,
+      method: 'Service completion is followed by an actual independent user input and an explicit menu open. This is the declared adoption boundary; no idle or same-screen hot refresh is claimed.' };
+    const native = view.entries[0], nativeName = `${current.source.namespace}/${native.record.alias}`.replace(/[^a-z0-9-]/gu, '-');
+    await active.key('\x1b', 'close-dollar-menu'); await active.wait(text => !menu(text), 'dollar-menu-closed');
+    await clearDraft('clear-before-native-menu');
+    await active.key('/skill:pty-', 'native-command-prefix');
+    await active.wait(text => text.includes('skill:' + nativeName), 'native-command-completion');
+    await active.key('\x1b', 'close-native-completion');
+    await active.wait(text => !text.includes('skill:' + nativeName), 'native-completion-closed');
+    await clearDraft('clear-native-draft');
+    const beforeNative = wire.length;
+    await active.key('/skill:' + nativeName + ' Apply the installed instructions.\r', 'native-command-submit');
+    const nativeDeadline = Date.now() + 30000;
+    while (wire.length <= beforeNative) { if (Date.now() > nativeDeadline) throw new Error('Native command did not reach the provider'); await delay(25); }
+    assertWireSources(wire.at(-1).body, [{ text: body(owners.a), name: nativeName, nativePath: native.local.entry_path }, body(owners.b)]);
+    await active.wait(text => /\bOK\b/u.test(text) && !text.includes('esc to interrupt'), 'native-command-complete');
+    await caseResult({ case: 'cold-local-first-next-input-native-adoption', status: 'passed', evidence: current.directory, first_dollar_ms: localFirstMs, background_release_ns: released,
+      service_pid: current.consumer.pid, native_installed_count: view.entries.length,
+      native_provider_file: wire.at(-1).path, background_update: backgroundUpdate });
     await finish();
     // Every sample starts a fresh actual Pi process. Cache/store bytes are only
     // those populated by the preceding current HTTP consumer, not preseeded data.
@@ -379,27 +406,25 @@ export async function run(options) {
     for (const stage of ['waiting', 'open']) {
       const gate = service.holdNext({ method: 'GET', path: '/v1/pages/' + sample.notion.root.id });
       current = await start('escape-' + stage, { cold: true });
+      const pending = synchronize(current);
       await active.key(stage === 'waiting' ? '$acceptance-c' : '$', 'completion-intent');
       if (stage === 'open') await active.wait(menu, 'open-menu');
       await active.key('\x1b', 'escape'); await bounded(gate.reached, 'Esc HTTP gate'); gate.release();
-      const deadline = Date.now() + 60000;
-      while (!(await rows(join(current.directory, 'sdk.jsonl'))).some(row => row.event === 'end' && row.operation === 'list' && row.status === 'completed')) {
-        if (Date.now() > deadline) throw new Error('Remote catalog did not complete after Esc'); await delay(30);
-      }
+      const synced = await bounded(pending, 'service installation after Esc', 120000); assert.equal(synced.error, undefined);
+      await save(join(current.directory, 'service-sync.json'), synced);
       await delay(100); await active.capture('after-late-catalog'); assert.equal(menu(active.text()), false);
       await caseResult({ case: 'escape-' + stage, status: 'passed', evidence: current.directory }); await finish();
     }
     outage = await unavailableSource(join(out, 'source-unavailable-http.jsonl'));
     current = await start('cold-source-unavailable', { cold: true, sourceOrigin: outage.origin });
+    const unavailable = synchronize(current);
     written = await active.key('$', 'offline-first-dollar'); shown = await active.wait(menu, 'offline-local-menu');
     const unavailableFirstMs = ms(shown, written);
     await active.wait(text => /\$aa-pty-local/u.test(text), 'offline-local-scan-joined-menu');
     assert.match(active.text(), /\$ntn-skills@builtin \[skill\]/u);
-    const failedDeadline = Date.now() + 30000;
-    let failed;
-    while (!(failed = (await rows(join(current.directory, 'sdk.jsonl'))).find(row => row.event === 'end' && row.status === 'failed' && row.operation === 'library'))) {
-      if (Date.now() > failedDeadline) throw new Error('Real SDK did not terminate the unavailable source'); await delay(25);
-    }
+    const failed = await bounded(unavailable, 'service source failure', 60000);
+    assert.ok(failed.error, 'The actual service must report the unavailable source');
+    await save(join(current.directory, 'service-sync-failure.json'), failed);
     assert.ok(outage.requests.length >= 4, 'Actual SDK retry attempts must reach the 503 boundary');
     await active.capture('after-source-failure');
     assert.match(active.text(), /\$aa-pty-local/u);
@@ -413,10 +438,11 @@ export async function run(options) {
     const accepted = (await rows(join(current.directory, 'observer.jsonl'))).find(row => row.type === 'input' && row.text === ordinary);
     assert.ok(accepted);
     await caseResult({ case: 'cold-503-local-menu-escape-and-ordinary-input', status: 'passed', evidence: current.directory,
-      first_dollar_ms: unavailableFirstMs, sdk_failure: failed, attempts: outage.requests.length,
+      first_dollar_ms: unavailableFirstMs, service_failure: failed, attempts: outage.requests.length,
       key_to_response_frame_ms: ms(responded, submitted), accepted_input_to_provider_ms: ms(wire.at(-1).record.started, accepted.monotonic_ns),
       provider_file: wire.at(-1).path });
-    await finish(); await outage.close(); outage = undefined;
+    result.outage_http_requests = outage.requests.length;
+    await finish(); await current.consumer.close(); await outage.close(); outage = undefined;
     // Real Tab/Enter reaches the installed SDK and actual Pi serializer. A held
     // ordinary response creates a real queued input; editing the next draft
     // must not replace the queued selection.
@@ -432,8 +458,6 @@ export async function run(options) {
     await active.key('\t', 'next-draft-tab'); provider.control.release();
     const queueDeadline = Date.now() + 60000;
     while (wire.length < before + 2) { if (Date.now() > queueDeadline) throw new Error('Queued input did not reach actual provider'); await delay(25); }
-    const body = owner => { const row = service.notion.skills.find(row => row.id === owner), content = Object.values(row.properties).find(value => value.id === 'content');
-      return JSON.parse(content.rich_text.map(value => value.plain_text ?? value.text?.content ?? '').join('')).frontmatter + service.notion.bodies[owner]; };
     assertWireSources(wire.at(-1).body, [body(owners.c), body(owners.b)]);
     await active.capture('queue-provider-complete');
     const loaded = text => /\[skill@notion\] acceptance-c · loaded\b/u.test(text);
@@ -448,6 +472,10 @@ export async function run(options) {
     assert.ok(result.metrics.first_dollar.p95_ms < 100, 'Warm first dollar p95 exceeds 100 ms');
     assert.ok(result.metrics.filter.p95_ms < 50, 'Filtering p95 exceeds 50 ms');
     assert.equal(service.unexpected.length, 0); assert.equal(service.requests.some(row => row.semantic_write), false);
+    result.total_cost = { service_http_requests: service.requests.length, outage_http_requests: result.outage_http_requests,
+      source_request_bytes: service.requests.reduce((sum, row) => sum + (row.request_bytes ?? 0), 0),
+      source_response_bytes: service.requests.reduce((sum, row) => sum + (row.decoded_response_bytes ?? 0), 0),
+      provider_http_requests: wire.length, service_owner: 'One owned daemon per isolated Store; warm Pi processes share the same daemon.' };
     result.status = 'passed';
   } catch (error) { result.status = 'failed'; result.error = { message: error.message, stack: error.stack }; throw error; }
   finally {

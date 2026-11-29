@@ -4,10 +4,12 @@ import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { consumptionGateConfiguration, validateConsumptionGates } from './skill-consumption-contract.mjs';
 
-test('CI requires actual Pi cache cases after installed SDK v3; the wiring check itself claims no execution', () => {
+test('CI requires actual Pi cache cases after installed SDK v4; the wiring check itself claims no execution', () => {
   const actual = validateConsumptionGates();
   assert.equal(actual.status, 'gate-wiring-valid');
-  assert.equal(actual.sdkVersion, 3);
+  assert.equal(actual.sdkVersion, 4);
+  assert.equal(actual.consumerContractVersion, 2);
+  assert.equal(actual.resourceReadContractVersion, 2);
   assert.equal(actual.installedSdk, 'required_current_http');
   assert.equal(actual.piSession, 'not_run');
   assert.equal(actual.providerModel, 'not_run');

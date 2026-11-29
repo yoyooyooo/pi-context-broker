@@ -63,16 +63,16 @@ const sdkEntry = resolve(selectedCli.directory, sdkImport);
 const selectedSdkApi = await import(pathToFileURL(sdkEntry).href);
 const requiredConstants = {
   SKILL_REF_VERSION: 2,
-  SDK_VERSION: 3, CONSUMER_CONTRACT_VERSION: 1, CONSUMPTION_EFFECTS_VERSION: 1,
-  CATALOG_DIRECTORY_CONTRACT_VERSION: 1, READ_OUTPUT_PROOF_VERSION: 1,
-  RESOURCE_READ_CONTRACT_VERSION: 1, RESOURCE_READ_EFFECTS_VERSION: 1,
+  SDK_VERSION: 4, CONSUMER_CONTRACT_VERSION: 2, CONSUMPTION_EFFECTS_VERSION: 1,
+  READ_OUTPUT_PROOF_VERSION: 1,
+  RESOURCE_READ_CONTRACT_VERSION: 2, RESOURCE_READ_EFFECTS_VERSION: 1,
   CONTENT_SEARCH_CONTRACT_VERSION: 1,
   CANDIDATE_SNAPSHOT_CONTRACT_VERSION: 1, SOURCE_MATERIALIZATION_VERSION: 1,
 };
 for (const [name, version] of Object.entries(requiredConstants)) {
   if (selectedSdkApi[name] !== version) throw new Error(`The current paired ntn-skills SDK requires ${name}=${version}; upgrade the complete selected package`);
 }
-for (const name of ['selectLibrary', 'resolveLibrary', 'consume', 'decodeConsumeResult', 'listCatalog', 'readCandidateSnapshot', 'listSkill', 'resolveCatalogReference', 'readSkill', 'readResources', 'decodeResourceReadResult', 'parseDuration', 'contentSearch', 'discoverSourceMembers']) {
+for (const name of ['readLocalView', 'readInstalled', 'consumeInstalled', 'reserveLocalSelection', 'commitLocalSelection', 'releaseLocalSelection', 'serviceSync', 'selectLibrary', 'resolveLibrary', 'consume', 'decodeConsumeResult', 'listCatalog', 'readCandidateSnapshot', 'listSkill', 'resolveCatalogReference', 'readSkill', 'readResources', 'decodeResourceReadResult', 'parseDuration', 'contentSearch', 'discoverSourceMembers']) {
   if (typeof selectedSdkApi[name] !== 'function') throw new Error(`The current paired ntn-skills SDK must export ${name}`);
 }
 if (selectedSdkApi.PACKAGE_VERSION !== selectedCli.metadata.version) throw new Error('CLI and SDK package versions differ');
@@ -85,7 +85,6 @@ if (selectedManagementApi.SOURCE_MATERIALIZATION_VERSION !== 1 || selectedManage
   || typeof selectedManagementApi.materializeSource !== "function") throw new Error("The selected management entry is not paired with the current CLI");
 const resourceReadVersion = selectedSdkApi.RESOURCE_READ_CONTRACT_VERSION;
 const readOutputProofVersion = selectedSdkApi.READ_OUTPUT_PROOF_VERSION;
-const catalogDirectoryVersion = selectedSdkApi.CATALOG_DIRECTORY_CONTRACT_VERSION;
 const consumptionEffectsVersion = selectedSdkApi.CONSUMPTION_EFFECTS_VERSION;
 const resourceEffectsVersion = selectedSdkApi.RESOURCE_READ_EFFECTS_VERSION;
 const contentSearchVersion = selectedSdkApi.CONTENT_SEARCH_CONTRACT_VERSION;
@@ -146,9 +145,8 @@ if (!managementResult.success || !managementResult.outputs[0]) throw new Aggrega
 const managementCode = await managementResult.outputs[0].text();
 const runtimeManifest = { version: 1, package: "ntn-skills", package_version: selectedCli.metadata.version,
   skill_ref_version: 2, ref_sha256: referenceProtocol.ref_sha256,
-  sdk_version: 3, consumer_contract_version: 1, ...(resourceReadVersion === undefined ? {} : { resource_read_contract_version: resourceReadVersion }),
+  sdk_version: 4, consumer_contract_version: 2, ...(resourceReadVersion === undefined ? {} : { resource_read_contract_version: resourceReadVersion }),
   ...(readOutputProofVersion === undefined ? {} : { read_output_proof_version: readOutputProofVersion }),
-  ...(catalogDirectoryVersion === undefined ? {} : { catalog_directory_contract_version: catalogDirectoryVersion }),
   ...(commandOutputProofVersion === undefined ? {} : { command_output_proof_version: commandOutputProofVersion }),
   ...(consumptionEffectsVersion === undefined ? {} : { consumption_effects_version: consumptionEffectsVersion }),
   ...(resourceEffectsVersion === undefined ? {} : { resource_read_effects_version: resourceEffectsVersion }),

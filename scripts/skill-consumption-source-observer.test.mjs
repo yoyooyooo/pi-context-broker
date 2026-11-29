@@ -10,7 +10,7 @@ import { tmpdir } from 'node:os';
 import { pathToFileURL } from 'node:url';
 import { safeRequestMetrics } from './notion-default-context.mjs';
 import { observeSourceTransport, sourceObserverPreloadSource, readSourceObservation, captureSourceProcessAncestry } from './skill-consumption-source-observer.mjs';
-import { settleSource } from './skill-consumption-model-baseline.mjs';
+import { settleSource } from './skill-consumption-source-observer.mjs';
 
 const secret = 'private-source-marker', privateUrl = 'https://private.example/secret-source';
 

@@ -11,8 +11,9 @@ function fixture() {
     return { path, bytes: bytes.length, sha256: hash(bytes) };
   };
   const stamp = ms => new Date(Date.UTC(2026, 10, 22) + ms).toISOString();
-  const item = { kind: 'notion', name: 'shipment-review-fixture', owner: 'owner', pageId: 'target-page', scope: 'a'.repeat(64) };
-  const records = [{ ref: 'sr:target', name: item.name, source: 'notion', availability: 'available', in_default_view: false }];
+  const library = '01234567-89ab-cdef-0123-456789abcdef';
+  const item = { kind: 'notion', name: 'shipment-review-fixture', owner: 'skill://skill-target?library=' + library, pageId: 'target-page', scope: 'a'.repeat(64) };
+  const records = [{ ref: 'sr:target', name: item.name, source: 'notion', availability: 'available', default_context: false }];
   const value = { ok: true, state: 'known', count: 1, total_count: 1, has_more: false, next_cursor: null,
     freshness: { sources: [{ source: 'notion', policy: 'refresh', validated_at: stamp(24000), age_ms: 2000, max_age_ms: 60000, stale: false }] },
     coverage: { exhaustive: true, sources: [{ source: 'notion', exhaustive: true }] }, records, failures: [] };
@@ -29,10 +30,13 @@ function fixture() {
   const call = { id: 'call', name: 'notion_list', arguments: { query: item.name, refresh: true }, deliveryToolCallId: 'call',
     native: { resultEntryId: native.id }, event: { pid: 42, monotonicNs: '22000000000' }, result: { isError: false, monotonicNs: '26000000000' } };
   const payload = { messages: [] };
-  const observed = { visibility: { source: { sourceId: 'notion' } },
+  const view = { version: 1, scope: item.scope, library_id: library, entries: [] };
+  const viewResponse = { version: 2, transport: 'sdk', requestId: 'view', operation: 'local-view', status: 'completed', resultObserved: true, value: view };
+  const localView = { requestId: 'view', operation: 'local-view', pid: 42, completedNs: '1000000000', sourceId: 'notion', library };
+  const observed = { visibility: { source: { sourceId: 'notion', library }, localViews: [localView] },
     session: { sessionId: 'session', branchEntries: [...previous.observed.session.branchEntries, native] },
     selection: structuredClone(priorSelection), tasks: [], metadataContinuation: {} };
-  const currentRequest = { metadataText: '', selection: { shortRefs: [{ ref: 'sr:target',
+  const currentRequest = { pid: 42, monotonicNs: '27000000000', nativeCatalogText: '', metadataText: '', selection: { shortRefs: [{ ref: 'sr:target',
     target: { kind: 'candidate', identity: { source: 'notion', id: item.owner, scope: item.scope } } }] } };
   const delivery = { requests: [currentRequest] };
   const source = [
@@ -40,12 +44,16 @@ function fixture() {
     { phase: 'attempt', requestId: 'list', request_kind: 'notion_metadata', outcome: 'success' },
     { phase: 'completed', requestId: 'list', status: 'completed' },
   ];
+  observed.source = [{ phase: 'started', kind: 'sdk', operation: 'local-view', pid: 42, requestId: 'sdk:42:view', source_id: 'notion', library, monotonicNs: '500000000' },
+    { phase: 'completed', kind: 'sdk', operation: 'local-view', pid: 42, requestId: 'sdk:42:view', source_id: 'notion', library, monotonicNs: '1100000000', status: 'completed' }];
   let deliver = true, projectWire = messages => messages, previousPayload;
   const seal = () => {
+    localView.artifact = artifact('/owned/local-view.json', viewResponse);
     const content = [{ type: 'text', text: JSON.stringify(value) }]; native.message.content = content;
     native.message.details = { ...value, records: value.records.map(record => ({ id: item.owner, scope: item.scope, ...record })) };
     call.result.contentArtifact = artifact('/owned/result.json', content);
     payload.messages = projectWire(deliver ? [{ role: 'tool', tool_call_id: call.deliveryToolCallId, content: content[0].text }] : []);
+    currentRequest.nativeCatalogText = payload.messages.filter(message => ['system', 'developer'].includes(message.role)).map(message => message.content).join('\n');
     const wire = artifact('/owned/payload.json', payload); Object.assign(currentRequest, wire);
     delivery.requests = [currentRequest];
     observed.tasks = [{ phase: 'provider_payload', sha256: wire.sha256, bytes: wire.bytes, payloadFile: wire.path }];
@@ -59,33 +67,13 @@ function fixture() {
     observed.metadataContinuation.previous = artifact('/owned/prior-analysis.json', previous);
     observed.metadataContinuation.events = [artifact('/owned/event.json', event)];
   };
-  const expected = { kind: 'metadata-lookup', object: 'target', state: 'present', outsideDefaultView: true, afterTurn: 'disabled' };
+  const expected = { kind: 'metadata-lookup', object: 'target', state: 'present', outsideDefaults: true, afterTurn: 'disabled' };
   const run = async () => { seal(); return verifyNotionAgentMetadataLookup(expected, observed, { private: { objects: { target: item } } }, {
     attempts: [call], delivery, source, readArtifact: async path => { assert.ok(files.has(path)); return files.get(path); },
   }); };
-  return { observed, value, source, expected, previous, call, event, eventResult, delivery, run, native,
+  return { observed, value, source, expected, previous, call, event, eventResult, delivery, run, native, view, item,
     skipDelivery: () => { deliver = false; }, projectWire: project => { projectWire = project; },
     priorPayload: value => { previousPayload = value; } };
-}
-
-function projectedDescriptionFixture() {
-  const f = fixture(), ref = 'sr:C' + 't'.repeat(22);
-  delete f.expected.afterTurn; delete f.expected.outsideDefaultView;
-  Object.assign(f.value.records[0], { ref, kind: 'skill', in_default_view: true,
-    description: 'Incident closure & shift handover <procedures>' });
-  f.delivery.requests[0].selection.shortRefs[0].ref = ref;
-  const escape = value => value.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;').replaceAll('"', '&quot;');
-  const card = f.value.records[0];
-  const catalog = { role: 'user', content: '<ntn-skills-view-catalog><catalog-cards><group kind="skill" source="notion">'
-    + '<card name="' + escape(card.name) + '" location="' + ref + '">' + escape(card.description)
-    + '</card></group></catalog-cards></ntn-skills-view-catalog>' };
-  const project = messages => {
-    const value = JSON.parse(messages[0].content);
-    delete value.records[0].description;
-    return [structuredClone(catalog), { ...messages[0], content: JSON.stringify(value) }];
-  };
-  f.projectWire(project);
-  return { ...f, catalog, project };
 }
 
 test('named metadata discovery requires a real refreshed hit in the same warm session', async () => {
@@ -100,57 +88,38 @@ test('metadata absence is a complete available-directory miss, with no body or p
   assert.equal((await f.run()).state, 'absent');
 });
 
-test('metadata lookup accepts only a description witnessed in the same actual request', async () => {
-  const f = projectedDescriptionFixture(), proof = await f.run();
-  assert.equal(proof.state, 'present');
-  assert.deepEqual(proof.payloads, [f.delivery.requests[0].sha256]);
-  assert.deepEqual(proof.descriptionProjections, [{ payloadSha256: f.delivery.requests[0].sha256,
-    descriptions: [{ ref: f.value.records[0].ref, source: 'notion', kind: 'skill', name: f.value.records[0].name,
-      owner: 'owner', scope: 'a'.repeat(64),
-      descriptionSha256: createHash('sha256').update(f.value.records[0].description).digest('hex'),
-      descriptionBytes: Buffer.byteLength(f.value.records[0].description) }] }]);
+test('metadata lookup requires the complete original tool result, including Unicode description and identity', async t => {
+  const changes = [
+    ['missing description', value => { delete value.records[0].description; }],
+    ['different description', value => { value.records[0].description = '另一说明'; }],
+    ['changed availability', value => { value.records[0].availability = 'disabled'; }],
+    ['changed freshness', value => { value.freshness.sources[0].age_ms = 0; }],
+    ['extra field', value => { value.records[0].extra = true; }],
+  ];
+  const intact = fixture(); intact.value.records[0].description = '说明 & <原文> 字面 &lt;';
+  assert.equal((await intact.run()).state, 'present');
+  for (const [name, change] of changes) await t.test(name, async () => {
+    const f = fixture(); f.value.records[0].description = '说明 & <原文> 字面 &lt;';
+    f.projectWire(messages => { const value = JSON.parse(messages[0].content); change(value); return [{ ...messages[0], content: JSON.stringify(value) }]; });
+    await assert.rejects(f.run(), error => error.code === 'METADATA_NOT_DELIVERED');
+  });
+  const wrongCall = fixture(); wrongCall.projectWire(messages => [{ ...messages[0], tool_call_id: 'other' }]);
+  await assert.rejects(wrongCall.run(), error => error.code === 'METADATA_NOT_DELIVERED');
 });
 
-test('metadata projection rejects missing, unrelated and altered request evidence', async t => {
-  const cases = [
-    ['missing witness', rows => rows.slice(1)],
-    ['wrong description', rows => [{ ...rows[0], content: rows[0].content.replace('Incident closure', 'Unrelated') }, rows[1]]],
-    ['wrong name', rows => [{ ...rows[0], content: rows[0].content.replace('shipment-review-fixture', 'other-skill') }, rows[1]]],
-    ['wrong source', rows => [{ ...rows[0], content: rows[0].content.replace('source="notion"', 'source="other"') }, rows[1]]],
-    ['wrong kind', rows => [{ ...rows[0], content: rows[0].content.replace('kind="skill"', 'kind="router"') }, rows[1]]],
-    ['wrong reference', rows => [{ ...rows[0], content: rows[0].content.replace('sr:C' + 't'.repeat(22), 'sr:C' + 'u'.repeat(22)) }, rows[1]]],
-    ['assistant assertion', rows => [{ ...rows[0], role: 'assistant' }, rows[1]]],
-    ['unmarked prose', rows => [{ ...rows[0], content: rows[0].content.replace(/<\/?ntn-skills-view-catalog>/gu, '') }, rows[1]]],
-    ['incomplete card', rows => [{ ...rows[0], content: rows[0].content.replace(/<card([^>]*)>[\s\S]*?<\/card>/u, '<card$1/>') }, rows[1]]],
-    ['changed count', rows => { const value = JSON.parse(rows[1].content); value.count = 0; return [rows[0], { ...rows[1], content: JSON.stringify(value) }]; }],
-    ['changed availability', rows => { const value = JSON.parse(rows[1].content); value.records[0].availability = 'disabled'; return [rows[0], { ...rows[1], content: JSON.stringify(value) }]; }],
-    ['changed freshness', rows => { const value = JSON.parse(rows[1].content); value.freshness.sources[0].age_ms = 0; return [rows[0], { ...rows[1], content: JSON.stringify(value) }]; }],
-    ['extra record field', rows => { const value = JSON.parse(rows[1].content); value.records[0].extra = true; return [rows[0], { ...rows[1], content: JSON.stringify(value) }]; }],
-    ['changed tool identity', rows => [rows[0], { ...rows[1], tool_call_id: 'other-call' }]],
-  ];
-  for (const [name, change] of cases) await t.test(name, async () => {
-    const f = projectedDescriptionFixture(); f.projectWire(messages => change(f.project(messages)));
-    await assert.rejects(f.run(), error => error.code === 'METADATA_NOT_DELIVERED');
-  });
-  for (const field of ['id', 'scope', 'source']) await t.test('wrong bound owner ' + field, async () => {
-    const f = projectedDescriptionFixture(); f.delivery.requests[0].selection.shortRefs[0].target.identity[field] = 'other';
-    await assert.rejects(f.run(), error => error.code === 'METADATA_NOT_DELIVERED');
-  });
-  await t.test('ambiguous reference owner', async () => {
-    const f = projectedDescriptionFixture(), refs = f.delivery.requests[0].selection.shortRefs;
-    refs.push(structuredClone(refs[0]));
-    await assert.rejects(f.run(), error => error.code === 'METADATA_NOT_DELIVERED');
-  });
-  await t.test('witness belongs to another outgoing request', async () => {
-    const f = projectedDescriptionFixture(); f.priorPayload({ messages: [f.catalog] });
-    f.projectWire(messages => f.project(messages).slice(1));
-    await assert.rejects(f.run(), error => error.code === 'METADATA_NOT_DELIVERED');
-  });
-  await t.test('unverified metadataText cannot substitute for actual bytes', async () => {
-    const f = projectedDescriptionFixture(); f.delivery.requests[0].metadataText = f.catalog.content;
-    f.projectWire(messages => f.project(messages).slice(1));
-    await assert.rejects(f.run(), error => error.code === 'METADATA_NOT_DELIVERED');
-  });
+test('non-Default metadata checks the actual native owner and path rather than a colliding name', async () => {
+  const populate = (f, owner) => {
+    const artifact = 's_' + 'b'.repeat(64), directory = '/owned/store/packages/' + artifact + '/tree', path = directory + '/SKILL.md';
+    f.view.entries = [{ id: owner, record: { id: owner, name: f.item.name, kind: 'skill', enabled: true, default_context: true,
+      entrypoint: 'SKILL.md', locator: { type: 'shared_skill', library_id: f.view.library_id } },
+      local: { artifact_id: artifact, directory, entry_path: path }, requires: [] }];
+    f.projectWire(messages => [{ role: 'system', content: '<available_skills><skill><name>' + f.item.name
+      + '</name><location>' + path + '</location></skill></available_skills>' }, ...messages]);
+  };
+  const other = fixture(); populate(other, 'another-owner');
+  assert.equal((await other.run()).state, 'present');
+  const leaked = fixture(); populate(leaked, leaked.item.owner);
+  await assert.rejects(leaked.run(), error => error.code === 'DEFAULT_CONTEXT_LEAK');
 });
 
 test('metadata verifier rejects cached misses, partial results, wrong identities and unproved refresh', async t => {
@@ -167,7 +136,7 @@ test('metadata verifier rejects cached misses, partial results, wrong identities
     ['cache policy', f => { f.value.freshness.sources[0].policy = 'max_age'; }, 'METADATA_REFRESH_POLICY_MISMATCH'],
     ['offline policy', f => { f.value.freshness.sources[0].policy = 'offline'; }, 'METADATA_REFRESH_POLICY_MISMATCH'],
     ['wrong owner', f => { f.delivery.requests[0].selection.shortRefs[0].target.identity.id = 'other'; }, 'METADATA_WRONG_OWNER'],
-    ['default View target', f => { f.value.records[0].in_default_view = true; }, 'METADATA_DEFAULT_VIEW_LEAK'],
+    ['Default target', f => { f.value.records[0].default_context = true; }, 'DEFAULT_CONTEXT_LEAK'],
     ['not delivered', f => f.skipDelivery(), 'METADATA_NOT_DELIVERED'],
     ['process restart', f => { f.call.event.pid = 43; }, 'METADATA_SESSION_REPLACED'],
     ['old TTL elapsed', f => { f.previous.analysis.assertions[0].details.freshness.age_ms = 50000; }, 'METADATA_TTL_PRECONDITION_MISSED'],

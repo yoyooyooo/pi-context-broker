@@ -51,7 +51,7 @@ test('current command boundary rejects retired or ambiguous invocation before I/
   assert.equal(parseArgs(['run', ...options, '--out', '/owned/result', '--scenario', 'http-cache-recovery'])['--scenario'], 'http-cache-recovery');
   assert.equal(parseArgs(['run', ...options, '--out', '/owned/result', '--scenario', 'http-warm-restart'])['--scenario'], 'http-warm-restart');
   assert.equal(parseArgs(['run', ...options, '--out', '/owned/result', '--scenario', 'http-warm-directory-expired'])['--scenario'], 'http-warm-directory-expired');
-  for (const scenario of ['http-smart-revalidate', 'http-smart-current', 'source-materialize-legacy', 'source-materialize-first', 'source-materialize-legacy-source', 'source-materialize-growth', 'source-materialize-native-root', 'source-materialize-cancel-late', 'source-materialize-cold-budget', 'source-materialize-cache-upgrade', 'source-materialize-blocked-member'])
+  for (const scenario of ['http-smart-revalidate', 'http-smart-current', 'source-materialize-legacy', 'source-materialize-first', 'source-materialize-legacy-source', 'source-materialize-growth', 'source-materialize-native-root', 'source-materialize-cancel-late', 'source-materialize-cold-budget', 'source-materialize-metadata-retirement', 'source-materialize-blocked-member'])
     assert.equal(parseArgs(['run', ...options, '--out', '/owned/result', '--scenario', scenario])['--scenario'], scenario);
   for (const args of [
     ['cleanup', '--evidence', '/owned/result'], ['run', ...options], ['run', ...options, '--out', 'relative'],
@@ -131,6 +131,36 @@ function markupSources() {
 test('provider body contract accepts complete XML root and Requires without changing literal entities', () => {
   const { root, required, wire } = markupSources();
   assertWireSources(wire, [root, required]);
+});
+
+function nativeSource() {
+  const text = '\uFEFF---\r\nname: native-root\r\ndescription: Complete native fixture.\r\n---\r\n\r\n# Native original\r\n\r\nKeep <raw> & literal &lt; intact.\r\n';
+  const nativePath = '/owned/store/packages/s_fixed/tree/SKILL.md';
+  const content = '<skill name="native-root" location="/owned/store/packages/s_fixed/tree/SKILL.md">\n'
+    + 'References are relative to /owned/store/packages/s_fixed/tree.\n\n'
+    + '# Native original\n\nKeep <raw> & literal &lt; intact.\n</skill>\n\nApply these instructions.';
+  return { expected: { text, name: 'native-root', nativePath }, wire: { messages: [{ role: 'user', content }] } };
+}
+
+test('provider body contract proves the exact complete Pi native projection and embedded observer', () => {
+  const value = nativeSource();
+  const [proof] = assertWireSources(value.wire, [value.expected]);
+  assert.equal(proof.native_occurrences, 1); assert.equal(proof.occurrences, 1);
+  const embedded = new Function('return (' + providerBodyOccurrences.toString() + ')')();
+  assert.deepEqual(embedded(value.wire, [value.expected]), providerBodyOccurrences(value.wire, [value.expected]));
+  assert.throws(() => assertWireSources(value.wire, [], [value.expected]));
+});
+
+for (const [label, change] of [
+  ['another installed path', value => { value.wire.messages[0].content = value.wire.messages[0].content.replaceAll('s_fixed', 's_other'); }],
+  ['another native command', value => { value.wire.messages[0].content = value.wire.messages[0].content.replace('name="native-root"', 'name="other"'); }],
+  ['truncated native body', value => { value.wire.messages[0].content = value.wire.messages[0].content.replace('intact.', 'intact'); }],
+  ['XML encoded native body', value => { value.wire.messages[0].content = value.wire.messages[0].content.replace('<raw>', '&lt;raw&gt;'); }],
+  ['duplicate native body', value => { value.wire.messages.push(structuredClone(value.wire.messages[0])); }],
+  ['additional raw original', value => { value.wire.messages.push({ role: 'tool', content: value.expected.text }); }],
+  ['raw original without native identity', value => { value.wire.messages[0].content = value.expected.text; }],
+]) test('provider body contract rejects ' + label, () => {
+  const value = nativeSource(); change(value); assert.throws(() => assertWireSources(value.wire, [value.expected]));
 });
 
 const rootRef = 'sr:Sabcdefghijklmnopqrstuv', requiredRef = 'sr:Swvutsrqponmlkjihgfedcba';
@@ -267,7 +297,7 @@ test('provider absence checks retain escaped retired bodies and nested cancelled
 });
 
 test('evidence replay rejects stale schema, modified wire and nonzero Pi exit', async () => {
-  const directory = await mkdtemp(join(tmpdir(), 'current-pi-evidence-test-')), name = 'default-view', base = join(directory, name);
+  const directory = await mkdtemp(join(tmpdir(), 'current-pi-evidence-test-')), name = 'http-interruption', base = join(directory, name);
   await mkdir(base);
   const save = (path, value) => writeFile(path, JSON.stringify(value));
   const result = { schema: 2, status: 'passed', identity: { evidence_level: 'controlled-Pi' }, cases: [{ name, status: 'passed' }] };
@@ -825,9 +855,9 @@ function coldBudgetEvidence() {
     ['manager-children', 'management', '/v1/blocks/library/children', 20000, requestId, 'management'],
     ['manager-skills-schema', 'management', '/v1/data_sources/skills', 20000, requestId, 'management'],
     ['manager-files-schema', 'management', '/v1/data_sources/files', 20000, requestId, 'management'],
-    ['post-catalog-root', 'list', '/v1/pages/library', 12000, 'refreshed', 'post_catalog'],
-    ['post-catalog-children', 'list', '/v1/blocks/library/children', 12000, 'refreshed', 'post_catalog'],
-    ['post-catalog-skills-schema', 'list', '/v1/data_sources/skills', 12000, 'refreshed', 'post_catalog'],
+    ['post-service-sync-root', 'service-sync', '/v1/pages/library', 12000, 'refreshed', 'post_service_sync'],
+    ['post-service-sync-children', 'service-sync', '/v1/blocks/library/children', 12000, 'refreshed', 'post_service_sync'],
+    ['post-service-sync-skills-schema', 'service-sync', '/v1/data_sources/skills', 12000, 'refreshed', 'post_service_sync'],
     ['final-consume-root', 'consume', '/v1/pages/root-page', 18000, 'ready', 'final_consume'],
     ['final-consume-required', 'consume', '/v1/pages/required-page', 18000, 'ready', 'final_consume'],
   ];
@@ -855,7 +885,7 @@ function coldBudgetEvidence() {
         // The original public manager completes one readonly scope GET after its child closes.
         time += 1;
         const sequence = source.length + 1;
-        deferred.push({ label: 'post-catalog-root', stage: 'management_pending', operation: 'management', method: 'GET',
+        deferred.push({ label: 'post-service-sync-root', stage: 'management_pending', operation: 'management', method: 'GET',
           path: '/v1/pages/library', delay_ms: 0, sequence, request_id: requestId, manager_pid: managerPid,
           reached_monotonic_ns: ns(time), released_monotonic_ns: ns(time), closed_monotonic_ns: ns(time + 2) });
         http(sequence, '/v1/pages/library', time, time); time += 3;
@@ -876,7 +906,7 @@ function coldBudgetEvidence() {
       initial_http_count: 0, sent_monotonic_ns: ns(1000), completed_monotonic_ns: ns(time + 100), holds, deferred_holds: deferred } };
 }
 
-test('cold materialization evidence rejects prewarming, short or misattributed delays and a missing catalog barrier', () => {
+test('cold materialization evidence rejects prewarming, short or misattributed delays and a missing service synchronization', () => {
   const original = coldBudgetEvidence(); assertColdMaterializationBudget(original);
   const changes = [
     proof => { proof.receipt.version = 1; },
@@ -977,18 +1007,18 @@ test('cold evidence bounds real management, initial reads and non-writer finaliz
 });
 
 
-test('cold finalization delays belong to the post-ready catalog and complete root plus Requires consume', () => {
+test('cold finalization delays belong to the post-ready service synchronization and complete root plus Requires consume', () => {
   const original = coldBudgetEvidence(), observation = assertColdMaterializationBudget(original);
   assert.equal(observation.kind, 'cold-budget-phase-observation');
-  assert.equal(observation.discovery_sdk_id, 'discover'); assert.equal(observation.catalog_sdk_id, 'refreshed');
+  assert.equal(observation.discovery_sdk_id, 'discover'); assert.equal(observation.service_sync_sdk_id, 'refreshed');
   assert.equal(observation.consume_sdk_id, 'ready'); assert.equal(observation.manager_pid, 702);
-  assert.ok(observation.discovery_ms >= 114000); assert.ok(observation.post_catalog_ms >= 36000);
+  assert.ok(observation.discovery_ms >= 114000); assert.ok(observation.post_service_sync_ms >= 36000);
   assert.ok(observation.final_consume_ms >= 36000); assert.ok(observation.observed_finalization_ms < 180000);
   assert.ok(observation.observed_non_management_ms > 180000); assert.equal(observation.immediate_management_releases, 1);
   const changes = [
-    proof => { proof.receipt.holds.find(row => row.label === 'post-catalog-root').sdk_id = 'catalog'; },
+    proof => { proof.receipt.holds.find(row => row.label === 'post-service-sync-root').sdk_id = 'catalog'; },
     proof => { proof.receipt.holds.find(row => row.label === 'final-consume-required').sdk_id = 'missing'; },
-    proof => { proof.receipt.holds.find(row => row.label === 'post-catalog-root').stage = 'management'; },
+    proof => { proof.receipt.holds.find(row => row.label === 'post-service-sync-root').stage = 'management'; },
     proof => { proof.receipt.holds = proof.receipt.holds.filter(row => row.label !== 'final-consume-required'); },
     proof => { proof.events.find(row => row.id === 'refreshed' && row.event === 'start').observer_monotonic_ns =
       proof.events.find(row => row.kind === 'context-broker.notion-materialization' && row.event === 'start').observer_monotonic_ns; },

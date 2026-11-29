@@ -53,7 +53,7 @@ export function observeSourceTransport(settings) {
     unmatchedChildLifecycleVersion: 1,
     coverage: 'owned Pi SDK operations and direct bundled CLI; direct unmatched child lifecycle only, descendant transport remains unknown', wireBytes: null });
   subscribe('context-broker.notion-sdk', event => {
-    if (!event || event.version !== 1 || !['start', 'end'].includes(event.event) || !['library-selection', 'candidates', 'library', 'list', 'source-members', 'files', 'consume', 'read', 'read-resources', 'resolve', 'content-search'].includes(event.operation)
+    if (!event || event.version !== 1 || !['start', 'end'].includes(event.event) || !['local-reserve', 'local-commit', 'local-release', 'local-view', 'local-read', 'local-consume', 'service-sync', 'library-selection', 'candidates', 'library', 'list', 'source-members', 'files', 'consume', 'read', 'read-resources', 'resolve', 'content-search'].includes(event.operation)
       || typeof event.id !== 'string' || !/^[a-f0-9-]{36}$/i.test(event.id) || event.pid !== process.pid
       || typeof event.monotonic_ns !== 'string' || !/^\d+$/.test(event.monotonic_ns)) throw new Error('SDK_EVENT_INVALID');
     const requestId = 'sdk:' + process.pid + ':' + event.id;
@@ -481,3 +481,35 @@ export function parseSourceObservation(text, { final = true } = {}) {
   } : null;
   return { events, complete: errors.length === 0 && terminal && end.complete === true, errors: [...new Set(errors)], unmatchedChildLifecycle };
 }
+
+export async function settleSource(path,transport='cli') {
+  const sourceRows = async (file, mode) => mode === 'sdk' ? readSourceObservation(file, { final: false })
+    : { events: (await readFile(file, 'utf8')).split('\n').filter(Boolean).map(JSON.parse), errors: [] };
+  const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
+  let last = -1, quietSince = process.hrtime.bigint();
+  const started = process.hrtime.bigint();
+  while (Number(process.hrtime.bigint()-started)/1e6 < 120000) {
+    const observation=await sourceRows(path,transport),ledger=observation.events,pending=new Set(),pendingChildren=new Set();
+    for (const row of ledger) { if (row.phase === 'started') pending.add(row.requestId); if (row.phase === 'completed') pending.delete(row.requestId); }
+    const childStarts=ledger.filter(row=>row.phase==='unmatched_child_start');
+    for (const row of ledger) {
+      if (row.phase==='unmatched_child_start') pendingChildren.add(row.childId);
+      if (row.phase==='unmatched_child_close') pendingChildren.delete(row.childId);
+    }
+    if (ledger.length !== last) { last=ledger.length; quietSince=process.hrtime.bigint(); }
+    if (!pending.size&&!pendingChildren.size&&!(observation.errors?.length) && Number(process.hrtime.bigint()-quietSince)/1e6 >= 700) return {
+      quiet:true, observed:ledger.some(row=>row.phase==='started'), rows:ledger.length,
+      requestIds:ledger.filter(row=>row.phase==='started').map(row=>row.requestId),childIds:childStarts.map(row=>row.childId) };
+    await sleep(50);
+  }
+  return { quiet:false, observed:false, rows:(await sourceRows(path,transport)).events.length, requestIds:[],childIds:[] };
+}
+export function requestCounts(events) {
+  const starts = events.filter(row => row.phase === 'started');
+  const remote = events.filter(row => row.kind === 'http' && row.phase === 'attempt' && row.request_kind !== 'provider');
+  const body = remote.filter(row => row.request_kind === 'notion_body');
+  const writes = remote.filter(row => row.request_kind === 'notion_write');
+  const complete = starts.filter(row => row.kind === 'cli').every(row => events.some(receipt => receipt.kind === 'metrics' && receipt.phase === 'metrics' && receipt.requestId === row.requestId && receipt.observed === true && receipt.complete === true));
+  return { complete, cli: starts.filter(row => row.kind === 'cli').length, reads: starts.filter(row => row.kind === 'cli' && row.command === 'read').length, exports: starts.filter(row => row.kind === 'cli' && row.command === 'export').length, notion: remote.length, notionBody: body.length, notionWrites: writes.length };
+}
+

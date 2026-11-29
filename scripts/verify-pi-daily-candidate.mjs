@@ -14,13 +14,14 @@ import { consumptionCostExtensionSource, readConsumptionCostEvents } from './ski
 import { providerTransportExtensionSource, readProviderTransport, providerApplicationCompletion } from './skill-consumption-provider.mjs';
 import { sourceObserverPreloadSource, readSourceObservation } from './skill-consumption-source-observer.mjs';
 import { observeGraphSdk } from './notion-skill-graph-model-evidence.mjs';
-import { observeOwnedObjectReads } from './notion-sdk-observers.mjs';
+import { observeOwnedArtifactReads } from './notion-sdk-observers.mjs';
 import { safeRequestMetrics } from './notion-default-context.mjs';
 import { reviewedPiToolRuntimeProfile } from './notion-agent-tool-lineage.mjs';
 import { createOwnedGraphProject, retainGeneratedPlan } from './notion-skill-graph-project.mjs';
 import { verifyPreparationEvidence, verifyConsumptionEffects } from './skill-preparation-evidence.mjs';
 import { verifyBundledRuntime } from './verify-package-closure.mjs';
 import { providerBodyOccurrences as candidatePayloadBodies } from './provider-body-contract.mjs';
+import { startObservedConsumer, dailyObserverPreloadSource, observedRows, classifyDailyHttp } from './pi-host-observation.mjs';
 export { candidatePayloadBodies };
 
 const root = resolve(fileURLToPath(new URL('..', import.meta.url)));
@@ -31,6 +32,53 @@ const exists = path => access(path).then(() => true, () => false);
 const inside = (base, path) => { const rel = relative(base, path); return rel === '' || rel !== '..' && !rel.startsWith('..' + sep) && !isAbsolute(rel); };
 const identifier = value => typeof value === 'string' && /^[A-Za-z0-9_.-]{1,120}$/u.test(value);
 const digest = value => typeof value === 'string' && /^[a-f0-9]{64}$/u.test(value);
+async function installedFileHashes(state) {
+  const hashes = new Set(), packages = join(state, 'packages');
+  for (const entry of await readdir(packages, { withFileTypes: true }).catch(error => {
+    if (error.code === 'ENOENT') return []; throw error;
+  })) {
+    if (!entry.isDirectory() || !/^s_[a-f0-9]{64}$/u.test(entry.name)) continue;
+    const manifest = await json(join(packages, entry.name, 'manifest.json'));
+    assert.equal(manifest.snapshot_id, entry.name);
+    for (const file of manifest.files) { assert.ok(digest(file.sha256)); hashes.add(file.sha256); }
+  }
+  return hashes;
+}
+
+export async function observeCandidateConsumer(config, { environment, evidence, defaultEntry }) {
+  const directory = await realpath(await mkdir(join(evidence, 'consumer'), { recursive: true }) ?? join(evidence, 'consumer'));
+  const entry = await realpath(config.consumerService?.entry ?? defaultEntry);
+  const preload = join(directory, 'http.cjs');
+  await writeFile(preload, dailyObserverPreloadSource({ directory, cliEntry: entry, serviceEntry: entry,
+    ownerParentPid: process.pid, library: config.library }), { mode: 0o600, flag: 'wx' });
+  const service = await startObservedConsumer({ entry, environment,
+    libraries: [...new Set([config.library, config.additionalLibrary].filter(Boolean))], directory,
+    httpPreload: preload, node: config.consumerService?.node ?? process.execPath,
+    supervised: config.consumerService?.supervised === true });
+  return { ...service, directory, async close() { const receipt = await service.close();
+    return { ...receipt, http: await observedRows(directory) }; } };
+}
+
+export async function finishCandidateConsumer(service, { hostDirectories, sourceObservations }) {
+  const receipt = service ? await service.close() : null;
+  const observed = [...(receipt?.http ?? []), ...(await Promise.all(hostDirectories.map(observedRows))).flat()];
+  assert.ok(sourceObservations.every(source => source.complete && source.errors.length === 0));
+  const events = sourceObservations.flatMap(source => source.events);
+  const hostPids = new Set(events.filter(row => row.phase === 'source_observer_start').map(row => row.pid));
+  const sourcePids = new Set(events.filter(row => row.phase === 'child-started' && row.kind === 'cli').map(row => row.childPid));
+  const sourceObservation = { complete: true, errors: [], events };
+  const partition = classifyDailyHttp(observed, sourcePids, hostPids, { sourceObservation, ...(receipt ? { consumer: receipt } : {}),
+    sdkAttemptPolicy: 'recovered-metadata-rate-limit' });
+  return { service: receipt, partition, totalCost: { physical_source_http: partition.source.length,
+    service_http: partition.service.length, background_http: partition.background.length,
+    sdk_attributed_http: partition.sdk.length, service_totals: receipt?.final.totals ?? null,
+    service_http_accounting: receipt?.final.http_accounting ?? null,
+    request_body_bytes: partition.source.reduce((sum, row) => sum + (Number.isSafeInteger(row.request_bytes) ? row.request_bytes : 0), 0),
+    response_body_bytes: partition.source.reduce((sum, row) => sum + (Number.isSafeInteger(row.response?.response_bytes) ? row.response.response_bytes : 0), 0),
+    unknown_request_body_sizes: partition.source.filter(row => !Number.isSafeInteger(row.request_bytes)).length,
+    unknown_response_body_sizes: partition.source.filter(row => !Number.isSafeInteger(row.response?.response_bytes)).length,
+    accounting: 'Physical observed HTTP requests counted once across the host and independent service window. Shared client metrics provide attribution, not additional requests. Native Git wire bytes and service-declared unmetered MCP/OAuth activity remain unknown; unknown_metrics never means those transports made zero requests.' } };
+}
 const { parse: parseYaml } = createRequire(new URL('../packages/context-broker/package.json', import.meta.url))('yaml');
 
 /** Inspect a linear native session independently of the model's answer.
@@ -178,21 +226,19 @@ export async function inspectCandidatePackageRegistration(packages, { packageInd
   return { source, oldSource, packageIndex, reusesRegisteredBroker, registeredEntry, projectSettings: {} };
 }
 
-export function candidateSourceConfig(original, { sourceId, library, cacheDir, viewId, noNotion = false }) {
-  assert.ok(identifier(sourceId) && /^[a-f0-9-]{32,36}$/iu.test(library) && isAbsolute(cacheDir));
-  assert.ok(viewId === undefined || typeof viewId === 'string' && /^[a-f0-9-]{32,36}$/iu.test(viewId), 'Use an explicit reviewed View ID');
+export function candidateSourceConfig(original, { sourceId, library, noNotion = false }) {
+  assert.ok(identifier(sourceId) && /^[a-f0-9-]{32,36}$/iu.test(library));
   const config = structuredClone(original);
   const matches = (config.sources ?? []).filter(source => source.id === sourceId && source.type === 'notion');
   assert.equal(matches.length, 1, 'The reviewed existing Notion source must be unique');
   assert.ok((config.sources ?? []).filter(source => source.type === 'notion' && source.enabled !== false).every(source => source === matches[0]),
     'Another enabled Notion source needs an explicit reviewed scope');
   assert.equal(matches[0].command, undefined, 'The candidate must use its bundled SDK');
-  assert.ok(matches[0].prefetch === undefined || matches[0].prefetch === false, 'Do not silently alter daily prefetch');
-  if (matches[0].library !== library && viewId === undefined)
-    assert.equal(matches[0].default_view_id, undefined, 'A daily View cannot be carried into a different test library');
+  for (const key of ['cacheDir', 'prefetch', 'default_view_id', 'profile_id'])
+    assert.equal(matches[0][key], undefined, 'The current source contract has no ' + key);
   for (const key of ['skillRoots', 'extraSkillRoots', 'ruleRoots', 'discoveryCatalogs', 'extraDiscoveryCatalogs'])
     for (const path of config[key] ?? []) assert.ok(isAbsolute(path) || path.startsWith('~/'), 'Relative config paths need explicit scope review');
-  Object.assign(matches[0], { library, cacheDir, ...(viewId === undefined ? {} : { default_view_id: viewId }), ...(noNotion ? { enabled: false } : {}) });
+  Object.assign(matches[0], { library, ...(noNotion ? { enabled: false } : {}) });
   return config;
 }
 
@@ -829,37 +875,33 @@ export function observeCandidateTask(api, { fs, crypto, path, createRequire, run
         || ownerTarget.body_sha256 !== bodyHash || ownerTarget.ref !== binding.ref)) return;
     }
     const input = pending.result.input, path = input?.path;
-    const tail = projection => '/scopes/' + scope + '/records/' + sha(owner) + '/' + projection + '/' + snapshot + '/tree/' + relative;
-    const resourceStorage = resource && typeof path === 'string' && path.endsWith(tail('resources'));
+    const tail = '/packages/' + snapshot + '/tree/' + relative;
     if (Object.keys(input ?? {}).length !== Object.keys(pending.originalInput).length
       || Object.keys(input ?? {}).some(key => !Object.hasOwn(pending.originalInput, key) || key !== 'path' && input[key] !== pending.originalInput[key])
-      || typeof path !== 'string' || !path.startsWith('/') || !path.endsWith(tail('entries')) && !resourceStorage
+      || typeof path !== 'string' || !path.startsWith('/') || !path.endsWith(tail)
       || path.split('/').some(part => part === '.' || part === '..') || pending.result.isError
       || pending.result.inputSha256 === pending.inputSha256) return;
-    // Probe only the immutable file authorized by the original native registration
-    // chain and the same completed result. Resource-only storage has no entry
-    // manifest; it must not cause a speculative main-file or manifest read.
+    // Probe the core file and manifest authorized by the prior registration and
+    // this completed result. Entry and supporting files share the same artifact.
     if (fs.realpathSync(path) !== path || !fs.lstatSync(path).isFile()) return;
-    let manifestObservation;
-    if (!resourceStorage) {
-      const manifestPath = path.slice(0, -('/tree/' + relative).length) + '/.broker-entry.json';
-      if (fs.realpathSync(manifestPath) !== manifestPath || !fs.lstatSync(manifestPath).isFile()) return;
-      const manifestBytes = fs.readFileSync(manifestPath), manifest = JSON.parse(manifestBytes.toString('utf8'));
-      const files = manifest.files?.filter(file => file.path === relative), file = files?.[0];
-      if (manifest.version !== 1 || manifest.projection !== 'entry' || manifest.manifest_complete !== true
-        || manifest.scope !== scope || manifest.id !== owner || manifest.snapshot_id !== snapshot || manifest.version_id !== version
-        || manifest.ref !== (resource ? ownerTarget.ref : binding.ref) || manifest.entrypoint !== 'SKILL.md'
-        || files?.length !== 1 || file.sha256 !== bodyHash || file.bytes !== proof.bytes) return;
-      manifestObservation = { path: manifestPath, realpath: manifestPath, artifact: retain('prepared-manifest', manifestBytes) };
-    }
+    const manifestPath = path.slice(0, -('/tree/' + relative).length) + '/manifest.json';
+    if (fs.realpathSync(manifestPath) !== manifestPath || !fs.lstatSync(manifestPath).isFile()) return;
+    const manifestBytes = fs.readFileSync(manifestPath), manifest = JSON.parse(manifestBytes.toString('utf8'));
+    const files = manifest.files?.filter(file => file.path === relative), file = files?.[0];
+    if (manifest.scope !== scope || manifest.record?.id !== owner || manifest.snapshot_id !== snapshot || manifest.version_id !== version
+      || manifest.entrypoint !== 'SKILL.md' || manifest.record.kind !== identity.kind
+      || !manifest.record.locator || Object.keys(manifest.record.locator).length !== Object.keys(identity.locator).length
+      || Object.entries(identity.locator).some(([key, value]) => manifest.record.locator[key] !== value)
+      || files?.length !== 1 || file.sha256 !== bodyHash || file.bytes !== proof.bytes) return;
     const bytes = fs.readFileSync(path);
     if (sha(bytes) !== bodyHash || bytes.length !== proof.bytes || !Buffer.from(bytes.toString('utf8')).equals(bytes)
       || !text(message.content).startsWith(bytes.toString('utf8'))) return;
+    const manifestObservation = { path: manifestPath, realpath: manifestPath, artifact: retain('prepared-manifest', manifestBytes) };
     record('prepared_read', { version: 1, toolName: 'read', toolCallId: message.toolCallId, receiptSequence,
       originalInputSha256: pending.inputSha256, preparedInputSha256: pending.result.inputSha256,
       brokerSource: pending.brokerSource, inputArtifact: retain('prepared-input', JSON.stringify(input)),
       file: { path, realpath: path, artifact: retain('prepared-body', bytes) },
-      ...(resourceStorage ? { projection: 'resource' } : { manifest: manifestObservation }) });
+      manifest: manifestObservation });
     pendingPreparedReads.delete(message.toolCallId);
   };
   const receipt = message => {
@@ -1393,7 +1435,7 @@ export async function runCandidate(config, { packageClosure, fileIdentity }) {
   const harness = await Promise.all([
     'scripts/verify-pi-daily-installation.mjs', 'scripts/verify-pi-daily-candidate.mjs', 'scripts/skill-consumption-cost.mjs',
     'scripts/skill-consumption-provider.mjs', 'scripts/skill-consumption-source-observer.mjs', 'scripts/notion-skill-graph-model-evidence.mjs',
-    'scripts/notion-sdk-observers.mjs', 'scripts/notion-default-context.mjs',
+    'scripts/notion-sdk-observers.mjs', 'scripts/notion-default-context.mjs', 'scripts/pi-host-observation.mjs',
     'packages/context-broker/scripts/context-broker-rpc-harness.mjs', 'packages/context-broker/scripts/context-broker-e2e-fixture.mjs',
   ].map(path => fileIdentity(join(root, path))));
   await mkdir(config.evidenceRoot, { recursive: true, mode: 0o700 });
@@ -1411,8 +1453,8 @@ export async function runCandidate(config, { packageClosure, fileIdentity }) {
   }
   const cwd = previous?.launch.cwd ?? join(evidence, 'workspace'), control = join(evidence, 'observation'), sessions = join(evidence, 'sessions'), responses = join(evidence, 'sdk-responses');
   for (const path of [cwd, join(cwd, '.pi'), control, sessions, responses]) await mkdir(path, { recursive: true, mode: 0o700 });
-  const sourcePath = join(control, 'source.json'), sourceCache = join(cwd, 'broker-cache');
-  const source = candidateSourceConfig(before.source, { sourceId: config.sourceId, library: config.library, cacheDir: sourceCache, noNotion: config.noNotion === true });
+  const sourcePath = join(control, 'source.json');
+  const source = candidateSourceConfig(before.source, { sourceId: config.sourceId, library: config.library, noNotion: config.noNotion === true });
   const projectSettings = candidateProjectSettings(before.oldSource, config.brokerRoot);
   if (previous) assert.deepEqual(await json(join(cwd, '.pi/settings.json')), projectSettings, 'The original owned project package mapping changed');
   else await save(join(cwd, '.pi/settings.json'), projectSettings);
@@ -1428,11 +1470,14 @@ export async function runCandidate(config, { packageClosure, fileIdentity }) {
   const state = join(cwd, 'ntn/state');
   await writeFile(sdkPreload, "import fs from 'node:fs'; import fsPromises from 'node:fs/promises'; import {channel} from 'node:diagnostics_channel'; import {createHash} from 'node:crypto'; import {syncBuiltinESMExports} from 'node:module'; import {isMainThread} from 'node:worker_threads';\n"
     + 'const hash=value=>createHash("sha256").update(value).digest("hex");\n' + safeRequestMetrics.toString() + '\n'
-    + 'if(isMainThread&&process.ppid===' + process.pid + '){const sdk=(' + observeGraphSdk.toString() + ')({channel,fs,safeMetrics:safeRequestMetrics,paths:' + JSON.stringify({ ledger: sdkLedger, responses, outputRoot: sourceCache }) + '});\n'
-    + 'const objects=(' + observeOwnedObjectReads.toString() + ')({fs,fsPromises,hash,objects:' + JSON.stringify(join(state, 'objects'))
+    + 'if(isMainThread&&process.ppid===' + process.pid + '){const sdk=(' + observeGraphSdk.toString() + ')({channel,fs,safeMetrics:safeRequestMetrics,paths:' + JSON.stringify({ ledger: sdkLedger, responses, storeRoot: state }) + '});\n'
+    + 'const objects=(' + observeOwnedArtifactReads.toString() + ')({fs,fsPromises,hash,packages:' + JSON.stringify(join(state, 'packages'))
     + ',record:row=>fs.appendFileSync(' + JSON.stringify(objects) + ',JSON.stringify({monotonicNs:process.hrtime.bigint().toString(),...row})+"\\n",{mode:0o600})});syncBuiltinESMExports();let done=false;const finish=()=>{if(!done){done=true;objects.finish();sdk.close();}};process.once("beforeExit",finish);process.once("exit",finish);}\n', { mode: 0o600, flag: 'wx' });
+  const hostHttpDirectory = join(control, 'http'); await mkdir(hostHttpDirectory, { mode: 0o700 });
+  const hostHttpPreload = join(control, 'http.cjs');
+  await writeFile(hostHttpPreload, dailyObserverPreloadSource({ directory: hostHttpDirectory, cliEntry: embedded.realpath, ownerParentPid: process.pid, library: config.library }), { mode: 0o600, flag: 'wx' });
   const env = { ...candidateOwnedStateEnvironment(cwd, process.env), CONTEXT_BROKER_CONFIG: sourcePath, NTN_SKILLS_REQUEST_TRACE_LIMIT: '10000',
-    BROKER_E2E_PROCESS_LEDGER: join(evidence, 'owned-processes.jsonl'), NODE_OPTIONS: [process.env.NODE_OPTIONS, '--import=' + JSON.stringify(sourcePreload), '--import=' + JSON.stringify(sdkPreload)].filter(Boolean).join(' ') };
+    BROKER_E2E_PROCESS_LEDGER: join(evidence, 'owned-processes.jsonl'), NODE_OPTIONS: [process.env.NODE_OPTIONS, '--require=' + JSON.stringify(hostHttpPreload), '--import=' + JSON.stringify(sourcePreload), '--import=' + JSON.stringify(sdkPreload)].filter(Boolean).join(' ') };
   await mkdir(env.NTN_SKILLS_CONFIG_HOME, { recursive: true, mode: 0o700 });
   await save(join(env.NTN_SKILLS_CONFIG_HOME, 'config.json'), { default_library: config.library });
   const args = ['--approve', '--session-dir', sessions, '--model', config.model, '--thinking', config.thinkingLevel, '-e', costExtension, '-e', transportExtension, '-e', taskExtension];
@@ -1445,11 +1490,15 @@ export async function runCandidate(config, { packageClosure, fileIdentity }) {
   const result = { version: 1, scope: config.scope, status: 'running', evidence, plan, ownership, host, hostArtifact: await fileIdentity(host.identity), harness, before: before.safe,
     artifacts: { brokerArchive: broker.archive, brokerFilesSha256: broker.sha256, cliArchive: cli.archive, embedded, sdk, ref, standalone, inputSdk, inputRef, runtime, artifactReceipt, buildInput: artifact.buildInput },
     launch: { cwd, args, normalHome: true, normalAgentDir: true, targetExtensionArgument: false, sourceCommandConfigured: false, normalTools: true, normalMcpAndContext: true, sourceStateStartsEmpty: !previous,
-      resume: previous ? { source: previous.session.artifact, copiedOwnedSessionOnly: true, originalSessionPreserved: true, sourceCache: 'original-owned-warm-state' } : null },
+      resume: previous ? { source: previous.session.artifact, copiedOwnedSessionOnly: true, originalSessionPreserved: true, sourceStore: 'original-owned-warm-state' } : null },
     turns: config.turns.map(turn => ({ id: turn.id, status: 'not_run' })), semanticReview: 'required', globalDailyActivation: 'not_tested', modifications: { globalSettings: 0, dailySourceConfig: 0, credentialCopies: 0 } };
   await save(join(evidence, 'started.json'), result);
-  let rpc;
+  let rpc, consumer;
   try {
+    if (!config.noNotion) {
+      consumer = await observeCandidateConsumer(config, { environment: { ...env, NODE_OPTIONS: process.env.NODE_OPTIONS }, evidence, defaultEntry: standalone.realpath });
+      result.initialServiceSync = await consumer.sync(config.library);
+    }
     rpc = await startRpc({ host: 'pi', cwd, env, args, timeoutMs: config.rpcTimeoutMs ?? 300000 });
     const initial = await rpc.command('get_state');
     result.launch.readyNs = process.hrtime.bigint().toString(); result.launch.spawnReturnNs = rpc.lifecycle[0].monotonicNs;
@@ -1472,12 +1521,12 @@ export async function runCandidate(config, { packageClosure, fileIdentity }) {
     assert.ok(result.localCommand.length > 0, 'The real existing local Skill was not discovered by normal Pi');
     for (const [file, phase] of [[costs, 'observer_start'], [transport, 'transport_start'], [tasks, 'task_observer_start'], [sourceLedger, 'source_observer_start'], [sdkLedger, 'sdk-observer-start']])
       assert.equal((await readRows(file))[0]?.phase, phase, 'A required observer did not start; do not spend a model request without it');
-    assert.equal((await readRows(objects))[0]?.kind, 'object_observer_start');
+    assert.equal((await readRows(objects))[0]?.kind, 'artifact_observer_start');
     for (let index = 0; index < config.turns.length; index++) {
       const turn = config.turns[index], startedNs = process.hrtime.bigint().toString();
       const receipt = result.turns[index]; receipt.status = 'running'; receipt.startedNs = startedNs;
-      receipt.forbiddenObjectsBefore = await Promise.all((turn.forbiddenObjectSha256s ?? []).map(async sha256 => {
-        assert.ok(digest(sha256)); return { sha256, present: await exists(join(state, 'objects', sha256)) };
+      receipt.forbiddenFilesBefore = await Promise.all((turn.forbiddenFileSha256s ?? []).map(async sha256 => {
+        assert.ok(digest(sha256)); return { sha256, present: (await installedFileHashes(state)).has(sha256) };
       }));
       let failure;
       try {
@@ -1495,7 +1544,7 @@ export async function runCandidate(config, { packageClosure, fileIdentity }) {
         } else await rpc.prompt(turn.prompt);
       } catch (error) { failure = error; }
       const endedNs = process.hrtime.bigint().toString(); receipt.endedNs = endedNs;
-      receipt.forbiddenObjectsAfter = await Promise.all(receipt.forbiddenObjectsBefore.map(async item => ({ sha256: item.sha256, present: await exists(join(state, 'objects', item.sha256)) })));
+      receipt.forbiddenFilesAfter = await Promise.all(receipt.forbiddenFilesBefore.map(async item => ({ sha256: item.sha256, present: (await installedFileHashes(state)).has(item.sha256) })));
       const slice = rows => rows.filter(row => BigInt(row.monotonicNs ?? row.monotonic_ns ?? '0') >= BigInt(startedNs) && BigInt(row.monotonicNs ?? row.monotonic_ns ?? '0') <= BigInt(endedNs));
       const observed = { costs: slice(await readRows(costs)), transport: slice(await readRows(transport)), tasks: slice(await readRows(tasks)), source: slice(await readRows(sourceLedger)), objects: slice(await readRows(objects)) };
       await save(join(evidence, 'turn-' + turn.id + '.json'), { turn, ...receipt, observed, failure: failure ? { message: failure.message } : null });
@@ -1509,11 +1558,11 @@ export async function runCandidate(config, { packageClosure, fileIdentity }) {
       }
       assert.equal(observed.tasks.filter(event => event.phase === 'tool_call' && event.executionTool).length, 0);
       assert.equal(observed.tasks.filter(event => event.phase === 'tool_call' && event.reviewedReadTool !== true).length, 0);
-      if (turn.forbiddenObjectSha256s?.length) {
-        assert.ok(observed.objects.some(event => event.kind === 'object_read' && event.event === 'end' && event.api === 'node:fs.readFile' && event.code === null && event.bytes > 0), 'Missing positive control for selected source object reads');
-        for (const sha256 of turn.forbiddenObjectSha256s) assert.equal(observed.objects.filter(event => event.kind === 'object_read' && event.object_sha256 === sha256).length, 0, 'Unselected source object was read');
-        for (const item of receipt.forbiddenObjectsBefore) if (!item.present)
-          assert.equal(receipt.forbiddenObjectsAfter.find(after => after.sha256 === item.sha256).present, false, 'An unselected source object was materialized');
+      if (turn.forbiddenFileSha256s?.length) {
+        assert.ok(observed.objects.some(event => event.kind === 'artifact_read' && event.event === 'end' && event.code === null && event.bytes > 0), 'Missing positive control for selected core artifact file reads');
+        for (const sha256 of turn.forbiddenFileSha256s) assert.equal(observed.objects.filter(event => event.kind === 'artifact_read' && event.event === 'end' && event.content_sha256 === sha256).length, 0, 'Unselected core file was read');
+        for (const item of receipt.forbiddenFilesBefore) if (!item.present)
+          assert.equal(receipt.forbiddenFilesAfter.find(after => after.sha256 === item.sha256).present, false, 'An unselected core file was installed');
       }
       receipt.status = 'passed';
       await save(join(evidence, 'turn-' + turn.id + '-verdict.json'), receipt);
@@ -1525,7 +1574,7 @@ export async function runCandidate(config, { packageClosure, fileIdentity }) {
     assert.ok(result.cost.events.at(-1)?.phase === 'observer_end' && result.cost.events.at(-1).complete);
     assert.ok((await readRows(tasks)).at(-1)?.complete);
     const objectRows = await readRows(objects), objectEnd = objectRows.at(-1);
-    assert.equal(objectEnd?.kind, 'object_observer_end'); assert.equal(objectEnd.pending_reads, 0); assert.equal(objectEnd.errors, 0);
+    assert.equal(objectEnd?.kind, 'artifact_observer_end'); assert.equal(objectEnd.pending_reads, 0); assert.equal(objectEnd.errors, 0);
     if (config.noNotion) {
       assert.equal(result.source.events.filter(event => event.phase === 'started').length, 0, 'Disabled Notion source invoked the source transport');
       assert.equal(objectEnd.reads, 0);
@@ -1542,6 +1591,8 @@ export async function runCandidate(config, { packageClosure, fileIdentity }) {
   } finally {
     if (rpc && !rpc.lifecycle.some(event => event.event === 'close')) await rpc.stop().catch(error => { result.shutdownError = error.message; });
     if (rpc) { result.lifecycle = rpc.lifecycle; await save(join(evidence, 'rpc-lifecycle.json'), rpc.lifecycle); }
+    try { await consumer?.close(); result.sourceCost = await finishCandidateConsumer(consumer, { hostDirectories: [hostHttpDirectory], sourceObservations: [await readSourceObservation(sourceLedger)] }); }
+    catch (error) { result.consumer = consumer?.receipt; result.sourceCostError = { code: error.code ?? error.name, message: error.message }; result.status = 'failed'; }
     if (result.session?.sessionFile && await exists(result.session.sessionFile)) result.session.artifact = await fileIdentity(result.session.sessionFile);
     if (previous) result.resumedOriginalUnchanged = (await fileIdentity(previous.session.artifact.path)).sha256 === previous.session.artifact.sha256;
     const after = await normalSnapshot(config, fileIdentity).catch(error => ({ safe: { failure: error.message } }));
@@ -1779,11 +1830,10 @@ export async function runCandidatePrint(config) {
   const projectSettings = packageRegistration.projectSettings;
   if (previous && !introductionFork) assert.deepEqual(await json(join(cwd, '.pi/settings.json')), projectSettings);
   else await save(join(cwd, '.pi/settings.json'), projectSettings);
-  const sourceCache = join(stateRoot, 'broker-cache');
-  const source = candidateSourceConfig(originalSource, { sourceId: config.sourceId, library: config.library, cacheDir: sourceCache, viewId: config.viewId });
+  const storeRoot = stateBinding.env.NTN_SKILLS_HOME;
+  const source = candidateSourceConfig(originalSource, { sourceId: config.sourceId, library: config.library });
   const observedSource = source.sources.find(source => source.id === config.sourceId);
   assert.equal(observedSource.discovery?.maxAge, '5m'); assert.equal(observedSource.activation?.maxAge, '5m');
-  assert.equal(observedSource.prefetch, false);
   await save(join(control, 'source-config.json'), source); await save(join(evidence, 'config.json'), cliPolicy ? { ...config, publicCli: cliPolicy } : config);
   const clockId = randomUUID(), host = await resolveHost('pi');
   const costs = join(control, 'cost.jsonl'), transport = join(control, 'transport.jsonl'), tasks = join(control, 'tasks.jsonl');
@@ -1814,10 +1864,13 @@ export async function runCandidatePrint(config) {
   await writeFile(sourcePreload, sourceObserverPreloadSource({ output: sourceLedger, checkoutRoot: root, clockId, cliPath: baselineFiles[2].realpath, ownerParentPid: process.pid, ownerEntry: host.path }), { flag: 'wx', mode: 0o600 });
   await writeFile(sdkPreload, "import fs from 'node:fs';import {channel} from 'node:diagnostics_channel';import {createHash} from 'node:crypto';import {isMainThread} from 'node:worker_threads';const hash=value=>createHash('sha256').update(value).digest('hex');\n"
     + safeRequestMetrics.toString() + '\nif(isMainThread&&process.ppid===' + process.pid + '){const sdk=(' + observeGraphSdk.toString()
-    + ')({channel,fs,safeMetrics:safeRequestMetrics,paths:' + JSON.stringify({ ledger: sdkLedger, responses, outputRoot: sourceCache })
+    + ')({channel,fs,safeMetrics:safeRequestMetrics,paths:' + JSON.stringify({ ledger: sdkLedger, responses, storeRoot })
     + '});let done=false;const finish=()=>{if(!done){done=true;sdk.close();}};process.once("beforeExit",finish);process.once("exit",finish);}\n', { flag: 'wx', mode: 0o600 });
+  const hostHttpDirectory = join(control, 'http'); await mkdir(hostHttpDirectory, { mode: 0o700 });
+  const hostHttpPreload = join(control, 'http.cjs');
+  await writeFile(hostHttpPreload, dailyObserverPreloadSource({ directory: hostHttpDirectory, cliEntry: baselineFiles[2].realpath, ownerParentPid: process.pid, library: config.library }), { flag: 'wx', mode: 0o600 });
   const env = { ...process.env, CONTEXT_BROKER_CONFIG: join(control, 'source-config.json'), ...stateBinding.env,
-    NTN_SKILLS_REQUEST_TRACE_LIMIT: '10000', NODE_OPTIONS: [process.env.NODE_OPTIONS, '--import=' + JSON.stringify(sourcePreload), '--import=' + JSON.stringify(sdkPreload)].filter(Boolean).join(' ') };
+    NTN_SKILLS_REQUEST_TRACE_LIMIT: '10000', NODE_OPTIONS: [process.env.NODE_OPTIONS, '--require=' + JSON.stringify(hostHttpPreload), '--import=' + JSON.stringify(sourcePreload), '--import=' + JSON.stringify(sdkPreload)].filter(Boolean).join(' ') };
   if (cliPolicy) Object.assign(env, cliPolicy.stateRoots);
   if (!cliPolicy && !stateBinding.sourceState) {
     await mkdir(env.NTN_SKILLS_CONFIG_HOME, { recursive: true, mode: 0o700 });
@@ -1868,8 +1921,12 @@ export async function runCandidatePrint(config) {
     sourceCoverage: 'The parent source observer does not observe shell grandchildren. Public CLI JSON/metrics and native tool results need a separate audit; missing child source traces remain unknown.' };
   await save(join(evidence, 'started.json'), result);
   const startedNs = process.hrtime.bigint().toString();
-  let stdout = '', stderr = '';
+  let stdout = '', stderr = '', consumer;
   try {
+    if (!stateBinding.sourceState && !cliPolicy) {
+      consumer = await observeCandidateConsumer(config, { environment: { ...env, NODE_OPTIONS: process.env.NODE_OPTIONS }, evidence, defaultEntry: baselineFiles[2].realpath });
+      result.initialServiceSync = await consumer.sync(config.library);
+    }
     result.process = await new Promise((resolveProcess, reject) => {
       const child = spawn(host.file, [...host.prefix, ...args], { cwd, env, stdio: ['ignore', 'pipe', 'pipe'] });
       let timedOut = false;
@@ -1947,6 +2004,8 @@ export async function runCandidatePrint(config) {
   } catch (error) {
     result.status = 'failed'; result.error = { code: error.code ?? error.name, message: error.message };
   } finally {
+    try { await consumer?.close(); result.sourceCost = await finishCandidateConsumer(consumer, { hostDirectories: [hostHttpDirectory], sourceObservations: [await readSourceObservation(sourceLedger)] }); }
+    catch (error) { result.consumer = consumer?.receipt; result.sourceCostError = { code: error.code ?? error.name, message: error.message }; result.status = 'failed'; }
     await writeFile(join(evidence, 'stdout.txt'), stdout, { flag: 'wx', mode: 0o600 });
     await writeFile(join(evidence, 'stderr.txt'), stderr, { flag: 'wx', mode: 0o600 });
     const hostState = await json(hostOutput).catch(() => null);

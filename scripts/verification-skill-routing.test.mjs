@@ -24,7 +24,7 @@ const cacheFeature = ".agents/skills/verify-notion-skills-integration/features/s
 const dailyFeature = ".agents/skills/verify-notion-skills-integration/features/daily-installation-ui.md"
 const cacheScenarios = ["http-warm-restart", "http-warm-directory-expired", "http-smart-revalidate", "http-smart-current"]
 const materializationFeature = ".agents/skills/verify-notion-skills-integration/features/source-materialization.md"
-const materializationScenarios = ["source-materialize-legacy", "source-materialize-first", "source-materialize-legacy-source", "source-materialize-growth", "source-materialize-native-root", "source-materialize-cancel-late", "source-materialize-cold-budget", "source-materialize-cache-upgrade", "source-materialize-blocked-member"]
+const materializationScenarios = ["source-materialize-legacy", "source-materialize-first", "source-materialize-legacy-source", "source-materialize-growth", "source-materialize-native-root", "source-materialize-cancel-late", "source-materialize-cold-budget", "source-materialize-metadata-retirement", "source-materialize-blocked-member"]
 
 function verify(document, contents, scripts) {
   for (const route of routes) {
@@ -112,7 +112,7 @@ test("cache verification instructions execute all current public Pi scenarios an
   const guide = read(cacheFeature)
   verifyCacheCommands(guide)
   for (const scenario of cacheScenarios)
-    assert.throws(() => verifyCacheCommands(guide.replace("--scenario " + scenario, "--scenario default-view")),
+    assert.throws(() => verifyCacheCommands(guide.replace("--scenario " + scenario, "--scenario local-distribution")),
       /missing actual Pi execution/u)
   assert.throws(() => verifyCacheCommands(guide.replace("notion-sdk-pi.mjs run", "notion-sdk-pi.mjs doctor")))
   assert.throws(() => verifyCacheCommands(guide.replace(/^node scripts\/notion-sdk-pi\.mjs evidence .*\n/gmu, "")),
@@ -131,7 +131,7 @@ test("Source materialization instructions require all initial states and actual 
   const guide = read(materializationFeature)
   verifyCacheCommands(guide, materializationScenarios)
   for (const scenario of materializationScenarios)
-    assert.throws(() => verifyCacheCommands(guide.replace("--scenario " + scenario, "--scenario default-view"), materializationScenarios), /missing actual Pi execution/u)
+    assert.throws(() => verifyCacheCommands(guide.replace("--scenario " + scenario, "--scenario local-distribution"), materializationScenarios), /missing actual Pi execution/u)
   assert.throws(() => verifyCacheCommands(guide.replace("notion-sdk-pi.mjs run", "notion-sdk-pi.mjs doctor"), materializationScenarios))
   for (const path of [skills[2], "docs/verification-routing.md"]) {
     const content = read(path)
@@ -162,7 +162,7 @@ test("CI runs every materialization initial state and independently replays reta
   const workflow = read(".github/workflows/ci.yml")
   verifyMaterializationCi(workflow)
   for (const scenario of materializationScenarios) {
-    assert.throws(() => verifyMaterializationCi(workflow.replace("--scenario " + scenario + "\n", "--scenario default-view\n")), /missing actual Pi execution/u)
+    assert.throws(() => verifyMaterializationCi(workflow.replace("--scenario " + scenario + "\n", "--scenario local-distribution\n")), /missing actual Pi execution/u)
     assert.throws(() => verifyMaterializationCi(workflow.replace('node scripts/notion-sdk-pi.mjs evidence --evidence "$RUNNER_TEMP/pi-' + scenario + '"', "# removed replay")), /evidence validation route/u)
     assert.throws(() => verifyMaterializationCi(workflow.replace("${{ runner.temp }}/pi-" + scenario + "/", "removed-output")), /retain raw evidence/u)
   }

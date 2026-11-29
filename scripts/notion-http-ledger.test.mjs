@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { createRequestLedger, safeRequestMetrics } from './notion-default-context.mjs';
-import { requestCounts } from './verify-pi-notion-model-cache.mjs';
+import { requestCounts } from './skill-consumption-source-observer.mjs';
 
 const event = { event: 'attempt', attempt: 1, kind: 'notion_body', body_kind: 'retained_body', method: 'POST', started_ms: 1, duration_ms: 2, outcome: 'success', request_bytes: 3, response_bytes: 4, http_status: 200, request_id: 'request-1', rate_limit_reason: null, retry_after_seconds: null };
 const metrics = trace => ({ trace_enabled: true, total_requests: trace.filter(row => row.event === 'attempt').length, trace, trace_dropped: 0 });

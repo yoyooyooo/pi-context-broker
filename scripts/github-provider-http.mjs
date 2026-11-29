@@ -158,7 +158,7 @@ function consumedBodies(consumes, operation, bindings) {
 
 /** Narrow fallback for the GitHub producer whose metrics omit response IDs.
  * Timing narrows a body/Source identity match; it never supplies that identity. */
-export function bindGithubProviderHttp(observed, events, attempts, hostPids, consumes, proof) {
+export function bindGithubProviderHttp(observed, events, attempts, hostPids, consumes, proof, servicePids = new Set()) {
   const matches = new Map();
   if (!attempts.length) return matches;
   assert.ok(proof?.bindings?.length, 'Missing independent GitHub Source/body bindings');
@@ -177,7 +177,7 @@ export function bindGithubProviderHttp(observed, events, attempts, hostPids, con
     const startNs = ns(operation.sourceMonotonicNs), endNs = ns(completed[0].sourceMonotonicNs); assert.ok(startNs < endNs);
     const bodies = consumedBodies(consumes, operation, proof.bindings);
     const candidates = [];
-    for (const request of observed.filter(row => row.event === 'http_start' && row.pid === operation.pid
+    for (const request of observed.filter(row => row.event === 'http_start' && (row.pid === operation.pid || servicePids.has(row.pid))
       && ['https://api.github.com', 'https://raw.githubusercontent.com'].includes(row.origin))) {
       const created = observed.filter(row => row.event === 'http_created' && row.pid === request.pid && row.id === request.id);
       const terminals = observed.filter(row => ['http_end', 'http_error'].includes(row.event) && row.pid === request.pid && row.id === request.id);
@@ -195,15 +195,15 @@ export function bindGithubProviderHttp(observed, events, attempts, hostPids, con
       if (request.started_ms !== initial.started_ms || !Number.isFinite(terminal.ended_ms)
         || attempt.started_ms > request.started_ms || request.started_ms >= terminal.ended_ms
         || terminal.ended_ms > attempt.started_ms + attempt.duration_ms) continue;
-      if (startNs > ns(initial.monotonic_ns) || ns(initial.monotonic_ns) >= ns(body.ended_monotonic_ns)
-        || ns(body.ended_monotonic_ns) > endNs) continue;
+      if (ns(initial.monotonic_ns) >= ns(body.ended_monotonic_ns)
+        || !servicePids.has(request.pid) && (startNs > ns(initial.monotonic_ns) || ns(body.ended_monotonic_ns) > endNs)) continue;
       const owners = bodies.filter(owner => [owner.url, owner.raw_url].includes(body.url) && owner.bytes === body.bytes
         && owner.sha256 === body.sha256 && attempt.response_bytes === body.bytes);
       if (owners.length !== 1) continue;
       candidates.push({ request, terminal, owner: owners[0] });
     }
     assert.equal(candidates.length, 1, 'Provider attempt needs one complete independent GitHub body and owner match');
-    const candidate = candidates[0], pid = operation.pid;
+    const candidate = candidates[0], pid = candidate.request.pid;
     // Both fixed transports belong to this owner. Count failed/truncated API or
     // raw requests too; a transport switch cannot conceal a retry. Different
     // independently bound Requires bodies may overlap in the same operation.
@@ -218,8 +218,15 @@ export function bindGithubProviderHttp(observed, events, attempts, hostPids, con
     assert.equal(exits.length, 1); assert.equal(exits[0].code, 0); assert.equal(ends.length, 1);
     assert.equal(ends[0].complete, true); assert.equal(ends[0].errors, 0); assert.deepEqual(ends[0].pending, []);
     const key = `${pid}:${candidate.request.id}`;
-    assert.ok(!matches.has(key), 'Two SDK provider attempts cannot claim one HTTP request');
-    matches.set(key, { operation, attempt, key: `provider:${operation.requestId}:${attempt.attempt}`,
+    const existing = matches.get(key);
+    if (existing) {
+      assert.ok(servicePids.has(pid), 'Two SDK provider attempts cannot claim one HTTP request');
+      assert.equal(existing.providerBinding.sha256, candidate.owner.sha256);
+      assert.equal(existing.operation.library, operation.library);
+      existing.owners.push(operation);
+      continue;
+    }
+    matches.set(key, { operation, attempt, owners: [operation], key: `provider:${pid}:${candidate.request.id}`,
       providerBinding: { kind: 'fixed-github-consume-body', ...candidate.owner, response: candidate.terminal.provider_body,
         response_status: candidate.terminal.status, http_id: candidate.request.id, operation_request_id: operation.requestId,
         binding_input: proof.input } });

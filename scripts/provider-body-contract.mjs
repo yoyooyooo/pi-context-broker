@@ -5,6 +5,9 @@ import { createHash } from 'node:crypto';
  * the existing natural-task observer embeds it with Function#toString.
  * A plain text expectation proves bytes only. An explicit ref/name also binds
  * those bytes to the same XML envelope or JSON record; it has no raw fallback.
+ * nativePath/name selects Pi 1.6's complete native projection from that exact
+ * installed file. Its original BOM/frontmatter remains file evidence, not a
+ * claim that Pi sends frontmatter to the model.
  * Passive natural-task counts include every delivered JSON string value (for
  * example unchanged CLI main/reference fields). sourceOnly limits positive
  * source witnesses to the protocol's content paths; counts alone are not identity. */
@@ -93,16 +96,47 @@ export function providerBodyOccurrences(value, expectedBodies, { sourceOnly = fa
     if (!expected || typeof expected.text !== 'string' || !expected.text.length
       || ['ref', 'name'].some(key => expected[key] !== undefined && (typeof expected[key] !== 'string' || !expected[key])))
       throw new Error('A provider body needs nonempty original text and explicit selectors');
+    let native;
+    if (expected.nativePath !== undefined) {
+      if (typeof expected.nativePath !== 'string' || !/^(?:\/|[A-Za-z]:[\\/])/u.test(expected.nativePath)
+        || /[\r\n"]/u.test(expected.nativePath) || !expected.name || /[\r\n"]/u.test(expected.name)
+        || expected.ref !== undefined) throw new Error('A native body needs its exact absolute path and name');
+      let text = expected.text.replace(/^\uFEFF/u, '').replace(/\r\n?/gu, '\n');
+      if (text.startsWith('---')) {
+        const end = text.indexOf('\n---', 3);
+        if (end !== -1) text = text.slice(end + 4);
+      }
+      text = text.trim();
+      if (!text) throw new Error('An empty native body cannot prove source delivery');
+      const directory = expected.nativePath.slice(0, Math.max(expected.nativePath.lastIndexOf('/'), expected.nativePath.lastIndexOf('\\'))) || '/';
+      native = { text, header: `<skill name="${expected.name}" location="${expected.nativePath}">\nReferences are relative to ${directory}.\n\n` };
+    }
     const spans = [];
+    const nativeSpans = [];
     const add = (contentIndex, offset, start, end) => spans.push({ contentIndex, start: offset(start), end: offset(end) });
     const visit = (text, contentIndex, offset = index => index, record, depth = 0) => {
       if (depth > 16) return;
       // A raw read may itself document XML/JSON syntax. Exact whole-content
       // equality stays raw; author text is not a host envelope or a JSON schema.
-      if (text === expected.text && bound(expected, record)) { add(contentIndex, offset, 0, text.length); return; }
+      if (!native && text === expected.text && bound(expected, record)) { add(contentIndex, offset, 0, text.length); return; }
       const json = jsonContents(text, sourceOnly || expected.ref !== undefined || expected.name !== undefined);
       if (json !== undefined) {
         for (const part of json) visit(part.text, contentIndex, index => offset(part.offset(index)), part.record, depth + 1);
+        return;
+      }
+      if (native) {
+        const complete = native.header + native.text + '\n</skill>';
+        for (let start = text.indexOf(complete); start >= 0; start = text.indexOf(complete, start + complete.length)) {
+          const bodyStart = start + native.header.length;
+          nativeSpans.push({ contentIndex, start: offset(bodyStart), end: offset(bodyStart + native.text.length) });
+        }
+        // Count every additional complete projection/original in source content
+        // as a duplicate. Only the exact native envelope above is a positive
+        // identity witness; a raw copy or another file can never replace it.
+        for (const form of new Set([native.text, expected.text, xml(native.text), xml(expected.text)])) {
+          for (let start = text.indexOf(form); start >= 0; start = text.indexOf(form, start + form.length))
+            add(contentIndex, offset, start, start + form.length);
+        }
         return;
       }
       const envelopes = /<context-broker-record((?: [a-z][a-z0-9-]*="[^"]*")*)>\n([\s\S]*?)\n<\/context-broker-record>/dgu;
@@ -142,7 +176,8 @@ export function providerBodyOccurrences(value, expectedBodies, { sourceOnly = fa
       const prior = disjoint.at(-1);
       if (!prior || prior.contentIndex !== span.contentIndex || span.start >= prior.end) disjoint.push(span);
     }
-    return { sha256: expected.sha256, bytes: expected.bytes, occurrences: disjoint.length, spans: disjoint };
+    return { sha256: expected.sha256, bytes: expected.bytes, occurrences: disjoint.length, spans: disjoint,
+      ...(native ? { native_occurrences: new Set(nativeSpans.map(span => JSON.stringify(span))).size } : {}) };
   });
 }
 
@@ -177,6 +212,7 @@ export function assertWireSources(body, present, absent = []) {
   for (const [index, item] of expected.entries()) {
     if (item.ref === undefined && item.name === undefined) continue;
     const row = observed[index];
+    if (item.nativePath !== undefined) assert.equal(row.native_occurrences, 1, 'Provider wire requires the complete Pi native projection at the selected installed path');
     assert.equal(row.occurrences, 1, 'Provider wire requires exactly one complete original body for the selected record ' + item.sha256);
     claim(row.spans[0]);
   }
@@ -198,6 +234,8 @@ export function assertWireSources(body, present, absent = []) {
     const xml = item.text.replace(/[&<>]/gu, character => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' })[character]);
     assert.equal(strings.some(value => value.includes(item.text) || value.includes(xml)), false,
       'Provider wire contains retired/undeclared body ' + item.sha256);
+    if (item.nativePath !== undefined) assert.equal(providerBodyOccurrences(body, [item])[0].occurrences, 0,
+      'Provider wire contains a retired native projection ' + item.sha256);
   }
   return observed;
 }
