@@ -6,7 +6,7 @@ import { mkdir, mkdtemp, readFile, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { installHostSkills } from "../src/host-skills";
-import { createPiHostAdapter } from "../src/pi-host-adapter";
+import { createPiHostAdapter } from "./fixtures/pi-host";
 import { createSessionShortRefHost } from "../src/session-short-ref-host";
 import { parseNativeReference } from "../src/native-reference";
 import { sessionSourceSnapshot } from "../src/session-source-snapshot";
@@ -69,7 +69,7 @@ async function fixture(options: { otherSource?: boolean } = {}) {
     getSessionId: () => state.id, getSessionFile: () => join(root, state.id + ".jsonl"), getBranch: () => state.entries,
   } };
   const host = await installHostSkills(api, {
-    config: { sources: [{ id: "notion", type: "notion", prefetch: false }, ...(options.otherSource ? [{ id: "other-source", type: "notion" as const, prefetch: false }] : [])] },
+    config: { sources: [{ id: "notion", type: "notion" }, ...(options.otherSource ? [{ id: "other-source", type: "notion" as const }] : [])] },
     getRecords: async () => ({ records: state.catalog, failures: [], lists: [{ sourceId: "notion", scope, policy: "default", exhaustive: true }] }),
     lookupReference: async (_ctx, signal) => {
       await state.lookupWait?.(signal);
@@ -126,7 +126,7 @@ async function fixture(options: { otherSource?: boolean } = {}) {
   const selected: SkillRecord = { ...metadata, snapshotId: snapshot, versionId: version, preparationBinding: ownerBinding,
     fileBindings: [{ path: "SKILL.md", file_id: "main", page_id: "00000000-0000-4000-8000-000000000001" },
       ...files.map((file, index) => ({ path: file.path, file_id: file.file_id!, page_id: "00000000-0000-4000-8000-" + String(index + 2).padStart(12, "0") }))],
-    entryManifest: { version: 1, root: join(root, "unmaterialized-entry"), receipt: join(root, "manifest"), manifest_id: hash("fixture"), files: manifestFiles,
+    entryManifest: { version: 1, root: join(root, "unmaterialized-entry"), manifest_id: hash("fixture"), files: manifestFiles,
       manifest_complete: true, local_files_ready: false, materialized_paths: [] } };
   const short = createSessionShortRefHost(api);
   const confirmTask = async () => {
@@ -196,7 +196,7 @@ test("a complete resource batch recovers a failed Pi context while a partial bat
     expect(recovered.every(message => message.role !== "toolResult" || Array.isArray(message.content))).toBe(true);
     expect(f.state.mainReads).toBe(0); expect(f.state.persisted).toBe(0);
     expect(operation.signal.aborted).toBe(false);
-  } finally { await f.emit("agent_end"); await f.emit("session_shutdown"); }
+  } finally { await f.emit("agent_settled"); await f.emit("session_shutdown"); }
 });
 
 test("a requested batch time budget is per call and preserves original count, bytes and task pins", async () => {

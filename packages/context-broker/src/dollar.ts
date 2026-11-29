@@ -68,7 +68,7 @@ export async function buildDollarRegistryForContext(
   for (const record of baseRegistry) {
     if (recordKind(record) !== "skill") continue;
     const skill = record as SkillRecord;
-    const path = skill.metadataIndexPath ?? skill.path;
+    const path = skill.path;
     try { localPaths.add(realpathSync(path)); }
     catch { localPaths.add(resolve(path)); }
   }

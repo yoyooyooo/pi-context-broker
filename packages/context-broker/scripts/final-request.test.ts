@@ -229,7 +229,7 @@ test("rejected checks stay bounded and cannot become wire success", () => {
 
 test("host mock context stays logical-only and a lost resource blocks persistence", async () => {
   const { installHostSkills } = await import("../src/host-skills.ts");
-  const { createPiHostAdapter } = await import("../src/pi-host-adapter.ts");
+  const { createPiHostAdapter } = await import("./fixtures/pi-host.ts");
   const ledger = createFinalRequestLedger();
   const listeners = new Map<string, Array<(event: never, ctx: never) => unknown>>();
   const controller = new AbortController();
@@ -278,7 +278,7 @@ test("host mock context stays logical-only and a lost resource blocks persistenc
 
 test("restored deferred source keeps its user-role obligation privately through later mutable hooks", async () => {
   const { installHostSkills } = await import("../src/host-skills.ts");
-  const { createPiHostAdapter } = await import("../src/pi-host-adapter.ts");
+  const { createPiHostAdapter } = await import("./fixtures/pi-host.ts");
   const record = { kind: "skill" as const, source: "notion" as const, sourceId: "owned", sourceScope: "scope", id: "record",
     name: "restored", body: "RESTORED_SOURCE_BODY", snapshotId: snapshot, path: "/immutable/SKILL.md", description: "fixture",
     aliases: [], normalizedName: "restored", normalizedDescription: "fixture", normalizedAliases: [], autoloadEnabled: false,

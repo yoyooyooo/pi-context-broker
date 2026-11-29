@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { stripVTControlCharacters } from "node:util";
-import { createPiHostAdapter } from "../src/pi-host-adapter";
+import { createPiHostAdapter } from "./fixtures/pi-host";
 import type { ExtensionAPI, ExtensionContext, NativeReadResult, NativeToolRenderers, PiReadDefinition } from "../src/types";
 
 function fixture(owner = "builtin", enabled = true) {

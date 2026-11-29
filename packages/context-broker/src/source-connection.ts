@@ -41,7 +41,7 @@ export async function connectNotionSource(input: { source: string; library: stri
   const duplicate = sources.find(source => source.id !== input.source && ((source.namespace ?? source.id) === input.source
     || source.type === "notion" && source.library === library));
   if (duplicate) throw error("SOURCE_CONNECTION_CONFLICT", `The library or namespace is already configured as ${duplicate.id}; reuse that source.`);
-  const proposed = { id: input.source, type: "notion", library, prefetch: false };
+  const proposed = { id: input.source, type: "notion", library };
   const digest = hash(JSON.stringify([input.configPath, original, proposed]));
   const changed = previous === undefined;
   let backupPath: string | undefined;
@@ -65,7 +65,7 @@ export async function connectNotionSource(input: { source: string; library: stri
   }
   const applied = input.apply !== undefined;
   return { version: 1, kind: "source_connection", status: applied ? changed ? "configuration_saved" : "already_configured" : "preview",
-    source: { id: input.source, type: "notion", library, prefetch: previous?.prefetch ?? false },
+    source: { id: input.source, type: "notion", library },
     config_path: input.configPath, preview_sha256: digest, changed: applied && changed, ...(backupPath ? { backup_path: backupPath } : {}),
     remote_library: "not_verified", local_registration: applied || previous !== undefined ? "configured" : "not_configured",
     pi_connection: "reload_required", body_read: "not_observed", remote_writes: "none",

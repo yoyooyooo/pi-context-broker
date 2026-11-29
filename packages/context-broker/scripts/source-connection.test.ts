@@ -15,7 +15,7 @@ test("NXT06 connection previews the exact file, then saves once without claiming
   await expect(stat(configPath)).rejects.toMatchObject({ code: "ENOENT" });
   const applied = await connectNotionSource({ ...input, apply: preview.preview_sha256 });
   expect(applied).toMatchObject({ status: "configuration_saved", changed: true, local_registration: "configured" });
-  expect(JSON.parse(await readFile(configPath, "utf8"))).toEqual({ sources: [{ id: "personal", type: "notion", library: rootId, prefetch: false }] });
+  expect(JSON.parse(await readFile(configPath, "utf8"))).toEqual({ sources: [{ id: "personal", type: "notion", library: rootId }] });
   const before = await stat(configPath), again = await connectNotionSource(input);
   expect(await connectNotionSource({ ...input, apply: again.preview_sha256 })).toMatchObject({ status: "already_configured", changed: false });
   expect((await stat(configPath)).mtimeMs).toBe(before.mtimeMs);

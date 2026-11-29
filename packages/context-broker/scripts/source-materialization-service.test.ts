@@ -30,7 +30,7 @@ async function fixture(targetNames = ["root"], setup: Parameters<typeof activeNo
   await writeFile(manifestPath, JSON.stringify({ ...manifest, management_sha256: createHash("sha256").update(management).digest("hex") }));
   const manager: { configure(handler: (input: SourceMaterializationRequest) => Promise<SourceMaterializationReceipt>): void } = await import(pathToFileURL(path).href);
   let ready = false, persisted = true;
-  const trace: string[] = [], list = f.state.list.bind(f.state), consume = f.state.consume.bind(f.state), candidates = f.state.candidates.bind(f.state);
+  const trace: string[] = [], consume = f.state.consume.bind(f.state), candidates = f.state.candidates.bind(f.state);
   let refresh: () => Promise<void> = async () => {}, consumeWait = refresh;
   let managementWait: (request: SourceMaterializationRequest) => Promise<void> = async () => {};
   manager.configure(async input => {
@@ -50,16 +50,13 @@ async function fixture(targetNames = ["root"], setup: Parameters<typeof activeNo
     if (ready) await consumeWait();
     return ready ? consume(input, options) : session.failed("CURRENT_SKILL_NOT_READY", session.record("root"));
   };
-  f.state.list = async options => {
-    if (ready) {
-      trace.push("catalog");
-      expect(options.refresh).toBe(true);
-      await refresh();
-      persisted = true;
-    }
-    return list(options);
+  f.state.serviceSync = async () => {
+    trace.push("service-sync");
+    await refresh();
+    persisted = true;
+    return f.state.localView;
   };
-  return { session, trace, root, required, scope, candidate, setRefresh: (run: () => Promise<void>) => { refresh = run; },
+  return { session, trace, root, required, scope, candidate, setSync: (run: () => Promise<void>) => { refresh = run; },
     setManagement: (run: (request: SourceMaterializationRequest) => Promise<void>) => { managementWait = run; }, setConsume: (run: () => Promise<void>) => { consumeWait = run; }, persisted: () => persisted };
 }
 
@@ -97,7 +94,7 @@ test("a qualified Source-only selection crosses management and delivers its grap
   try {
     const result = await session.turn("Use $fresh-member@notion");
     expect(result.error).toBeUndefined(); expect(result.provider).toBe(true);
-    expect(trace).toEqual(["management", "catalog", "consume"]);
+    expect(trace).toEqual(["management", "service-sync", "consume"]);
     expect(session.f.calls.filter(call => call.operation === "source-members")).toHaveLength(1);
     expect(JSON.stringify(result.payload)).toContain("Complete root instructions A.");
     expect(JSON.stringify(result.payload)).toContain("Complete required instructions A.");
@@ -136,14 +133,14 @@ test.each([false, true])("an incomplete Source directory (matching candidate: %s
   } finally { await session.close(); }
 });
 
-test("materialization rebuilds the real complete catalog before ordinary consumption and retains unrelated members", async () => {
+test("materialization synchronizes the service before exact consumption and retains unrelated discovery members", async () => {
   const { session, trace, persisted } = await fixture();
   try {
     const result = await session.turn("Use $root@notion");
     expect(result.error).toBeUndefined();
     expect(result.provider).toBe(true);
-    expect(trace.slice(0, 4)).toEqual(["missing-current-schema", "management", "catalog", "consume"]);
-    expect(trace.filter(value => value === "catalog")).toHaveLength(1);
+    expect(trace.slice(0, 4)).toEqual(["missing-current-schema", "management", "service-sync", "consume"]);
+    expect(trace.filter(value => value === "service-sync")).toHaveLength(1);
     expect(persisted()).toBe(true);
     const snapshot = await session.f.boundary.readNotionCandidateSnapshot(session.f.source, session.f.root);
     expect(snapshot.kind).toBe("snapshot");
@@ -153,25 +150,25 @@ test("materialization rebuilds the real complete catalog before ordinary consump
     expect(JSON.stringify(result.payload)).toContain("Complete root instructions A.");
     expect(JSON.stringify(result.payload)).toContain("Complete required instructions A.");
     await session.tool("notion_list").execute("catalog-after-write", {}, undefined, undefined, session.ctx);
-    expect(trace.filter(value => value === "catalog")).toHaveLength(1);
+    expect(trace.filter(value => value === "service-sync")).toHaveLength(1);
   } finally { await session.close(); }
 });
 
-test("a partial post-management catalog cannot release preparation or stand in for a full directory", async () => {
-  const { session, trace, setRefresh } = await fixture();
-  setRefresh(async () => { session.f.state.catalog.coverage.exhaustive = false; });
+test("a failed post-management service sync cannot release preparation or deliver a body", async () => {
+  const { session, trace, setSync } = await fixture();
+  setSync(async () => { throw Object.assign(new Error("Controlled service failure"), { code: "CATALOG_INCOMPLETE" }); });
   try {
     const result = await session.turn("Use $root@notion").then(value => ({ value }), error => ({ error }));
-    expect(trace).toEqual(["missing-current-schema", "management", "catalog"]);
+    expect(trace).toEqual(["missing-current-schema", "management", "service-sync"]);
     expect(session.selected()?.scopes.size ?? 0).toBe(0);
     expect(JSON.stringify(result)).not.toContain("Complete root instructions A.");
   } finally { await session.close(); }
 });
 
-test.each(["abort", "session switch"] as const)("%s during catalog rebuilding prevents late preparation publication and consumption", async mode => {
-  const { session, trace, setRefresh } = await fixture();
+test.each(["abort", "session switch"] as const)("%s during service synchronization prevents late preparation publication and consumption", async mode => {
+  const { session, trace, setSync } = await fixture();
   const entered = Promise.withResolvers<void>(), release = Promise.withResolvers<void>();
-  setRefresh(async () => { entered.resolve(); await release.promise; });
+  setSync(async () => { entered.resolve(); await release.promise; });
   try {
     const pending = session.turn("Use $root@notion").then(value => ({ value }), error => ({ error }));
     await entered.promise;
@@ -179,26 +176,26 @@ test.each(["abort", "session switch"] as const)("%s during catalog rebuilding pr
     else session.ctx.sessionManager!.getSessionId = () => "switched-session";
     release.resolve();
     await pending;
-    expect(trace).toEqual(["missing-current-schema", "management", "catalog"]);
+    expect(trace).toEqual(["missing-current-schema", "management", "service-sync"]);
     expect(session.selected()?.scopes.size ?? 0).toBe(0);
   } finally { release.resolve(); await session.close(); }
 });
 
-test("a complete catalog from another authentication scope cannot release the materialized input", async () => {
-  const { session, trace, setRefresh } = await fixture();
-  setRefresh(async () => { session.f.state.catalog.scope = "f".repeat(64); });
+test("a service scope rejection cannot release the materialized input", async () => {
+  const { session, trace, setSync } = await fixture();
+  setSync(async () => { throw Object.assign(new Error("Controlled scope rejection"), { code: "SOURCE_IDENTITY_MISMATCH" }); });
   try {
     await session.turn("Use $root@notion").then(value => ({ value }), error => ({ error }));
-    expect(trace).toEqual(["missing-current-schema", "management", "catalog"]);
+    expect(trace).toEqual(["missing-current-schema", "management", "service-sync"]);
     expect(session.selected()?.scopes.size ?? 0).toBe(0);
   } finally { await session.close(); }
 });
 
-test("a newer metadata refresh reobserves the catalog without cancelling or retargeting the accepted turn", async () => {
-  const { session, trace, setRefresh } = await fixture();
+test("an explicit metadata query leaves service synchronization owned by the accepted turn", async () => {
+  const { session, trace, setSync } = await fixture();
   const entered = Promise.withResolvers<void>(), release = Promise.withResolvers<void>();
   let refreshes = 0;
-  setRefresh(async () => { if (++refreshes === 1) { entered.resolve(); await release.promise; } });
+  setSync(async () => { if (++refreshes === 1) { entered.resolve(); await release.promise; } });
   try {
     const pending = session.turn("Use $root@notion");
     await entered.promise;
@@ -208,7 +205,7 @@ test("a newer metadata refresh reobserves the catalog without cancelling or reta
     expect(result.error).toBeUndefined();
     expect(result.provider).toBe(true);
     expect(trace.filter(value => value === "management")).toHaveLength(1);
-    expect(trace.filter(value => value === "catalog").length).toBeGreaterThan(1);
+    expect(trace.filter(value => value === "service-sync")).toHaveLength(1);
     expect(trace.at(-1)).toBe("consume");
     expect(JSON.stringify(result.payload)).toContain("Complete root instructions A.");
     expect(JSON.stringify(result.payload)).toContain("Complete required instructions A.");
@@ -252,17 +249,17 @@ function preparationClock() {
   };
 }
 
-test("authorized slow management and its catalog and body checks share the preparation episode", async () => {
-  const { session, trace, setManagement, setRefresh, setConsume } = await fixture();
+test("authorized slow management and service synchronization and body checks share the preparation episode", async () => {
+  const { session, trace, setManagement, setSync, setConsume } = await fixture();
   const clock = preparationClock();
   setManagement(async () => { clock.advance(53_000); });
-  setRefresh(async () => { clock.advance(8_000); });
+  setSync(async () => { clock.advance(8_000); });
   setConsume(async () => { clock.advance(5_000); });
   try {
     const result = await session.turn("Use $root@notion");
     expect(clock.elapsed()).toBe(66_000);
     expect(result.error).toBeUndefined(); expect(result.provider).toBe(true);
-    expect(trace.slice(0, 4)).toEqual(["missing-current-schema", "management", "catalog", "consume"]);
+    expect(trace.slice(0, 4)).toEqual(["missing-current-schema", "management", "service-sync", "consume"]);
     expect(JSON.stringify(result.payload)).toContain("Complete root instructions A.");
     expect(JSON.stringify(result.payload)).toContain("Complete required instructions A.");
   } finally { clock.restore(); await session.close(); }
@@ -288,19 +285,19 @@ test("same-session Stop cannot append a late management receipt after the contex
 });
 
 
-test.each(["management", "catalog", "consume"] as const)("a stalled %s producer cannot outlive its cumulative context budget", async phase => {
-  const { session, trace, setManagement, setRefresh, setConsume } = await fixture();
+test.each(["management", "service-sync", "consume"] as const)("a stalled %s producer cannot outlive its cumulative context budget", async phase => {
+  const { session, trace, setManagement, setSync, setConsume } = await fixture();
   const entered = Promise.withResolvers<void>(), release = Promise.withResolvers<void>();
   const clock = preparationClock();
   const hold = async () => { entered.resolve(); await release.promise; };
   setManagement(phase === "management" ? hold : async () => { clock.advance(53_000); });
-  if (phase === "catalog") setRefresh(hold);
+  if (phase === "service-sync") setSync(hold);
   if (phase === "consume") setConsume(hold);
   let pending: ReturnType<typeof session.turn> | undefined;
   try {
     pending = session.turn("Use $root@notion");
     await entered.promise;
-    clock.advance(phase === "management" ? 600_001 : phase === "catalog" ? 60_001 : 180_001);
+    clock.advance(phase === "management" ? 600_001 : 180_001);
     const result = await pending;
     expect(result.aborted).toBe(false);
     expect(JSON.stringify(result.payload)).toContain("SOURCE_PREPARATION_TIMEOUT");
@@ -314,17 +311,17 @@ test.each(["management", "catalog", "consume"] as const)("a stalled %s producer 
   } finally { release.resolve(); await pending; clock.restore(); await session.close(); }
 });
 
-test("directed discovery and complete catalog share the materialization episode instead of exhausting ordinary reads", async () => {
-  const { session, trace, setManagement, setRefresh } = await fixture();
+test("directed discovery and service synchronization share the materialization episode instead of exhausting ordinary reads", async () => {
+  const { session, trace, setManagement, setSync } = await fixture();
   const clock = preparationClock(), discover = session.f.state.sourceMembers;
   session.f.state.sourceMembers = async input => { clock.advance(30_000); return discover(input); };
   setManagement(async () => { clock.advance(53_000); });
-  setRefresh(async () => { clock.advance(31_000); });
+  setSync(async () => { clock.advance(31_000); });
   try {
     const result = await session.turn("Use $root@notion");
     expect(clock.elapsed()).toBe(114_000);
     expect(result.error).toBeUndefined(); expect(result.provider).toBe(true);
-    expect(trace).toEqual(["missing-current-schema", "management", "catalog", "consume"]);
+    expect(trace).toEqual(["missing-current-schema", "management", "service-sync", "consume"]);
     expect(JSON.stringify(result.payload)).toContain("Complete root instructions A.");
     expect(JSON.stringify(result.payload)).toContain("Complete required instructions A.");
   } finally { clock.restore(); await session.close(); }
@@ -345,13 +342,13 @@ test("multiple explicit roots share one management allowance and cannot dispatch
   } finally { clock.restore(); await session.close(); }
 });
 
-for (const phase of ["management", "catalog", "consume"] as const)
+for (const phase of ["management", "service-sync", "consume"] as const)
 test.each(["Stop", "session switch"] as const)("%s during " + phase + " prevents any late session or body publication", async mode => {
-  const { session, setManagement, setRefresh, setConsume } = await fixture();
+  const { session, setManagement, setSync, setConsume } = await fixture();
   const entered = Promise.withResolvers<void>(), release = Promise.withResolvers<void>();
   const hold = async () => { entered.resolve(); await release.promise; };
   if (phase === "management") setManagement(hold);
-  if (phase === "catalog") setRefresh(hold);
+  if (phase === "service-sync") setSync(hold);
   if (phase === "consume") setConsume(hold);
   let pending: ReturnType<typeof session.turn> | undefined;
   try {
@@ -376,7 +373,7 @@ test("fresh explicit discovery and normal graph consumption share the same prepa
   setManagement(async () => { clock.advance(65_000); });
   try {
     const result = await session.turn("Use $fresh-member@notion");
-    expect(trace.slice(0, 3)).toEqual(["management", "catalog", "consume"]);
+    expect(trace.slice(0, 3)).toEqual(["management", "service-sync", "consume"]);
     expect(result.error).toBeUndefined(); expect(result.provider).toBe(true);
     expect(JSON.stringify(result.payload)).toContain("Complete root instructions A.");
     expect(JSON.stringify(result.payload)).toContain("Complete required instructions A.");
@@ -452,7 +449,7 @@ test("native root Requires repair carries the accepted preparation scope through
   setManagement(async request => { expect(request.authorization_root).toEqual(authorization); clock.advance(65_000); });
   try {
     const result = await session.turn("Use $root@notion");
-    expect(trace.slice(0, 4)).toEqual(["missing-current-schema", "management", "catalog", "consume"]);
+    expect(trace.slice(0, 4)).toEqual(["missing-current-schema", "management", "service-sync", "consume"]);
     expect(result.error).toBeUndefined(); expect(result.provider).toBe(true);
     expect(JSON.stringify(result.payload)).toContain("Complete root instructions A.");
     expect(JSON.stringify(result.payload)).toContain("Complete required instructions A.");
@@ -460,9 +457,9 @@ test("native root Requires repair carries the accepted preparation scope through
 });
 
 
-test("cold literal materialization keeps discovery, catalog persistence and final consume in one bounded preparation", async () => {
+test("cold literal materialization keeps discovery, service synchronization and final consume in one bounded preparation", async () => {
   const listed = Promise.withResolvers<void>(), release = Promise.withResolvers<void>();
-  const { session, trace, setManagement, setRefresh, setConsume } = await fixture(["root"], {
+  const { session, trace, setManagement, setSync, setConsume } = await fixture(["root"], {
     warmCatalog: false,
     beforeStart(f) {
       const list = f.state.list.bind(f.state);
@@ -473,7 +470,6 @@ test("cold literal materialization keeps discovery, catalog persistence and fina
       };
     },
   });
-  await listed.promise;
   const clock = preparationClock(), consume = session.f.state.consume, discover = session.f.state.sourceMembers;
   let cold = true;
   session.f.state.consume = async (input, options) => {
@@ -482,17 +478,17 @@ test("cold literal materialization keeps discovery, catalog persistence and fina
   };
   session.f.state.sourceMembers = async input => { trace.push("source-discovery"); clock.advance(14_000); return discover(input); };
   setManagement(async () => { clock.advance(53_000); });
-  setRefresh(async () => { clock.advance(36_000); });
+  setSync(async () => { clock.advance(36_000); });
   setConsume(async () => { clock.advance(15_000); });
   let pending: ReturnType<typeof session.turn> | undefined;
   try {
     expect(session.f.calls.some(call => call.operation === "consume")).toBe(false);
     pending = session.turn("Use $root@notion", [], undefined, undefined, [], { status: 200 });
-    await clock.armed;
+    await listed.promise; await clock.armed;
     clock.advance(36_039); release.resolve();
     const result = await pending;
     expect(result.error).toBeUndefined(); expect(result.provider).toBe(true);
-    expect(trace).toEqual(["missing-current-schema", "source-discovery", "management", "catalog", "consume"]);
+    expect(trace).toEqual(["missing-current-schema", "source-discovery", "management", "service-sync", "consume"]);
     expect(clock.elapsed()).toBe(167_348);
     expect(JSON.stringify(result.payload)).toContain("Complete root instructions A.");
     expect(JSON.stringify(result.payload)).toContain("Complete required instructions A.");
@@ -501,16 +497,16 @@ test("cold literal materialization keeps discovery, catalog persistence and fina
 });
 
 
-test.each(["discovery", "management", "catalog", "consume"] as const)("an overdue %s response cannot publish before its timer callback runs", async phase => {
-  const { session, trace, setManagement, setRefresh, setConsume } = await fixture();
+test.each(["discovery", "management", "service-sync", "consume"] as const)("an overdue %s response cannot publish before its timer callback runs", async phase => {
+  const { session, trace, setManagement, setSync, setConsume } = await fixture();
   const clock = preparationClock(), discover = session.f.state.sourceMembers;
   session.f.state.sourceMembers = async input => {
     if (phase === "discovery") clock.jump(180_001);
-    else if (phase === "catalog" || phase === "consume") clock.advance(100_000);
+    else if (phase === "service-sync" || phase === "consume") clock.advance(100_000);
     return discover(input);
   };
   setManagement(async () => { if (phase === "management") clock.jump(600_001); else if (phase !== "discovery") clock.advance(100_000); });
-  if (phase === "catalog") setRefresh(async () => { clock.jump(180_001); });
+  if (phase === "service-sync") setSync(async () => { clock.jump(180_001); });
   if (phase === "consume") setConsume(async () => { clock.jump(180_001); });
   try {
     const result = await session.turn("Use $root@notion");
@@ -520,7 +516,7 @@ test.each(["discovery", "management", "catalog", "consume"] as const)("an overdu
     expect(JSON.stringify(result.payload)).not.toContain("Complete required instructions A.");
     expect(session.selected()?.scopes.size ?? 0).toBe(0);
     expect(trace.includes("management")).toBe(phase !== "discovery");
-    expect(trace.includes("catalog")).toBe(phase === "catalog" || phase === "consume");
+    expect(trace.includes("service-sync")).toBe(phase === "service-sync" || phase === "consume");
     expect(trace.includes("consume")).toBe(phase === "consume");
     if (phase === "management") expect(session.branch.filter(entry => entry.customType === "context-broker-materialization")).toEqual([]);
   } finally { clock.restore(); await session.close(); }
@@ -659,7 +655,7 @@ test("a 121s discovery and 163s management both finish before complete body publ
     expect(trace.filter(value => value === "management")).toHaveLength(1);
     expect(payload).not.toContain("SOURCE_PREPARATION_TIMEOUT");
     expect(result.error).toBeUndefined(); expect(result.provider).toBe(true);
-    expect(trace).toEqual(["source-discovery", "management", "catalog", "consume"]);
+    expect(trace).toEqual(["source-discovery", "management", "service-sync", "consume"]);
     expect(payload).toContain("Complete root instructions A.");
     expect(payload).toContain("Complete required instructions A.");
     expect(session.selected()?.scopes.size).toBe(1);
@@ -741,8 +737,8 @@ test("a late management finally keeps its receipt without charging the next inpu
 });
 
 
-test("125s discovery leaves full catalog and consume time for root and Requires", async () => {
-  const { session, trace, candidate, scope, setManagement, setRefresh, setConsume } = await fixture();
+test("125s discovery leaves service synchronization and consume time for root and Requires", async () => {
+  const { session, trace, candidate, scope, setManagement, setSync, setConsume } = await fixture();
   const clock = preparationClock();
   session.f.state.sourceMembers = async () => {
     trace.push("source-discovery"); clock.advance(125_000);
@@ -750,7 +746,7 @@ test("125s discovery leaves full catalog and consume time for root and Requires"
       candidates: [{ ...candidate, name: "fresh-member", alias: "fresh-member", record: undefined }] };
   };
   setManagement(async () => { clock.advance(163_000); });
-  setRefresh(async () => { clock.advance(36_000); });
+  setSync(async () => { clock.advance(36_000); });
   setConsume(async () => { clock.advance(30_000); });
   try {
     const result = await session.turn("Use $fresh-member@notion", [], undefined, undefined, [], { status: 200 });
@@ -763,7 +759,7 @@ test("125s discovery leaves full catalog and consume time for root and Requires"
       selected_scopes: session.selected()?.scopes.size ?? 0,
     }));
     expect(clock.elapsed()).toBe(354_000);
-    expect(trace).toEqual(["source-discovery", "management", "catalog", "consume"]);
+    expect(trace).toEqual(["source-discovery", "management", "service-sync", "consume"]);
     expect(payload).not.toContain("SOURCE_PREPARATION_TIMEOUT");
     expect(result.error).toBeUndefined(); expect(result.provider).toBe(true);
     expect(payload).toContain("Complete root instructions A.");

@@ -105,7 +105,7 @@ function fixture(name = "owner", revision = "one", resourcePath = "resources/gui
   const selected = { ...metadata, body, snapshotId, versionId,
     preparationBinding: { record, scope, snapshot_id: snapshotId, version_id: versionId, body_sha256: hash(body), ref: files[0].ref },
     fileBindings: [{ file_id: "main", path: "SKILL.md", page_id: record.locator.page_id }, { file_id: "guide", path: resourcePath, page_id: uuid(2) }],
-    entryManifest: { version: 1, root: join(directory, "not-materialized"), receipt: join(directory, "not-materialized-receipt"), manifest_id: hash("controlled fixture manifest"),
+    entryManifest: { version: 1, root: join(directory, "not-materialized"), manifest_id: hash("controlled fixture manifest"),
       files, manifest_complete: true, local_files_ready: false, materialized_paths: ["SKILL.md"] } };
   return { metadata, selected, files };
 }

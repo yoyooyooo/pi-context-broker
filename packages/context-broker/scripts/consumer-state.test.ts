@@ -6,7 +6,7 @@ import { activeSources, confirmActiveSources } from "../src/session-active";
 import { persistSessionSelection, sessionSelection } from "../src/session-graph";
 import { sourceDeliveryReceipt } from "../src/session-source-snapshot";
 import { installHostSkills } from "../src/host-skills";
-import { createPiHostAdapter } from "../src/pi-host-adapter";
+import { createPiHostAdapter } from "./fixtures/pi-host";
 import type { PreparedHostGraph } from "../src/prepare-protocol";
 import type { AgentMessage, ContentRecord, ExtensionAPI, ExtensionContext, ProjectedSessionEntry, SessionEntry, SkillRecord } from "../src/types";
 
@@ -169,7 +169,7 @@ test("FV05 a late provider callback cannot confirm a different session identity"
     expect(boundary).toEqual([undefined]);
     expect(f.entries).toHaveLength(2);
   } finally {
-    await f.emit("agent_end");
+    await f.emit("agent_settled");
     await f.emit("session_shutdown");
   }
 });
@@ -190,7 +190,7 @@ test("FV05 rewinding to a different user entry cannot attach the old delivery pr
     expect(result.filter(Boolean)).toEqual([]);
     expect(JSON.stringify(f.entries)).toBe(before);
   } finally {
-    await f.emit("agent_end");
+    await f.emit("agent_settled");
     await f.emit("session_shutdown");
   }
 });

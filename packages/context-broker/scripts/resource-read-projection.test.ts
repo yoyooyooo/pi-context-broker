@@ -126,20 +126,20 @@ test("provider deduplication preserves original batches, binary, empty files and
   expect(sessionSourceBindings(projected, selection.scope)).toEqual([]);
 });
 
-test("legacy single reads and batch spans share exact identity but not main activation", () => {
+test("current scalar reads and batch spans share exact identity but not main activation", () => {
   const source = files[0]!, batch = message("batch", [source]);
-  const legacy: AgentMessage = { role: "toolResult", toolName: "read", toolCallId: "single", content: source.content,
-    details: { contextBrokerResource: { version: 1, toolCallId: "single", id: selection.owner, scope: selection.scope, snapshot_id: selection.snapshot_id,
-      file_id: source.file_id, path: source.path, ref: source.ref, bytes: source.bytes, sha256: source.sha256, delivered_complete_text: true, loaded: false } } };
-  expect(JSON.parse(sourceMessageText(deduplicateSourceReads([legacy, batch])[1]!.content)).files[0].content).toBe("Already available.");
-  expect(sourceMessageText(deduplicateSourceReads([batch, legacy])[1]!.content)).not.toBe(source.content);
+  const scalar: AgentMessage = { role: "toolResult", toolName: "read", toolCallId: "single", content: source.content,
+    details: { contextBrokerResource: { version: 2, toolCallId: "single", id: selection.owner, scope: selection.scope, snapshot_id: selection.snapshot_id,
+      file_id: source.file_id, path: source.path, ref: source.ref, bytes: source.bytes, sha256: source.sha256, delivery: { start: 0, end: source.content.length, encoding: "raw" }, delivered_complete_text: true, loaded: false } } };
+  expect(JSON.parse(sourceMessageText(deduplicateSourceReads([scalar, batch])[1]!.content)).files[0].content).toBe("Already available.");
+  expect(sourceMessageText(deduplicateSourceReads([batch, scalar])[1]!.content)).not.toBe(source.content);
   for (const invalid of [{ ...batch, toolCallId: "detached" }, { ...batch, role: "user" }, { ...batch, isError: true },
     { ...batch, content: "partial" }, { ...batch, details: undefined }, { ...batch, content: [{ type: "image", data: "AA==" }] }]) {
-    const history = [legacy, invalid] as AgentMessage[];
+    const history = [scalar, invalid] as AgentMessage[];
     expect(deduplicateSourceReads(history)).toBe(history);
   }
   const foreign = { role: "toolResult", toolName: "read", toolCallId: "other", ...compile("other", [source], { ...selection, scope: "foreign" }) };
-  const history = [legacy, foreign] as AgentMessage[];
+  const history = [scalar, foreign] as AgentMessage[];
   expect(deduplicateSourceReads(history)).toBe(history);
 });
 

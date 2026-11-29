@@ -1,8 +1,8 @@
 import { nativeFileRef, nativeSkillId, withNativeSnapshot, bindNativeReference } from "../../src/native-reference";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { readFile, writeFile } from "node:fs/promises";
-import { join } from "node:path";
+import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { dirname, join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { currentNotionFixture } from "./current-notion-source";
 import { noConsumptionWrites } from "../../src/consumption-effects";
@@ -41,6 +41,7 @@ export async function activeNotionSession(options: { catalogMaxAgeMs?: number; s
   if (options.sourceEnabled !== undefined) f.source.enabled = options.sourceEnabled;
   const scope = options.sourceScope ?? f.selected.sourceScope;
   assert.ok(scope);
+  f.state.localView.scope = scope;
   assert.equal(f.record.locator.type, "shared_skill");
   const records = new Map<string, SkillRecord>();
   for (const [index, name] of ["root", "required", "second", "independent"].entries()) {
@@ -58,7 +59,7 @@ export async function activeNotionSession(options: { catalogMaxAgeMs?: number; s
   const requirements = new Map([...records.values()].map(item => [item.snapshotId!, item.name === "root" || item.name === "second" ? [record("required")] : []]));
   const required = (owner: SkillRecord) => requirements.get(owner.snapshotId!) ?? [];
   type Input = Parameters<typeof f.result>[0];
-  const ready = (input: Input) => {
+  const ready = async (input: Input) => {
     const roots = input.targets.map(target => {
       const ref = bindNativeReference(parseNativeReference(target), "00000000-0000-4000-8000-000000000099");
       const found = ref.snapshot ? versions.get(ref.snapshot) : [...records.values()].find(item => item.id === ref.selector);
@@ -86,7 +87,12 @@ export async function activeNotionSession(options: { catalogMaxAgeMs?: number; s
     const vector = { version: 1, kind: "observed_version_vector", purpose: input.purpose, scope, roots: roots.map(item => item.id!).sort(),
       required: edges, bindings: nodes.map(node => node.binding) };
     const bytes = nodes.reduce((sum, node) => sum + node.bytes, 0);
-    return { version: 1, status: "ready", effects: noConsumptionWrites(), preparation: {
+    for (const node of nodes) {
+      const path = join(f.root, "core-store", "packages", node.binding.snapshot_id, node.path);
+      await mkdir(dirname(path), { recursive: true });
+      await writeFile(path, node.content);
+    }
+    return { version: 2, status: "ready", effects: noConsumptionWrites(), preparation: {
       version: 1, status: "ready", purpose: input.purpose, scope,
       roots: roots.map((item, index) => ({ target: input.targets[index], id: item.id!, ref: item.preparationBinding!.ref, readiness: "ready" })),
       nodes, required: edges, required_closure: input.purpose === "use" ? nodes.map(node => node.id) : [],
@@ -97,7 +103,8 @@ export async function activeNotionSession(options: { catalogMaxAgeMs?: number; s
       const manifest = { complete: true, scope, snapshot_id: node.binding.snapshot_id, version_id: node.binding.version_id,
         record: node.record, entrypoint: node.path, files: node.files.map(({ ref: _ref, ...file }) => file), file_bindings: selected.get(node.id)!.fileBindings };
       const relations = { required: node.required, candidates: node.candidates, references: node.references, unresolved_references: node.unresolved_references };
-      return { id: node.id, manifest, manifest_sha256: hash(canonical(manifest)), source_body: { kind: "verified_snapshot_entry",
+      const directory = join(f.root, "core-store", "packages", node.binding.snapshot_id);
+      return { id: node.id, local: { artifact_id: node.binding.snapshot_id, directory, entry_path: join(directory, node.path) }, manifest, manifest_sha256: hash(canonical(manifest)), source_body: { kind: "verified_snapshot_entry",
         ref: node.ref, path: node.path, bytes: node.bytes, sha256: node.body_sha256,
         range: { start: 1, end: node.content.split("\n").length, total_lines: node.content.split("\n").length }, has_more: false },
         materialization: { status: "entry_ready", paths: [node.path] }, projection: { status: "identity", compiler: "source-identity/v1",
@@ -105,9 +112,17 @@ export async function activeNotionSession(options: { catalogMaxAgeMs?: number; s
     }), export: { status: "not_requested" }, delivery: { status: "not_observed" }, activation: { status: "not_evaluated" } };
   };
   f.state.consume = async input => ready(input);
+  f.state.consumeInstalled = async (value, runtime) => {
+    const input = value as { artifact_ids: string[]; purpose: "use" | "inspect"; sessionBindings?: unknown[] };
+    const targets = input.artifact_ids.map(artifact => {
+      const record = versions.get(artifact);
+      assert.ok(record, "Installed fixture artifact must have an exact retained version");
+      return withNativeSnapshot(record.ref!, artifact);
+    });
+    return f.state.consume({ version: 2, targets, purpose: input.purpose, freshness: { policy: "offline" } }, runtime);
+  };
   f.state.catalog = { ...f.state.catalog, scope, records: [...records.values()].map(item => item.preparationBinding!.record), count: records.size,
     freshness: { policy: "max_age", validated_at: new Date().toISOString(), age_ms: 0, max_age_ms: options.catalogMaxAgeMs ?? 1_000_000, stale: false } };
-  f.state.directory = { ...f.state.catalog, records: [], count: 0, view: null, view_selection: "none" };
   f.state.resolve = (target, catalog) => {
     const ref = bindNativeReference(parseNativeReference(target), "00000000-0000-4000-8000-000000000099");
     const rows = (catalog as typeof f.state.catalog).records;
@@ -162,7 +177,8 @@ export async function activeNotionSession(options: { catalogMaxAgeMs?: number; s
   const delivered = (items: readonly SkillRecord[]): AgentMessage[] => items.map(item => ({ role: "custom", customType: "context-broker", content: item.body,
     details: { records: [sourceDeliveryReceipt(item, item.body!)] } }));
   options.beforeStart?.(f);
-  await contextBroker(api);
+  const { createPiHostAdapter } = await import(moduleAt("pi-host-adapter"));
+  await contextBroker(api, createPiHostAdapter(api, undefined, { inputAvailable: () => true, replace() {} }));
   await emit("session_start");
   if (options.sourceEnabled !== false && options.warmCatalog !== false) await tool("notion_list").execute("catalog", {}, undefined, undefined, ctx);
   const seed = async (roots = ["root"]) => {
@@ -218,15 +234,15 @@ export async function activeNotionSession(options: { catalogMaxAgeMs?: number; s
       provider = !controller.signal.aborted;
       if (provider && delivery.status !== undefined) await emit("after_provider_response", { type: "after_provider_response", status: delivery.status, headers: {} });
     } catch (cause) { error = cause; }
-    await emit("agent_end");
+    await emit("agent_settled");
     return { input, messages, payload, error, provider, aborted: controller.signal.aborted, aborts: aborts - beforeAborts,
-      calls: f.calls.slice(beforeCalls).filter(call => call.operation === "consume"), notices: notices.slice(beforeNotices), active: activeSources(ctx) };
+      calls: f.calls.slice(beforeCalls).filter(call => (call.operation === "consume" || call.operation === "local-consume")), notices: notices.slice(beforeNotices), active: activeSources(ctx) };
   };
   const close = async () => {
     try { await emit("session_shutdown"); }
     finally { for (const [key, value] of previous) { if (value === undefined) delete process.env[key]; else process.env[key] = value; } }
   };
-  const failed = (code: string, item = record("required"), details: Record<string, unknown> = {}) => ({ version: 1, status: "failed", effects: noConsumptionWrites(),
+  const failed = (code: string, item = record("required"), details: Record<string, unknown> = {}) => ({ version: 2, status: "failed", effects: noConsumptionWrites(),
     error: { code, message: "Controlled SDK failure", details: { ...details, preparation: { status: "failed", scope,
       required: [], nodes: [{ state: "failed", id: item.id, ref: item.ref, roles: ["root"], error: { code, details: { id: item.id,
         ...(typeof details.page_id === "string" ? { page_id: details.page_id } : {}) } } }] } } } });

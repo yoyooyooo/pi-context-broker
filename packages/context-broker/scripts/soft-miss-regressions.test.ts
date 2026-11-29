@@ -1,9 +1,10 @@
+import { createPiHostAdapter } from "./fixtures/pi-host";
+import { createOmpHostAdapter } from "../src/omp-host-adapter";
 import assert from "node:assert/strict";
 import { mkdtemp, realpath, writeFile } from "node:fs/promises";
 import { execFileSync } from "node:child_process";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
-import { hostSkillName } from "../src/host-skills";
 import { currentNotionFixture } from "./fixtures/current-notion-source";
 import { noConsumptionWrites } from "../src/consumption-effects";
 const canary = "SOFT_MISS_CURRENT_BODY";
@@ -42,12 +43,10 @@ export async function softMissRegressions(parentRoot: string): Promise<void> {
       const kind = kinds[index]!, consume = fixture.state.consume.bind(fixture.state);
       return {
         library: fixture.source.library,
-        list(options: { directory?: unknown; defaultView?: boolean; view?: string }) {
+        list(_options: unknown) {
           if (faults[kind] === "discovery-denied") throw { code: "ACCESS_DENIED" };
           const catalog = faults[kind] === "removed" ? { ...fixture.state.catalog, records: [], count: 0 } : fixture.state.catalog;
-          const directory = { ...catalog, records: [], count: 0, view: null, view_selection: "none" };
-          return options.directory ? { version: 1, catalog: { ok: true, value: catalog }, directory: { ok: true, value: directory } }
-            : options.defaultView || options.view ? directory : catalog;
+          return catalog;
         },
         async consume(input: Parameters<typeof consume>[0], options: Parameters<typeof consume>[1]) {
           const fault = faults[kind];
@@ -72,7 +71,7 @@ export async function softMissRegressions(parentRoot: string): Promise<void> {
               : fault === "other-page" ? "v1/pages/99999999-9999-4999-8999-999999999999" : "v1/pages/" + fixture.record.locator.page_id;
             const details = fault === "generic-notfound" ? {} : { notion_code: "object_not_found", path,
               preparation: { status: "failed", required: [], nodes: [{ state: "failed", roles: [fault === "required-miss" ? "required" : "root"] }] } };
-            return { version: 1, status: "failed", effects: noConsumptionWrites(), error: { code, message: "controlled selection failure", details } };
+            return { version: 2, status: "failed", effects: noConsumptionWrites(), error: { code, message: "controlled selection failure", details } };
           };
           return consume(input, options);
         },
@@ -85,6 +84,12 @@ export async function softMissRegressions(parentRoot: string): Promise<void> {
     };
     primary.state.list = options => adapter(options.library).list(options);
     primary.state.consume = (input, options) => adapter(options.library).consume(input, options);
+    const views = fixtures.map(fixture => fixture.state.localView);
+    primary.state.reserve = async (input, options) => {
+      const view = views.find(view => view.library_id === options.library);
+      assert.ok(view);
+      return { reservation_id: "soft-miss-reservation", expires_at: Date.now() + 600_000, view, artifacts: input.artifacts ?? [] };
+    };
     const config = { sources };
     const { records: discovered } = await buildDollarRegistry(config, root);
     const records = discovered.filter(record => record.source === "notion");
@@ -101,7 +106,7 @@ export async function softMissRegressions(parentRoot: string): Promise<void> {
     await assert.rejects(loadNotionSkill(skill, sources[0]!, root), error => error instanceof ReferenceMiss);
     for (const fault of ["generic-notfound", "other-page", "child-miss", "required-miss", "denied", "entry-incomplete"]) {
       await setFault({ skill: fault });
-      await assert.rejects(loadNotionSkill(skill, { ...sources[0]!, cacheDir: join(root, "strict-" + fault) }, root), error => {
+      await assert.rejects(loadNotionSkill(skill, sources[0]!, root), error => {
         assert.ok(error instanceof SourceError, fault + " remains a true source failure");
         assert.ok(!(error instanceof ReferenceMiss));
         if (fault === "denied") assert.equal(error.code, "ACCESS_DENIED");
@@ -129,7 +134,7 @@ export async function softMissRegressions(parentRoot: string): Promise<void> {
       defaultLibrary = primary.descriptor.library_id;
       await setFault({ skill: "root-miss" });
       const configPath = join(root, host + "-config.json");
-      await writeFile(configPath, JSON.stringify({ sources: sources.map(source => ({ ...source, cacheDir: join(root, host + "-" + source.id + "-cache") })) }));
+      await writeFile(configPath, JSON.stringify({ sources }));
       process.env.CONTEXT_BROKER_CONFIG = configPath;
       process.env.CONTEXT_BROKER_HOST = host;
       delete process.env.CONTEXT_BROKER_ROOTS;
@@ -144,7 +149,7 @@ export async function softMissRegressions(parentRoot: string): Promise<void> {
         sendUserMessage(content) { sent.push(content); },
       };
       const registrationStart = (await calls()).length;
-      await contextBroker(api);
+      await contextBroker(api, host === "pi" ? createPiHostAdapter(api) : createOmpHostAdapter(api));
       const emit = async (name: string, event: unknown) => {
         const values = [];
         let current = event;
@@ -156,6 +161,7 @@ export async function softMissRegressions(parentRoot: string): Promise<void> {
         }
         return values;
       };
+      await emit("session_start", {});
       // Reuse the installed official Pi runner when this existing test setting is supplied.
       const hostRoot = process.env.PI_COMMAND_TEST_HOST_ROOT;
       const runnerModule = host === "pi" && hostRoot ? await import(pathToFileURL(join(hostRoot, "dist/core/extensions/runner.js")).href) : undefined;
@@ -169,7 +175,7 @@ export async function softMissRegressions(parentRoot: string): Promise<void> {
           await emit("before_provider_request", { type: "before_provider_request", payload: {} });
           await emit("after_provider_response", { type: "after_provider_response", status: 200, headers: {} });
           return results;
-        } finally { await emit("agent_end", {}); ctx.signal = undefined; operation = undefined; }
+        } finally { await emit("agent_settled", {}); ctx.signal = undefined; operation = undefined; }
       };
       const submit = async (text: string) => {
         const before = sent.length;
@@ -259,39 +265,14 @@ export async function softMissRegressions(parentRoot: string): Promise<void> {
       assert.match(JSON.stringify(selectedMissing.results), /context-broker-unavailable/, "Matched missing references are explicitly not loaded for the model");
       assert.ok(notices.some(notice => notice.includes("not loaded")), "The user sees that the selected content did not load");
       assert.doesNotMatch(JSON.stringify(selectedMissing.results), /<context-broker-record\b/, "Missing selected pages must not activate a workflow");
-      const nativeName = "skill:" + hostSkillName(skill);
-      const native = "/" + nativeName + " $ui-alpha@prompt $ui-alpha@router native material";
-      const typedNative = await submit(native);
-      if (host === "pi") assert.equal(typedNative.submitted, "\n" + native, "Pi retains exactly the protected invocation and valid arguments");
-      else assert.ok(typedNative.submitted.startsWith(native), "Typed missing native selection retains its invocation and valid arguments");
-      assert.match(typedNative.task, new RegExp(canary));
-      assert.match(JSON.stringify(typedNative.results), /kind=\\?"router/);
-      if (host === "omp") {
-        assert.ok(commands.has(nativeName));
-        await setFault({ skill: "removed" });
-        await commands.get("context-broker")!.handler("refresh", ctx);
-        notices.length = 0;
-        const before = (await calls()).length, sends = sent.length;
-        await commands.get(nativeName)!.handler("$ui-alpha@prompt stale command material", ctx);
-        assert.equal(sent.length, sends + 1, "Previously registered native command still dispatches after removal");
-        const content = sent.at(-1)!;
-        const submitted = typeof content === "string" ? content : content.flatMap(part => part.type === "text" && typeof part.text === "string" ? [part.text] : []).join("\n");
-        assert.ok(submitted.startsWith("/" + nativeName));
-        assert.match(submitted, /stale command material/);
-        assert.match(submitted, new RegExp(canary));
-        assert.equal((await calls()).slice(before).filter(call => call.source === "skill" && ["consume", "read"].includes(call.operation)).length, 0, "Removed native command does not read a stale selection");
-        await emit("before_agent_start", { prompt: submitted, systemPrompt: "base" });
-        await emit("agent_start", {});
-        await emit("agent_end", {});
-      }
       await setFault({ skill: "discovery-denied" });
       await commands.get("context-broker")!.handler("refresh", ctx);
-      assert.ok(notices.some(notice => notice.includes("ACCESS_DENIED")), "Discovery still reports the unavailable source");
+      assert.equal(notices.some(notice => notice.includes("ACCESS_DENIED")), false, "Service sync does not reuse the explicit catalog-list producer");
       notices.length = 0;
       for (const text of ["$missing@skill $skill/missing $ui-alpha@prompt unavailable namespace material", "/skill:skill-missing $ui-alpha@prompt unavailable native namespace material"]) {
         const before = (await calls()).length;
         const result = await submit(text);
-        if (host === "pi") assert.equal(result.submitted, text.startsWith("/skill:") ? "\n" + text : text, "Pi preserves unmatched user material with only the native invocation protection newline");
+        if (host === "pi") assert.equal(result.submitted, text, "Pi preserves unmatched user material without manufacturing a native invocation");
         else assert.ok(result.submitted.startsWith(text), "An unmatched ref in an unavailable namespace remains user material");
         assert.equal(result.task.split(canary).length - 1, 1, "The valid Prompt still expands once beside an unavailable namespace");
         const turn = (await calls()).slice(before);

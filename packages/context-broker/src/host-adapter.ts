@@ -19,9 +19,10 @@ export type HostCapabilities = {
   /** Long native reads run in tool execution; the predicate confirms this wrapper still owns read. */
   registerReadExecutor?(execute: NativeReadExecutor, displayForCall?: (toolCallId: string) => ReadDisplaySnapshot | undefined): (() => boolean) | undefined;
   metadataDiscovery?: "deferred";
+  independentInputAvailable?(ctx: ExtensionContext): boolean;
   notionToolRenderers?(): Promise<{ list: NativeToolRenderers; use: NativeToolRenderers } | undefined>;
   presentAuthorization?(request: AuthorizationPresentation, ctx: ExtensionContext): Promise<void>;
-  registerCatalog(records: SkillRecord[], signal?: AbortSignal): Promise<boolean>;
+  registerCatalog(records: SkillRecord[], signal?: AbortSignal, ctx?: ExtensionContext, projectionRoots?: readonly string[]): Promise<boolean>;
   catalogPaths?(record: SkillRecord): string[];
   handledInput: InputResult;
   continuedInput: InputResult | undefined;

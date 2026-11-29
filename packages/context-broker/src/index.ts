@@ -21,7 +21,6 @@ import {
   scoreDollarSuggestion,
   type DollarMenu,
 } from "./dollar";
-import { notionCatalogAction, notionCatalogRetryGapMs } from "./catalog-menu";
 import {
   buildRegistryFromRoots,
   dedupeLocalSkillPaths,
@@ -51,17 +50,16 @@ import {
   InvocationError,
 } from "./discovery-records";
 import { bindNotionSource, discoverSourceCatalog, loadSourceSkill, normalizeSources, formatSourceFailures, hasEnabledNotionSource } from "./sources";
-import { diagnoseNotionSource, sourceFailureMessage, SourceError, ReferenceMiss, prepareNotionSkills, prefetchNotionSkills, loadNotionResource, readNotionResources, readFixedNotionResource, resolveNotionReference, resolveNotionReferenceInSource, resolveNotionRelativeReference, readNotionCandidateSnapshot, materializeCompletionCandidate, discoverNotionSourceMembers, discoverNotionRequiredSourceMembers } from "./notion-source";
+import { diagnoseNotionSource, sourceFailureMessage, SourceError, ReferenceMiss, prepareNotionSkills, retainNotionSkills, loadNotionResource, readNotionResources, readFixedNotionResource, resolveNotionReference, resolveNotionReferenceInSource, resolveNotionRelativeReference, readNotionCandidateSnapshot, materializeCompletionCandidate, discoverNotionSourceMembers, discoverNotionRequiredSourceMembers, syncNotionSource } from "./notion-source";
 import { createFinalRequestLedger, formatFinalRequestDiagnostic } from "./final-request";
 import { installHostSkills } from "./host-skills";
 import { handleSourceConnection } from "./source-connection";
 import { searchNotionContent } from "./notion-source";
-import { resolveViewDiscovery, createViewCommands, notionDirectorySelections } from "./view-discovery";
-import { createSourceRuntime } from "./source-runtime";
-import { selectPrefetchPlans } from "./prefetch-policy";
 import { installCliWriteInvalidation } from "./cli-write-invalidation";
 import { createOmpHostAdapter } from "./omp-host-adapter";
 import { createPiHostAdapter } from "./pi-host-adapter";
+import { installPiLocalCatalog } from "./pi-local-catalog";
+import { releaseNotionConsumers } from "./notion-sdk";
 import { preparePiDollarAutocompleteEditor } from "./pi-dollar-editor";
 import { hostCliScope } from "./host-command";
 import { bundledBuiltinRoot, configuredBundledBuiltinRecords, isBundledBuiltin, isBundledBuiltinToken } from "./bundled-builtins";
@@ -517,8 +515,7 @@ function discoverUsableSkillRoots(config: ConfigFile = readConfig(), cwd = proce
   return uniqueStrings(configuredRoots(config).map((root) => expandPath(root, cwd)));
 }
 
-async function buildDiscoveryRegistry(config: ConfigFile = readConfig(), cwd = process.cwd(), options: { refresh?: boolean; stale?: boolean; refreshSourceIds?: readonly string[]; paths?: HostPathOptions; signal?: AbortSignal; directorySelections?: ReturnType<typeof notionDirectorySelections>;
-  onCatalogSettled?: (source: Extract<SourceConfig, { type: "notion" }>) => void } = {}): Promise<DiscoveryResult> {
+async function buildDiscoveryRegistry(config: ConfigFile = readConfig(), cwd = process.cwd(), options: { refresh?: boolean; stale?: boolean; refreshSourceIds?: readonly string[]; paths?: HostPathOptions; signal?: AbortSignal; local?: boolean; reserveLocalView?: boolean } = {}): Promise<DiscoveryResult> {
   options.signal?.throwIfAborted();
   const skills = dedupeLocalSkillPaths([
     ...configuredBundledBuiltinRecords(config),
@@ -532,7 +529,7 @@ async function buildDiscoveryRegistry(config: ConfigFile = readConfig(), cwd = p
     ...sources.records,
   ]);
   options.signal?.throwIfAborted();
-  return { records, failures: sources.failures, lists: sources.lists, ...(sources.directories ? { directories: sources.directories } : {}) };
+  return { records, failures: sources.failures, lists: sources.lists, projectionRoots: sources.projectionRoots, revision: sources.revision, localLeases: sources.localLeases };
 }
 
 async function buildDollarRegistry(config?: ConfigFile, cwd = process.cwd(), paths: HostPathOptions = {}): Promise<DiscoveryResult> {
@@ -809,7 +806,7 @@ function buildCliGuidance(config: ConfigFile, activeTools?: readonly string[]): 
   const content = [
     "<ntn-skills-guidance>",
     "Use ntn-skills to discover, read, maintain and sync Skills when requested by the user.",
-    "Use the native read tool with the exact advertised location path or skill:// reference to read a selected Skill or resource. Copy that path or reference unchanged from the directory or a successful tool result. When skill_search is available, use it for metadata discovery. These operations work without shell access. The default View controls presentation; authorized exact references outside that View remain readable.",
+    "Use the native read tool with the exact advertised location path or skill:// reference to read a selected Skill or resource. Copy that path or reference unchanged from the directory or a successful tool result. When skill_search is available, use it for metadata discovery. These operations work without shell access. The local Default catalog controls native discovery; authorized non-Default references remain readable through explicit consumption.",
     "Native read inspects an entry or file, including in hosts that expose only read. When asked to use or follow a Skill, use the host's explicit Skill entry or skill_prepare with exact root refs and purpose use; these prepare the complete Required closure, including for read-only tasks that forbid scripts or writes. An already supplied host preparation satisfies this step. For inspection or explanation without adoption, use native read or skill_prepare with purpose inspect when available. References alone do not authorize execution; Members remain candidates until selected.",
     "This branch keeps selected versions across compaction and restart. skill_graph exports its identity and delivery evidence. An explicit skill_prepare refresh:true with unfixed roots creates a new selection after complete preparation; it preserves the original tool history and replaces only verified old instructions in the provider context.",
     "Keep the supplied Library, stable Skill ID and snapshot in each reference. Do not guess names, replace an owner, use stale aliases, or search local cache directories. A resource path resolves only in its selected immutable manifest; File identity stays internal.",
@@ -865,7 +862,7 @@ function buildToolGuidance(config: ConfigFile, tools: ReadonlySet<string>): Omit
       "<ntn-skills-guidance>",
       "Local @Skills keep native availability. Honor explicit source and prior choice. Business Skills: equal same-name local/Notion fits: clarify; storage gives no priority. Clear fit/equivalent copies: no question. Editor flags grant no permissions.",
       "Reuse complete content. Inspection never activates. Loading authorizes no commands/writes/delegation.",
-      list ? "notion_list: beyond the default View. Named Notion existence/availability: query:name,refresh:true; metadata only, keeping pins. Also after writes. Check freshness/coverage; failed/partial/offline is not absence." : "Failed/partial discovery is not absence.",
+      list ? "notion_list: beyond local Defaults. Named Notion existence/availability: query:name,refresh:true; metadata only, keeping pins. Also after writes. Check freshness/coverage; failed/partial/offline is not absence." : "Failed/partial discovery is not absence.",
       ...(read ? ["read(path) inspects. refresh:true checks latest main; pins fixed. Notion page URLs: exact owners. Keep owner/snapshot; never edit sr: handles. paths: same snapshot."] : []),
       ...(use ? ["Use/follow even read-only: notion_use(ref) applies with Requires; refresh:true adopts latest on request, conflicting roots together. Members: candidates. Outside Code mode."] : []),
       packagedWorkflowGuidance(tools),
@@ -891,7 +888,7 @@ function buildToolGuidance(config: ConfigFile, tools: ReadonlySet<string>): Omit
     "Skill directories describe candidates, not loaded bodies. Reuse a complete body already supplied by the host or a successful read for ordinary follow-up questions, without rereading it or probing packages, executables, prerequisites or cache directories. Still perform discovery, read, inspect or use operations explicitly requested by the current user through an available, authorized route.",
     "Loading or selecting a Skill does not authorize executing its workflow. Use/follow requests still select for read-only tasks; forbidding scripts or writes limits execution only. For inspection, introduction or explanation without adoption, treat its instructions as source content; do not perform its prerequisite checks, commands, writes or delegation unless the user requested those actions. Distinguish documented procedures from checks actually performed.",
     ...(read ? ["Use read with an exact advertised sr:C, sr:S, sr:R or skill:// reference, or a visible location path. Preserve Library, stable Skill ID, exact path and selected snapshot. Do not append paths to sr: handles. Prefer a supplied fixed resource ref. For an authored relative file link or a contextual skill:// reference, pass its original path and from: the fixed ref of the actual containing file. A nested document uses its resource ref, not the main Skill ref. Source-backed cross-Skill links use the shared Source mapping; do not guess neighboring cache paths. Relative reads only inspect, keep the target's own selected version, and do not load Requires. Local filesystem resources resolve under their visible Skill directory. Read resources only when their contents are needed."] : []),
-    ...(search ? ["Use skill_search for metadata discovery, including authorized entries outside the default View. A View is presentation, not an access restriction. Select an exact candidate before reading its body; ambiguity and source failures are not empty results."] : []),
+    ...(search ? ["Use skill_search for metadata discovery, including authorized non-Default entries. Default visibility does not restrict exact authorized consumption. Select an exact candidate before reading its body; ambiguity and source failures are not empty results."] : []),
     ...(prepare ? ["Use skill_prepare with exact roots and purpose inspect to inspect only those roots, or purpose use to select the complete Required closure when asked to use or follow a Skill. An existing preparation does not replace a skill_prepare operation explicitly requested by the current user. Members remain candidates until selected; inspection does not activate Requires or authorize execution."] : ["An explicit host Skill selection may already supply its prepared Required closure. Do not infer that inspecting one entry prepared its dependencies."]),
     ...(graph ? ["skill_graph exports this branch's fixed identities and delivery evidence. Selected versions persist across restart and compaction; use existing supplied bodies and resource refs."] : []),
     ...(prepare ? ["An explicit skill_prepare refresh:true with unfixed roots starts a new selection only after complete preparation; it does not rewrite original tool history."] : []),
@@ -1353,12 +1350,10 @@ function contextBrokerCommandCompletions(argumentPrefix: string) {
   const commands = [
     { value: "status", label: "status", description: "Show loaded discovery record summary" },
     { value: "doctor", label: "doctor", description: "Diagnose config, catalogs, names, aliases, and routers" },
-    { value: "refresh", label: "refresh", description: "Refresh metadata and prepare default source snapshots in background" },
+    { value: "refresh", label: "refresh", description: "Ask the consumption service to sync and read its local catalog" },
     { value: "sources", label: "sources", description: "Show local source preparation state and freshness" },
     { value: "connect ", label: "connect", description: "Preview or apply SOURCE LIBRARY_ROOT --config ABSOLUTE_FILE to connect a Notion source" },
     { value: "library", label: "library", description: "Show current Library or select ROOT_ID, Notion URL, or default for subsequent submissions" },
-    { value: "views", label: "views", description: "List Notion Views in API order with exact selection commands" },
-    { value: "view", label: "view", description: "Show current View or select [source-id] <view-id|URL|default> for this session" },
     { value: "roots", label: "roots", description: "Show skill roots" },
     { value: "catalogs", label: "catalogs", description: "Show discovery catalogs" },
     { value: "find ", label: "find", description: "Explain lookup for a query" },
@@ -1490,8 +1485,8 @@ async function dispatchContextBrokerCommand(args: string, ctx: ExtensionContext,
   );
 }
 
-export default async function contextBroker(pi: ExtensionAPI): Promise<void> {
-  const adapter = pi.pi !== undefined ? createOmpHostAdapter(pi) : createPiHostAdapter(pi);
+export default async function contextBroker(pi: ExtensionAPI, hostAdapter?: HostCapabilities): Promise<void> {
+  const adapter = hostAdapter ?? (pi.pi !== undefined ? createOmpHostAdapter(pi) : createPiHostAdapter(pi, undefined, await installPiLocalCatalog()));
   const paths = adapter.paths;
   const config = readConfig(paths);
   const librarySelection = createLibrarySelection(config);
@@ -1519,12 +1514,6 @@ export default async function contextBroker(pi: ExtensionAPI): Promise<void> {
   for (const event of ["session_shutdown", "session_before_switch", "session_before_branch", "session_before_tree"] as const) {
     pi.on(event, (_event, ctx) => acceptedSelections.clear(ctx));
   }
-  const sourceRuntime = createSourceRuntime(
-    (record, signal) => loadSourceSkill(record, config, process.cwd(), { signal }), 2, 32,
-    (plan, signal) => prefetchNotionSkills(plan, process.cwd(), signal),
-  );
-  for (const event of ["session_shutdown", "session_before_switch", "session_before_branch", "session_before_tree"] as const)
-    pi.on(event, () => sourceRuntime.invalidate());
   let registryPromise = buildRegistry(config, paths);
   let refreshGeneration = 0;
   type CatalogState = { status: "pending"; promise: Promise<DiscoveryResult> }
@@ -1547,15 +1536,11 @@ export default async function contextBroker(pi: ExtensionAPI): Promise<void> {
   };
   const sourceChanges = new Map<string, number>();
   const observedChangesByCwd = new Map<string, Map<string, number>>();
-  const notionRefresh = new Map<string, Promise<DiscoveryResult>>();
-  const notionRetryAt = new Map<string, number>();
   const autocompleteUis = new WeakSet<object>();
   let menuContext: ExtensionContext | undefined;
   let menuGeneration = 0;
-  const pairedCatalogGenerations = new WeakMap<DiscoveryResult, { menu: number; refresh: number; forceViewRefresh?: true }>();
   const catalogCwd = (cwd: string) => { try { return realpathSync(cwd); } catch { return resolve(cwd); } };
   const catalogKey = (cwd: string, ctx?: ExtensionContext) => JSON.stringify([catalogCwd(cwd), librarySelection.key(ctx)]);
-  const directoryConfig = async (ctx?: ExtensionContext) => { const selected = await librarySelection.identity(ctx); return { ...config, sources: selected ? [selected.source] : [] }; };
   const unseenChanges = (cwd: string) => new Map([...sourceChanges].filter(([id, version]) => (observedChangesByCwd.get(cwd)?.get(id) ?? 0) < version));
   const publishCatalog = (cwd: string, promise: Promise<DiscoveryResult>, changes = new Map<string, number>()) => {
     if (catalogOwner.signal.aborted) return Promise.reject(catalogOwner.signal.reason);
@@ -1566,11 +1551,9 @@ export default async function contextBroker(pi: ExtensionAPI): Promise<void> {
       const observed = observedChangesByCwd.get(cwd) ?? new Map<string, number>();
       for (const [id, version] of changes) if (!result.failures.some(failure => failure.sourceId === id)) observed.set(id, version);
       observedChangesByCwd.set(cwd, observed);
-      if (changes.size && unseenChanges(cwd).size) notionRetryAt.set(cwd, Date.now() + notionCatalogRetryGapMs);
       dollarRegistryByCwd.set(cwd, { status: "ready", promise, result });
     }, error => {
       if (!catalogOwner.signal.aborted && dollarRegistryByCwd.get(cwd) === entry) {
-        if (changes.size) notionRetryAt.set(cwd, Date.now() + notionCatalogRetryGapMs);
         dollarRegistryByCwd.set(cwd, { status: "failed", promise, error });
       }
     });
@@ -1583,15 +1566,10 @@ export default async function contextBroker(pi: ExtensionAPI): Promise<void> {
     const key = catalogKey(cwd, ctx);
     const entry = dollarRegistryByCwd.get(key);
     const changes = unseenChanges(key);
-    if (entry && (entry.status === "pending" || !changes.size || Date.now() < (notionRetryAt.get(key) ?? 0))) return entry.promise;
-    const generation = { menu: menuGeneration, refresh: refreshGeneration };
+    if (entry && (entry.status === "pending" || !changes.size)) return entry.promise;
     const selectedContext = ctx;
     const promise = ownCatalog(async signal => buildDiscoveryRegistry(await librarySelection.config(selectedContext), catalogCwd(cwd), { paths, signal, stale: true,
-      refreshSourceIds: [...changes.keys()], directorySelections: notionDirectorySelections(await directoryConfig(selectedContext), selectedContext),
-      onCatalogSettled: catalogCompletionNotification(selectedContext, generation) })).then(result => {
-      pairedCatalogGenerations.set(result, generation);
-      return result;
-    });
+      refreshSourceIds: [...changes.keys()], local: true }));
     return publishCatalog(key, promise, changes);
   };
   const invalidateCatalogSources = (sourceIds: readonly string[], ctx: ExtensionContext) => {
@@ -1600,60 +1578,9 @@ export default async function contextBroker(pi: ExtensionAPI): Promise<void> {
     for (const id of sourceIds) sourceChanges.set(id, refreshGeneration);
     for (const cwd of new Set([...dollarRegistryByCwd.keys(), catalogCwd(ctx.cwd ?? process.cwd())])) {
       dollarRegistryByCwd.delete(cwd);
-      notionRefresh.delete(cwd);
-      notionRetryAt.delete(cwd);
     }
   };
-  const refreshCatalog = async (cwd: string, current: DiscoveryResult, ctx?: ExtensionContext): Promise<DiscoveryResult> => {
-    ctx = librarySelection.capture(ctx ?? { cwd });
-    const key = catalogKey(cwd, ctx);
-    const source = (await librarySelection.identity(ctx))?.source;
-    const sourceIds = source && !source.discovery?.offline ? [source.id] : [];
-    let pending = notionRefresh.get(key);
-    if (!pending) {
-      const generation = refreshGeneration;
-      const ownerMenu = menuGeneration;
-      const selectedContext = ctx;
-      const changes = unseenChanges(key);
-      pending = ownCatalog(async signal => {
-        try {
-          const next = await buildDiscoveryRegistry(await librarySelection.config(selectedContext), cwd, { paths, signal, refreshSourceIds: [...changes.keys()], directorySelections: notionDirectorySelections(await directoryConfig(selectedContext), selectedContext),
-            onCatalogSettled: catalogCompletionNotification(selectedContext, { menu: ownerMenu, refresh: generation }) });
-          if (generation !== refreshGeneration) return await getCatalog(cwd, selectedContext);
-          pairedCatalogGenerations.set(next, { menu: ownerMenu, refresh: generation });
-          const failed = next.failures.some((failure) => failure.blocking !== false && sourceIds.includes(failure.sourceId));
-          const unsafe = next.failures.some(failure => sourceIds.includes(failure.sourceId) && ["AUTH_REQUIRED", "ACCESS_DENIED", "CACHE_SCOPE_UNAVAILABLE", "SOURCE_IDENTITY_MISMATCH"].includes(failure.code));
-          const published = failed && !unsafe && current.records.some((record) => record.source === "notion")
-            ? { records: current.records, failures: next.failures, lists: current.lists }
-            : next;
-          const stillStale = notionCatalogAction({
-            offline: false,
-            sourceIds,
-            observations: published.lists ?? [],
-            failedSourceIds: published.failures.map((failure) => failure.sourceId),
-            now: Date.now(),
-          }) === "refresh";
-          if (failed || stillStale && !published.lists?.every(list => list.maxAgeMs === 0)) notionRetryAt.set(key, Date.now() + notionCatalogRetryGapMs);
-          else notionRetryAt.delete(key);
-          publishCatalog(key, Promise.resolve(published), changes);
-          return published;
-        } finally {
-          if (notionRefresh.get(key) === pending) notionRefresh.delete(key);
-        }
-      });
-      notionRefresh.set(key, pending);
-    }
-    return pending;
-  };
-  const currentCatalog = async (cwd = process.cwd(), ctx = menuContext): Promise<DiscoveryResult> => {
-    ctx = librarySelection.capture(ctx ?? { cwd });
-    const result = await getCatalog(cwd, ctx), key = catalogKey(cwd, ctx);
-    const source = (await librarySelection.identity(ctx))?.source;
-    const sourceIds = source && !source.discovery?.offline ? [source.id] : [];
-    const action = notionCatalogAction({ offline: false, sourceIds, observations: result.lists ?? [],
-      failedSourceIds: result.failures.map(failure => failure.sourceId), now: Date.now(), retryAt: notionRetryAt.get(key) });
-    return action === "refresh" ? refreshCatalog(catalogCwd(cwd), result, ctx) : result;
-  };
+  const currentCatalog = getCatalog;
   const defaultRecords = async (records: DiscoveryResult["records"], ctx?: ExtensionContext) => {
     const selected = await librarySelection.identity(ctx);
     return records.filter(record => record.source !== "notion" || record.sourceId === selected?.source.id);
@@ -1664,11 +1591,12 @@ export default async function contextBroker(pi: ExtensionAPI): Promise<void> {
     const selected = await librarySelection.identity(ctx);
     const records = await defaultRecords((await currentCatalog(cwd, ctx)).records, ctx);
     if (!selected || !text) return records;
-    const queries = parseInvocations(text, configuredRules(config)).filter(request => request.scope === "global" || request.scope === "catalog").map(request => request.query);
-    const requested = selected.sources.filter(source => source.id !== selected.source.id && queries.some(query => {
-      const namespace = source.namespace ?? source.id;
-      return query.includes("@") ? query.split("@").at(-1) === namespace : query.startsWith(namespace + "/");
-    }));
+    const queries = parseInvocations(text, configuredRules(config))
+      .filter(request => (request.scope === "global" || request.scope === "catalog")
+        && matchDiscoveryRecord(request.query, records, true).reason === "not-found")
+      .map(request => request.query);
+    const requested = selected.sources.filter(source => queries.some(query => query.includes("@") || query.includes("/")
+      ? sourceMemberQuery(query, source) !== undefined : source.id === selected.source.id));
     if (!requested.length) return records;
     const context = libraryContext(ctx)!;
     let catalogs = explicitCatalogs.get(context);
@@ -1683,16 +1611,16 @@ export default async function contextBroker(pi: ExtensionAPI): Promise<void> {
       return pending;
     }));
     signal?.throwIfAborted();
-    // Foreign directories belong only to this accepted invocation. They never
-    // publish into the default menu, Profile or native metadata.
-    return [...records, ...results.flatMap(result => result.records)];
+    // Explicit discovery includes non-Default records in the selected Library.
+    // Its results belong to this invocation; V alone owns native registration.
+    const existing = new Set(records.map(recordIdentity));
+    return [...records, ...results.flatMap(result => result.records).filter(record => !existing.has(recordIdentity(record)))];
   };
   const submissionRegistry = (ctx: ExtensionContext, text: string, accepted: ReadonlyMap<string, DiscoveryRecord>, signal?: AbortSignal) =>
     parseInvocations(text, configuredRules(config)).some(request => request.scope !== "configured" && !accepted.has(request.query))
       ? getDollarRegistry(ctx.cwd, ctx, text, signal) : Promise.resolve([]);
   async function materializationReceived(result: SourceMaterializationReceipt, source: Extract<SourceConfig, { type: "notion" }>, receipt: InputReceipt, ctx: ExtensionContext, signal?: AbortSignal, preparation?: SourcePreparationScope): Promise<void> {
     invalidateCatalogSources([source.id], ctx);
-    sourceRuntime.forgetSources([source.id]);
     if (result.status === "ready" || result.status === "already_ready") {
       const ids = materializedInputs.get(receipt) ?? new Set<string>();
       for (const record of result.records) ids.add(JSON.stringify([source.id, result.scope, record.id]));
@@ -1711,39 +1639,10 @@ export default async function contextBroker(pi: ExtensionAPI): Promise<void> {
       target: result.target, authorization_root: result.authorization_root, affected_skill_ids: result.affected_skill_ids, source_revisions: result.source_revisions, effects: result.effects,
     });
     if ((result.status !== "ready" && result.status !== "already_ready") || !inputReceiptIsCurrent(receipt, ctx, signal)) return;
-    const selectedContext = librarySelection.capture(ctx), cwd = catalogCwd(ctx.cwd ?? process.cwd());
-    const selected = await librarySelection.identity(selectedContext);
-    const isDefault = selected?.source.id === source.id && selected.root === result.library_id;
-    // Management retires the SDK's persistent catalog. Its receipt contains only
-    // the materialized closure, so rebuild the actual complete catalog before
-    // the accepted input may consume and finish. This also serves the next PID.
-    for (;;) {
-      const generation = { menu: menuGeneration, refresh: refreshGeneration };
-      const sourceVersion = sourceChanges.get(source.id)!;
-      const next = await ownCatalog(async owned => {
-        if (!inputReceiptIsCurrent(receipt, ctx, owned)) throw new SourceError("SOURCE_CANCELLED", source.id);
-        return isDefault
-          ? buildDiscoveryRegistry(await librarySelection.config(selectedContext), cwd, { paths, signal: owned, refreshSourceIds: [source.id],
-            directorySelections: notionDirectorySelections({ sources: [source] }, selectedContext),
-            onCatalogSettled: catalogCompletionNotification(selectedContext, generation) })
-          : discoverSourceCatalog({ sources: [source] }, cwd, { signal: owned, refresh: true });
-      }, signal).finally(() => preparation?.checkpoint());
-      if (!inputReceiptIsCurrent(receipt, ctx, signal)) throw new SourceError("SOURCE_CANCELLED", source.id);
-      // A metadata refresh does not cancel an accepted turn or retarget its
-      // Library. Reobserve this Source if its metadata generation moved.
-      if (sourceChanges.get(source.id) !== sourceVersion) continue;
-      const failed = next.failures.find(failure => failure.sourceId === source.id);
-      if (failed) throw new SourceError(failed.code, source.id);
-      const observations = next.lists?.filter(list => list.sourceId === source.id) ?? [];
-      if (observations.length !== 1 || observations[0]!.exhaustive !== true || observations[0]!.stale === true)
-        throw new SourceError("CATALOG_INCOMPLETE", source.id);
-      if (observations[0]!.scope !== result.scope) throw new SourceError("SOURCE_IDENTITY_MISMATCH", source.id);
-      if (isDefault) {
-        pairedCatalogGenerations.set(next, generation);
-        await publishCatalog(catalogKey(cwd, selectedContext), Promise.resolve(next), new Map([[source.id, sourceVersion]]));
-      }
-      return;
-    }
+    await syncNotionSource(source, ctx.cwd ?? process.cwd(), signal).finally(() => preparation?.checkpoint());
+    if (!inputReceiptIsCurrent(receipt, ctx, signal)) throw new SourceError("SOURCE_CANCELLED", source.id);
+    invalidateCatalogSources([source.id], ctx);
+    if (completionOwner) await readMenuCache(completionOwner, "refresh");
   }
   async function memberRecord(member: SourceMemberCandidate, source: Extract<SourceConfig, { type: "notion" }>,
     record: ContentRecord, query: string, ctx: ExtensionContext, signal?: AbortSignal): Promise<SkillRecord> {
@@ -1805,13 +1704,13 @@ export default async function contextBroker(pi: ExtensionAPI): Promise<void> {
       try { owner.ui?.notify?.(message, "warning"); } catch { /* A warning cannot own background work. */ }
     }
   };
-  const readMenuCache = async (owner: MenuOwner, phase: "cache" | "refresh", source?: Extract<SourceConfig, { type: "notion" }>) => {
+  const readMenuCache = async (owner: MenuOwner, phase: "cache" | "refresh") => {
     const ticket = owner.snapshot.begin(phase);
     try {
       await ownCatalog(async signal => {
         await librarySelection.identity(owner.ctx);
         if (!menuIsCurrent(owner)) return;
-        const selected = source ?? libraryContext(owner.ctx)?.local()?.source;
+        const selected = libraryContext(owner.ctx)?.local()?.source;
         if (!selected || selected.library !== libraryContext(owner.ctx)?.local()?.root) return;
         const value = await readNotionCandidateSnapshot(selected, owner.cwd, signal);
         if (!menuIsCurrent(owner)) return;
@@ -1820,15 +1719,6 @@ export default async function contextBroker(pi: ExtensionAPI): Promise<void> {
       });
     } catch (error) { menuWarning(owner, error); }
   };
-  const catalogCompletionNotification = (ctx: ExtensionContext, generation: { menu: number; refresh: number }) =>
-    (source: Extract<SourceConfig, { type: "notion" }>) => {
-      const owner = completionOwner;
-      if (!owner || !menuIsCurrent(owner) || generation.menu !== menuGeneration || generation.refresh !== refreshGeneration
-        || libraryContext(ctx) !== libraryContext(owner.ctx)) return;
-      // This fires before host stub/View projections. Cache publication is its own
-      // local operation and never borrows the full metadata consumer's authority.
-      void readMenuCache(owner, "refresh", source);
-    };
   const localMenus = new Map<string, Promise<DiscoveryRecord[]>>();
   const refreshMenu = (owner: MenuOwner) => {
     if (!menuIsCurrent(owner)) return;
@@ -1865,8 +1755,7 @@ export default async function contextBroker(pi: ExtensionAPI): Promise<void> {
       if (menuIsCurrent(owner)) owner.snapshot.local(records.map(localCompletionCandidate));
     }).catch(error => menuWarning(owner, error));
     void readMenuCache(owner, "cache");
-    // Background discovery retains the existing combined Catalog/Default View
-    // query. No completion request waits for root validation or projections.
+    // Completion refresh observes local snapshots only; the service owns remote progress.
     if (online) refreshMenu(owner);
   };
   const retireMenuContext = () => {
@@ -1874,6 +1763,11 @@ export default async function contextBroker(pi: ExtensionAPI): Promise<void> {
     completionOwner?.snapshot.retire(); completionOwner = undefined; notifyCompletion();
   };
   pi.on("session_shutdown", retireMenuContext);
+  // These events confirm a real branch/session replacement. A rejected before
+  // hook or an activity continuation never releases the current references.
+  for (const event of ["session_switch", "session_branch", "session_tree"] as const) pi.on(event, async () => {
+    await releaseNotionConsumers();
+  });
   for (const event of ["session_switch", "session_branch", "session_tree"] as const) pi.on(event, (_event, ctx) => {
     menuGeneration++; activateMenu(ctx);
   });
@@ -1913,15 +1807,15 @@ export default async function contextBroker(pi: ExtensionAPI): Promise<void> {
     finalRequests,
     librarySelection,
     metadataInvalidated: ctx => unseenChanges(catalogKey(ctx.cwd ?? process.cwd(), ctx)).size > 0,
-    contentSearch: (input, sourceId, ctx, operation) => sourceRuntime.foreground(async () => {
+    contentSearch: async (input, sourceId, ctx, operation) => {
       const source = normalizeSources(config.sources)?.find(source => source.id === sourceId && source.type === "notion" && source.enabled !== false);
       if (!source || source.type !== "notion") throw new SourceError("SOURCE_UNAVAILABLE", sourceId);
       const bound = (await librarySelection.sources(ctx)).find(value => value.id === source.id);
       if (!bound) throw new SourceError("SOURCE_UNAVAILABLE", sourceId);
       return searchNotionContent(input, bound, ctx.cwd ?? process.cwd(), operation);
-    }),
+    },
     getRecords: (ctx, signal, refreshSourceIds, sourceId) => ownCatalog(async owned => {
-      // Pi supplies persisted View selection at session_start. Do not start a
+      // Pi supplies its session Library selection at session_start. Do not start a
       // context-free discovery that the first session immediately cancels.
       if (paths.host === "pi" && adapter.metadataDiscovery === "deferred" && ctx === undefined) return { records: [], failures: [] };
       ctx = librarySelection.capture(ctx);
@@ -1933,20 +1827,14 @@ export default async function contextBroker(pi: ExtensionAPI): Promise<void> {
       if (refreshSourceIds?.length) invalidateCatalogSources(refreshSourceIds, ctx ?? {});
       for (;;) {
         const requestedGeneration = refreshGeneration;
-        const result = await currentCatalog(ctx?.cwd, ctx);
-        owned.throwIfAborted();
-        if (requestedGeneration !== refreshGeneration) continue;
-        // Handoff only to this discovery generation. Cancelled consumers cannot
-        // consume a paired View that belongs to the current discovery request.
-        const directories = result.directories;
-        delete result.directories;
-        const pairedGeneration = pairedCatalogGenerations.get(result);
-        pairedCatalogGenerations.delete(result);
-        const paired = pairedGeneration?.menu === menuGeneration && pairedGeneration.refresh === refreshGeneration ? directories : undefined;
-        const next = await resolveViewDiscovery(await directoryConfig(ctx), { records: result.records.filter((record): record is SkillRecord => Boolean(record.sourceId)), failures: result.failures, lists: result.lists }, ctx, owned, paired,
-          pairedGeneration?.menu === menuGeneration && pairedGeneration.refresh === refreshGeneration && pairedGeneration.forceViewRefresh === true);
-        owned.throwIfAborted();
-        if (requestedGeneration === refreshGeneration) return next;
+        const result = await buildDiscoveryRegistry(await librarySelection.config(ctx), ctx.cwd, { paths, signal: owned, local: true, reserveLocalView: true });
+        if (owned.aborted || requestedGeneration !== refreshGeneration) {
+          await Promise.all((result.localLeases ?? []).map(lease => lease.release()));
+          owned.throwIfAborted();
+          continue;
+        }
+        if (requestedGeneration === refreshGeneration) return { ...result,
+          records: result.records.filter((record): record is SkillRecord => Boolean(record.sourceId)) };
       }
     }, signal),
     lookupReference: (ctx, signal) => ownCatalog(async owned => {
@@ -1962,11 +1850,11 @@ export default async function contextBroker(pi: ExtensionAPI): Promise<void> {
       const selected = exactLibrary === undefined && sourceId === undefined ? (await librarySelection.identity(ctx))?.source.id : sourceId;
       return resolveNotionReference(ref, sources.filter(source => selected === undefined || source.id === selected), ctx.cwd ?? process.cwd(), { signal: owned, refresh });
     }, signal),
-    resolveRelativeReference: (record, from, path, ctx, signal, policy) => sourceRuntime.foreground(async () => {
+    resolveRelativeReference: async (record, from, path, ctx, signal, policy) => {
       const source = normalizeSources(config.sources)?.find(source => source.id === record.sourceId && source.type === "notion" && source.enabled !== false);
       if (!source || source.type !== "notion") throw new SourceError("SOURCE_UNAVAILABLE", record.sourceId ?? "notion");
       return resolveNotionRelativeReference(record, from, path, bindNotionSource(source, record), ctx.cwd ?? process.cwd(), signal, policy);
-    }),
+    },
     resolveCurrentRoot: (record, ctx, signal) => ownCatalog(owned => {
       const source = normalizeSources(config.sources)?.find(source => source.id === record.sourceId && source.type === "notion" && source.enabled !== false);
       if (!source || source.type !== "notion" || !record.id) throw new SourceError("SOURCE_UNAVAILABLE", record.sourceId ?? "notion");
@@ -1974,26 +1862,24 @@ export default async function contextBroker(pi: ExtensionAPI): Promise<void> {
       // carrying a historical path or immutable snapshot into the request.
       return resolveNotionReferenceInSource(record.id, bindNotionSource(source, record), ctx.cwd ?? process.cwd(), { signal: owned, refresh: true });
     }, signal),
-    loadRecord: (record, signal, snapshotId, policy) => snapshotId || policy
-      ? sourceRuntime.foreground(() => loadSourceSkill(record, config, undefined, { signal, snapshotId, ...policy }))
-      : sourceRuntime.load(record, signal),
-    loadResource: (record, path, ctx, signal, policy) => sourceRuntime.foreground(async () => {
+    loadRecord: (record, signal, snapshotId, policy) => loadSourceSkill(record, config, undefined, { signal, snapshotId, ...policy }),
+    loadResource: async (record, path, ctx, signal, policy) => {
       const source = normalizeSources(config.sources)?.find(source => source.id === record.sourceId && source.type === "notion" && source.enabled !== false);
       if (!source || source.type !== "notion") throw new SourceError("SOURCE_UNAVAILABLE", record.sourceId ?? "notion");
       return loadNotionResource(record, path, bindNotionSource(source, record), ctx.cwd ?? process.cwd(), signal, policy);
-    }),
-    readResources: (record, refs, budget, ctx, signal, policy) => sourceRuntime.foreground(async () => {
+    },
+    readResources: async (record, refs, budget, ctx, signal, policy) => {
       const source = normalizeSources(config.sources)?.find(source => source.id === record.sourceId && source.type === "notion" && source.enabled !== false);
       if (paths.host !== "pi" || !source || source.type !== "notion") throw new SourceError("SOURCE_RESOURCE_BATCH_UNAVAILABLE", record.sourceId ?? "notion");
       return readNotionResources(record, refs, budget, bindNotionSource(source, record), ctx.cwd ?? process.cwd(), signal, policy);
-    }),
-    readFixedResource: (record, ref, ctx, signal, policy) => sourceRuntime.foreground(async () => {
+    },
+    readFixedResource: async (record, ref, ctx, signal, policy) => {
       if (paths.host !== "pi") return undefined;
       const source = normalizeSources(config.sources)?.find(source => source.id === record.sourceId && source.type === "notion" && source.enabled !== false);
       if (!source || source.type !== "notion") throw new SourceError("SOURCE_UNAVAILABLE", record.sourceId ?? "notion");
       return readFixedNotionResource(record, ref, bindNotionSource(source, record), ctx.cwd ?? process.cwd(), signal, policy);
-    }),
-    prepareGraph: (records, ctx, signal, purpose, pins, pendingBindings, mode, policy, authority) => sourceRuntime.foreground(async () => {
+    },
+    prepareGraph: async (records, ctx, signal, purpose, pins, pendingBindings, mode, policy, authority) => {
       const groups = new Map<string, SkillRecord[]>();
       for (const record of records) {
         if (!record.sourceId || record.locator?.type !== "shared_skill" || !record.sourceScope) throw new SourceError("SOURCE_IDENTITY_MISMATCH", "selection");
@@ -2080,12 +1966,29 @@ export default async function contextBroker(pi: ExtensionAPI): Promise<void> {
         }
       }
       return prepared;
-    }),
+    },
     persistGraphs: (graphs, ctx, mode) => persistSessionSelection(pi, ctx, graphs, mode),
     sessionGraph: ctx => exportSessionSelection(ctx, projectSelectedSourceMessages(messagesFromActiveSessionContext(ctx), sessionSelection(ctx))),
     projectContext: (messages, ctx, pending) => projectSelectedSourceMessages(messages, paths.host === "pi" ? activeSelection(ctx, pending) : sessionSelection(ctx)),
     restoreActive: paths.host === "pi" ? createActiveSourceRestorer({
       assertAvailable: record => host.assertCanRestore(record),
+      retain: async (members, ctx, signal) => {
+        const groups = new Map<string, SkillRecord[]>();
+        for (const member of members) {
+          const record = member.record;
+          if (record.source !== "notion") continue;
+          const key = JSON.stringify([record.sourceId, record.sourceScope,
+            record.locator?.type === "shared_skill" ? record.locator.library_id : undefined]);
+          groups.set(key, [...groups.get(key) ?? [], record]);
+        }
+        for (const records of groups.values()) {
+          checkPreparationSignal(signal);
+          const first = records[0]!, sourceId = first.sourceId!;
+          const source = normalizeSources(config.sources)?.find(value => value.id === sourceId && value.type === "notion" && value.enabled !== false);
+          if (!source || source.type !== "notion") throw new SourceError("SOURCE_UNAVAILABLE", sourceId);
+          await retainNotionSkills(records, bindNotionSource(source, first), ctx.cwd ?? process.cwd(), signal);
+        }
+      },
       load: (members, missing, ctx, signal) => host.withFixedRestoration(members.map(source => source.record), signal, async current => {
         const restored: SkillRecord[] = [], groups = new Map<string, typeof missing>();
         for (const source of missing) {
@@ -2102,11 +2005,11 @@ export default async function contextBroker(pi: ExtensionAPI): Promise<void> {
           const fixed = members.filter(value => value.record.sourceId === sourceId && value.record.sourceScope === first.record.sourceScope);
           // Inspect only the missing fixed nodes, with the original complete
           // vector. Never traverse newly changed Required edges or activate this graph.
-          const compiled = await sourceRuntime.foreground(() => prepareNotionSkills(group.map(value => value.record), bindNotionSource(source, first.record), ctx.cwd ?? process.cwd(), {
+          const compiled = await prepareNotionSkills(group.map(value => value.record), bindNotionSource(source, first.record), ctx.cwd ?? process.cwd(), {
             purpose: "inspect", signal: current,
             rootPins: new Map(fixed.map(value => [value.record.id!, value.snapshotId])),
             sessionBindings: fixed.map(value => value.record.preparationBinding!),
-          }));
+          });
           checkPreparationSignal(current);
           restored.push(...compiled.records);
         }
@@ -2127,14 +2030,11 @@ export default async function contextBroker(pi: ExtensionAPI): Promise<void> {
       return selection.scopes.has(record.sourceScope) ? selectedBinding(selection, record)
         : sessionSourceBindings(messagesFromActiveSessionContext(ctx), record.sourceScope).find(binding => binding.record.id === record.id);
     },
-    onMetadata: records => sourceRuntime.prefetch(selectPrefetchPlans(records, normalizeSources(config.sources))),
+    onMetadata: () => { if (completionOwner) void readMenuCache(completionOwner, "refresh"); },
     needsPreflightPrompt: text => parseInvocations(text, configuredRules(config)).length > 0,
     onInputReceipt: receipt => {
       acceptedSelections.capture(receipt,
         parseInvocations(receipt.event.text ?? "", configuredRules(config)).filter(request => request.scope === "global").map(request => request.query));
-    },
-    onPreparation: () => {
-      sourceRuntime.pausePrefetch("foreground");
     },
     buildPreparedPrompt: async (text, ctx, signal, prepared, receipt) => {
       const accepted = await submissionRecords(receipt, signal);
@@ -2201,10 +2101,13 @@ export default async function contextBroker(pi: ExtensionAPI): Promise<void> {
         return source?.type === "notion" && record.locator?.type === "shared_skill" && source.library === record.locator.library_id;
       }) : []);
     },
-    changed(sourceIds, ctx) {
+    async changed(sourceIds, ctx, acceptedSources) {
+      const targets = acceptedSources.filter(source => sourceIds.includes(source.id));
+      const settled = await Promise.allSettled(targets.map(source => syncNotionSource(source, ctx.cwd ?? process.cwd(), ctx.signal)));
       invalidateCatalogSources(sourceIds, ctx);
-      sourceRuntime.forgetSources(sourceIds);
       if (completionOwner) refreshMenu(completionOwner);
+      if (settled.some(result => result.status === "rejected"))
+        ctx.ui?.notify?.("The management write completed, but the consumption service has not accepted its synchronization request. Start the paired service and run /context-broker refresh.", "warning");
     },
   });
   installSkillGuidance(pi, config, paths, ctx => {
@@ -2214,32 +2117,30 @@ export default async function contextBroker(pi: ExtensionAPI): Promise<void> {
   });
   // Host metadata generations must retire before cancelled source promises
   // settle, so no late failure can notify or publish into the closed session.
-  pi.on("session_shutdown", () => {
+  pi.on("session_shutdown", async () => {
     refreshGeneration++;
     catalogOwner.abort();
     dollarRegistryByCwd.clear();
-    notionRefresh.clear();
-    notionRetryAt.clear();
     // Cancellation and publication fences already retire every catalog owner.
     // A producer that ignores AbortSignal must not hold the user's shutdown.
+    await releaseNotionConsumers();
   });
   const refresh = async (ctx: ExtensionContext) => {
     const selectedGeneration = ++refreshGeneration;
-    const ownerMenu = ++menuGeneration;
-    host.invalidate();
-    sourceRuntime.invalidate();
+    ++menuGeneration;
     registryPromise = buildRegistry(config, paths);
     localMenus.clear();
     librarySelection.invalidate();
     ctx = librarySelection.capture(ctx);
     activateMenu(ctx, false);
-    const result = await ownCatalog(async signal => buildDiscoveryRegistry(await librarySelection.config(ctx), ctx.cwd, { refresh: true, paths, signal,
-      directorySelections: notionDirectorySelections(await directoryConfig(ctx), ctx),
-      onCatalogSettled: catalogCompletionNotification(ctx, { menu: menuGeneration, refresh: selectedGeneration }) }));
+    const result = await ownCatalog(async signal => {
+      const selected = await librarySelection.config(ctx);
+      await Promise.all((selected.sources ?? []).filter((source): source is Extract<SourceConfig, { type: "notion" }> => source.type === "notion" && source.enabled !== false)
+        .map(source => syncNotionSource(source, ctx.cwd ?? process.cwd(), signal)));
+      return buildDiscoveryRegistry(selected, ctx.cwd, { refresh: true, paths, signal, local: true });
+    });
     if (selectedGeneration !== refreshGeneration) return;
-    pairedCatalogGenerations.set(result, { menu: ownerMenu, refresh: selectedGeneration, forceViewRefresh: true });
     dollarRegistryByCwd.clear();
-    notionRetryAt.delete(catalogKey(ctx.cwd ?? process.cwd(), ctx));
     publishCatalog(catalogKey(ctx.cwd ?? process.cwd(), ctx), Promise.resolve(result), new Map(sourceChanges));
     await host.refresh(ctx);
   };
@@ -2281,18 +2182,12 @@ export default async function contextBroker(pi: ExtensionAPI): Promise<void> {
     await host.refresh(ctx, { preserveTurn: true });
   };
   const libraryCommand = createLibraryCommand(pi, librarySelection, refreshSelection);
-  const viewCommand = createViewCommands(pi, config, refreshSelection, () => host.viewStatus(), librarySelection);
   const command = {
     description: "Inspect context-broker discovery records, routers, catalogs, and config health",
     getArgumentCompletions: contextBrokerCommandCompletions,
     handler: async (args: string, ctx: ExtensionContext) => {
       if (await handleSourceConnection(args, ctx)) return;
       if (await libraryCommand(args, ctx)) return;
-      if (await viewCommand(args, ctx)) return;
-      if (args.trim() === "sources") {
-        ctx.ui?.notify?.(`context-broker sources: ${JSON.stringify({ prefetch: sourceRuntime.diagnostics() })}`, "info");
-        return;
-      }
       if (args.trim() === "request") {
         ctx.ui?.notify?.(formatFinalRequestDiagnostic(finalRequests), "info");
         return;

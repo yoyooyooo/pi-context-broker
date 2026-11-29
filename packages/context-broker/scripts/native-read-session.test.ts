@@ -5,10 +5,10 @@ import { mkdtemp, mkdir, realpath, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { parseNativeReference } from "../src/native-reference";
-import { deduplicateSourceReads, nativeReadReceipt, nativeReadSnapshot, sessionSourceSnapshot, sourceDeliveryReceipt, sourceMessageText, sessionSourceBindings, projectSelectedSourceMessages } from "../src/session-source-snapshot";
+import { deduplicateSourceReads, nativeReadReceipt, nativeReadSnapshot, sessionSourceSnapshot, sourceDeliveryReceipt, sourceMessageText, sessionSourceBindings, projectSelectedSourceMessages, contextSourceIdentities } from "../src/session-source-snapshot";
 import { hasLoadedSkill } from "../src/index";
 import { installHostSkills } from "../src/host-skills";
-import { createPiHostAdapter } from "../src/pi-host-adapter";
+import { createPiHostAdapter } from "./fixtures/pi-host";
 import { recordIdentity } from "../src/discovery-records";
 import { compileResourceRead } from "../src/resource-read-projection";
 import { SourceError, SourceReferenceAmbiguity } from "../src/notion-source";
@@ -16,7 +16,7 @@ import { noConsumptionWrites, unknownConsumptionEffects, type ConsumptionEffects
 import type { ReadDisplaySnapshot } from "../src/read-display";
 import type { AgentMessage, ExtensionAPI, ExtensionContext, SessionEntry, SkillRecord } from "../src/types";
 const a = "s_" + "a".repeat(64), b = "s_" + "b".repeat(64);
-const record = { kind: "skill", sourceId: "notion", sourceScope: "scope", source: "notion", id: "skill://skill?library=93a845c1-6c12-5b02-b395-ecf819622e7f", name: "example", token: "notion/example", path: "/immutable/SKILL.md", metadataIndexPath: "/metadata/SKILL.md", description: "Example", aliases: [], normalizedName: "example", normalizedDescription: "example", normalizedAliases: [], autoloadEnabled: false, body: "---\nname: example\n---\nExact native instructions.\n", snapshotId: a, locator: { type: "shared_skill", library_id: "93a845c1-6c12-5b02-b395-ecf819622e7f", skill_id: "skill", page_id: "p", database_id: "d", data_source_id: "ds" } } satisfies SkillRecord;
+const record = { kind: "skill", sourceId: "notion", sourceScope: "scope", source: "notion", id: "skill://skill?library=93a845c1-6c12-5b02-b395-ecf819622e7f", name: "example", token: "notion/example", path: "/immutable/SKILL.md", description: "Example", aliases: [], normalizedName: "example", normalizedDescription: "example", normalizedAliases: [], autoloadEnabled: false, body: "---\nname: example\n---\nExact native instructions.\n", snapshotId: a, locator: { type: "shared_skill", library_id: "93a845c1-6c12-5b02-b395-ecf819622e7f", skill_id: "skill", page_id: "p", database_id: "d", data_source_id: "ds" } } satisfies SkillRecord;
 const result = (): AgentMessage => ({ role: "toolResult", toolName: "read", toolCallId: "read-1", isError: false, content: [{ type: "text", text: record.body }], details: { contextBrokerRead: nativeReadReceipt(record, "read-1", record.body) } });
 
 test("a complete successful native read counts as loaded without injecting a second body", () => {
@@ -33,6 +33,15 @@ test("partial, failed, detached, forged text and cross-scope receipts cannot sup
     details: { contextBrokerRead: { ...nativeReadReceipt(record, "read-1", record.body), toolCallId } } }], record)).toBe(false);
   expect(hasLoadedSkill([result()], { ...record, sourceScope: "other-credential" })).toBe(false);
   expect(sessionSourceSnapshot([], record)).toBeUndefined();
+});
+test("retired main receipt versions cannot establish native delivery or source ownership", () => {
+  for (const version of [1, "2", "3"]) {
+    const current = result();
+    const message = { ...current, details: { contextBrokerRead: { ...nativeReadReceipt(record, "read-1", record.body), version } } };
+    expect(hasLoadedSkill([message], record)).toBe(false);
+    expect(contextSourceIdentities([message])).toEqual([]);
+    expect(nativeReadSnapshot([message], record)).toBeUndefined();
+  }
 });
 test("v3 native receipts prove only the exact full prefix and retain the appended reference directory", () => {
   const footer = "\n<context-broker-resources>S1: complete entry; R1: guide</context-broker-resources>";
@@ -177,9 +186,10 @@ function resourceResult(toolCallId: string, { scope = "scope", id = "skill://ski
   return {
     role: "toolResult", toolName: "read", toolCallId, isError: false, content: [{ type: "text", text: body }],
     details: { contextBrokerResource: {
-      version: 1, toolCallId, id, scope, snapshot_id: snapshotId, file_id: fileId, path,
+      version: 2, toolCallId, id, scope, snapshot_id: snapshotId, file_id: fileId, path,
       ref: nativeFileRef(id, String(path), String(snapshotId)),
       bytes: Buffer.byteLength(body), sha256: createHash("sha256").update(body).digest("hex"),
+      delivery: { start: 0, end: body.length, encoding: "raw" },
       delivered_complete_text: true, loaded: false,
     } },
   } satisfies AgentMessage;
@@ -252,12 +262,13 @@ test("incomplete or mismatched resource receipts never suppress a read", () => {
     { ...second, content: "partial" }, { ...second, isError: true }, { ...second, role: "user" },
     { ...second, toolName: "other" }, { ...second, toolCallId: "different" }, { ...second, details: undefined },
     { ...second, content: [...second.content, { type: "image", data: "AA==" }] },
-    changedProof({ delivered_complete_text: false }), changedProof({ loaded: true }), changedProof({ version: 2 }),
+    changedProof({ delivered_complete_text: false }), changedProof({ loaded: true }), changedProof({ version: 1 }), changedProof({ version: "2" }),
     changedProof({ scope: "" }), changedProof({ bytes: proof.bytes + 1 }), changedProof({ sha256: "0".repeat(64) }),
     changedProof({ ref: proof.ref.replace("skill://skill/", "skill://foreign/") }),
     changedProof({ ref: proof.ref.replace(a, b) }), changedProof({ ref: proof.ref + "&file_id=foreign" }),
     changedProof({ path: "references/other.md" }),
   ];
+  expect(contextSourceIdentities([changedProof({ version: 1, delivery: undefined })])).toEqual([]);
   for (const message of invalid) {
     const messages = [first, message];
     expect(deduplicateSourceReads(messages)).toBe(messages);
@@ -326,9 +337,14 @@ test("real hook sequence marks only the completed entry result and reuses its ac
   const events = new Map<string, Array<(event: never, ctx: ExtensionContext) => unknown>>(), messages: AgentMessage[] = [], loads: Array<string | undefined> = [];
   const api = { on(name: string, listener: (event: never, ctx: ExtensionContext) => unknown) { events.set(name, [...events.get(name) ?? [], listener]); } } as ExtensionAPI;
   const ctx: ExtensionContext = { cwd: "/controlled", hasUI: false, mode: "rpc", sessionManager: { getSessionId: () => "session", getEntries: () => [], buildSessionContext: () => ({ messages }) } };
-  const metadata = { ...record, metadataIndexPath: undefined, body: undefined };
-  const host = await installHostSkills(api, { config: {}, getRecords: async () => ({ records: [metadata], failures: [] }), loadRecord: async (_r, _signal, pin) => { loads.push(pin); return record; }, isLoaded: (r) => hasLoadedSkill(messages, r), sessionSnapshot: (r) => sessionSourceSnapshot(messages, r) }, createPiHostAdapter(api));
+  const directory = await realpath(await mkdtemp(join(tmpdir(), "broker-native-entry-")));
+  const path = join(directory, "SKILL.md"); await writeFile(path, record.body);
+  const installed = { ...record, path, ref: nativeFileRef(record.id, "SKILL.md"), entrypoint: "SKILL.md",
+    local: { artifact_id: a, directory, entry_path: path } };
+  const metadata = { ...installed, body: undefined };
+  const host = await installHostSkills(api, { config: {}, getRecords: async () => ({ records: [metadata], failures: [] }), loadRecord: async (_r, _signal, pin) => { loads.push(pin); return installed; }, isLoaded: (r) => hasLoadedSkill(messages, r), sessionSnapshot: (r) => sessionSourceSnapshot(messages, r) }, createPiHostAdapter(api));
   async function emit(name: string, event: unknown) { const results=[];for (const listener of events.get(name) ?? []) results.push(await listener(event as never, ctx));return results; }
+  await emit("session_start", {});
   const input = { path: metadata.path };
   await emit("tool_call", { toolName: "read", toolCallId: "read-1", input });
   const returned = await emit("tool_result", { toolName: "read", toolCallId: "read-1", input, content: [{ type: "text", text: record.body }], isError: false, details: { original: true } });
@@ -352,7 +368,7 @@ test("cold native refs select an outside-View owner and require its exact fixed 
   await mkdir(join(root, "moved"));
   await writeFile(join(root, "SKILL.md"), record.body);
   await writeFile(join(root, "moved/resource.md"), "RESOURCE");
-  const owner: SkillRecord = { ...record, id: "skill://skill?library=93a845c1-6c12-5b02-b395-ecf819622e7f", ref: "skill://skill/SKILL.md?library=93a845c1-6c12-5b02-b395-ecf819622e7f", entrypoint: "SKILL.md", path: join(root, "SKILL.md"), metadataIndexPath: undefined, defaultDiscovery: false, fileBindings: [
+  const owner: SkillRecord = { ...record, id: "skill://skill?library=93a845c1-6c12-5b02-b395-ecf819622e7f", ref: "skill://skill/SKILL.md?library=93a845c1-6c12-5b02-b395-ecf819622e7f", entrypoint: "SKILL.md", path: join(root, "SKILL.md"), defaultDiscovery: false, fileBindings: [
     { file_id: "main", page_id: "p", path: "SKILL.md" },
     { file_id: "resource", page_id: "r", path: "moved/resource.md" },
   ] };
@@ -365,13 +381,14 @@ test("cold native refs select an outside-View owner and require its exact fixed 
     loadRecord: async (_record, _signal, pin) => { pins.push(pin); return owner; },
     loadResource: async (_record, path) => join(root, path),
   }, createPiHostAdapter(api));
+  for (const listener of events.get("session_start") ?? []) await listener({} as never, ctx);
   async function read(path: string) {
     const input = { path };
     const values = [];
     for (const listener of events.get("tool_call") ?? []) values.push(await listener({ toolName: "read", toolCallId: "exact", input } as never, ctx));
     return { input, values };
   }
-  owner.entryManifest = { version: 1, root, receipt: "fixture", manifest_id: "fixture", manifest_complete: true, local_files_ready: true, materialized_paths: ["SKILL.md", "moved/resource.md"], files: [
+  owner.entryManifest = { version: 1, root, manifest_id: "fixture", manifest_complete: true, local_files_ready: true, materialized_paths: ["SKILL.md", "moved/resource.md"], files: [
     { path: "SKILL.md", ref: nativeFileRef(owner.id, "SKILL.md", a), bytes: Buffer.byteLength(owner.body!), sha256: createHash("sha256").update(owner.body!).digest("hex") },
     { path: "moved/resource.md", ref: nativeFileRef(owner.id, "moved/resource.md", a), bytes: 8, sha256: createHash("sha256").update("RESOURCE").digest("hex") }
   ] };
@@ -392,7 +409,7 @@ test("cold native refs select an outside-View owner and require its exact fixed 
 test("precise references bypass unrelated metadata failure without an Agent list step", async () => {
   const root = await mkdtemp(join(tmpdir(), "broker-exact-lookup-"));
   await writeFile(join(root, "SKILL.md"), record.body);
-  const owner = { ...record, id: "skill://skill?library=93a845c1-6c12-5b02-b395-ecf819622e7f", ref: "skill://skill/SKILL.md?library=93a845c1-6c12-5b02-b395-ecf819622e7f", entrypoint: "SKILL.md", path: join(root, "SKILL.md"), metadataIndexPath: undefined, defaultDiscovery: false };
+  const owner = { ...record, id: "skill://skill?library=93a845c1-6c12-5b02-b395-ecf819622e7f", ref: "skill://skill/SKILL.md?library=93a845c1-6c12-5b02-b395-ecf819622e7f", entrypoint: "SKILL.md", path: join(root, "SKILL.md"), defaultDiscovery: false };
   const events = new Map<string, Array<(event: never, ctx: ExtensionContext) => unknown>>();
   const api = { on(name: string, listener: (event: never, ctx: ExtensionContext) => unknown) { events.set(name, [...events.get(name) ?? [], listener]); } } as ExtensionAPI;
   const ctx: ExtensionContext = { cwd: root, hasUI: false, mode: "rpc" };
@@ -420,7 +437,7 @@ async function logicalReferenceFixture(options: { use?: boolean; shortRefs?: boo
   await writeFile(join(root, "references/guide.md"), "Fixed historical resource.");
   const owner: SkillRecord = { ...record, name: "URI Example", alias: "uri-example", normalizedName: "uri-example",
     id: "skill://skill?library=93a845c1-6c12-5b02-b395-ecf819622e7f", ref: "skill://skill/SKILL.md?library=93a845c1-6c12-5b02-b395-ecf819622e7f", entrypoint: "SKILL.md",
-    token: "notion/uri-example", path: join(root, "SKILL.md"), metadataIndexPath: undefined, defaultDiscovery: false,
+    token: "notion/uri-example", path: join(root, "SKILL.md"), defaultDiscovery: false,
     ...(options.shortRefs ? { sourceScope: "a".repeat(64), enabled: true, default_context: false,
       locator: { type: "shared_skill" as const, library_id: "93a845c1-6c12-5b02-b395-ecf819622e7f", skill_id: "skill", page_id: "00000000-0000-4000-8000-000000000001",
         database_id: "00000000-0000-4000-8000-000000000002", data_source_id: "00000000-0000-4000-8000-000000000003" } } : {}) };
@@ -438,7 +455,7 @@ async function logicalReferenceFixture(options: { use?: boolean; shortRefs?: boo
       return { record: { ...owner, body: undefined }, ref: nativeFileRef(owner.id!, ref.path || owner.entrypoint!, ref.snapshot) };
     } };
   const host = await installHostSkills(api, {
-    config: { sources: [{ type: "notion", id: "notion", prefetch: false }] },
+    config: { sources: [{ type: "notion", id: "notion" }] },
     getRecords: async () => ({ records: [{ ...owner, body: undefined, snapshotId: undefined }], failures: [] }),
     resolveSkillReference: async (value: string, _ctx: ExtensionContext, signal?: AbortSignal, refresh?: boolean) => {
       state.calls.push(value); state.refreshes.push(refresh); return state.resolve(value, signal);
@@ -450,6 +467,7 @@ async function logicalReferenceFixture(options: { use?: boolean; shortRefs?: boo
       throw Object.assign(new Error("Controlled exact preparation boundary"), { code: "CONTROLLED_PREPARATION" });
     } } : {}),
   }, createPiHostAdapter(api));
+  for (const listener of events.get("session_start") ?? []) await listener({} as never, ctx);
   async function read(path: string) {
     const input = { path }, values: unknown[] = [];
     for (const listener of events.get("tool_call") ?? []) values.push(await listener({ toolName: "read", toolCallId: "logical", input } as never, ctx));

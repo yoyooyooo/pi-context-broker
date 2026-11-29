@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { piNativeBody, restorePiNativeBody } from "./pi-native-body";
 import { isDeepStrictEqual } from "node:util";
 import { recordIdentity } from "./discovery-records";
 import { parseNativeReference, type ExactNativeReference } from "./native-reference";
@@ -50,10 +51,16 @@ export function withoutNotionReadStatus(suffix: string, status: unknown): string
  * receipts only while the exact projected user content remains in context. */
 export function withSessionSourceReceipts(messages: AgentMessage[], entries: readonly ProjectedSessionEntry[]): AgentMessage[] {
   const userHashes = new Set(messages.filter(message => message.role === "user").map(message => hash(sourceMessageText(message.content))));
+  // Pi keeps the original before_agent_start custom message after a context
+  // edit. Its old digest no longer owns that edited user; only the committed
+  // replacement receipt may accompany the effective context.
+  const current = messages.filter(message => !(message.role === "custom" && message.customType === "context-broker"
+    && !sourceMessageText(message.content) && object(message.details) && typeof message.details.nativePromptSha256 === "string"
+    && !userHashes.has(message.details.nativePromptSha256)));
   const receipts = entries.flatMap(({ sourceEntry: entry }): AgentMessage[] => entry.type === "custom" && entry.customType === "context-broker"
     && object(entry.data) && typeof entry.data.nativePromptSha256 === "string" && userHashes.has(entry.data.nativePromptSha256)
     ? [{ role: "custom", customType: "context-broker", content: [], details: entry.data }] : []);
-  return receipts.length ? [...messages, ...receipts] : messages;
+  return receipts.length ? [...current, ...receipts] : current;
 }
 
 /** Keep the delivered text in Pi's native context so print output, compaction
@@ -66,11 +73,29 @@ export function deferredSourceEntries(entries: readonly ProjectedSessionEntry[],
   const user = target?.messages.find(message => message.role === "user");
   if (!user || user.content === undefined) return undefined;
   let content = user.content;
-  const records = deferredDeliveryRecords(withSessionSourceReceipts([user], entries));
+  const matching = entries.flatMap(entry => entry.messages).filter(message => message.role === "custom"
+    && message.customType === "context-broker" && object(message.details)
+    && message.details.nativePromptSha256 === hash(sourceMessageText(user.content)));
+  const records = deferredDeliveryRecords(withSessionSourceReceipts([user, ...matching], entries));
+  const nativeDrafts: SessionBoundaryDraft[] = [];
+  let nativeReceipt = false;
   let appended = false;
   for (const message of delivered) {
     const text = sourceMessageText(message.content);
-    if (!text) continue;
+    if (!text) {
+      if (object(message.details) && typeof message.details.nativePromptSha256 === "string") {
+        const nativePromptSha256 = message.details.nativePromptSha256;
+        const origin = entries.flatMap(entry => entry.messages).find(item => item.role === "user"
+          && hash(sourceMessageText(item.content)) === nativePromptSha256);
+        const proofs = origin ? deferredDeliveryRecords([origin, message]) : [];
+        if (proofs.length) {
+          nativeReceipt = true;
+          if (sourceMessageText(origin!.content) === sourceMessageText(user.content)) records.push(...proofs);
+          else nativeDrafts.push({ type: "custom", customType: "context-broker", data: { nativePromptSha256: message.details.nativePromptSha256, records: proofs } });
+        }
+      }
+      continue;
+    }
     content = typeof content === "string" ? content + "\n\n" + text : [...content, { type: "text", text }];
     const offset = sourceMessageText(content).length - text.length;
     for (const proof of deferredDeliveryRecords([message])) {
@@ -80,10 +105,11 @@ export function deferredSourceEntries(entries: readonly ProjectedSessionEntry[],
     }
     appended = true;
   }
-  if (!appended) return undefined;
+  if (!appended && !nativeReceipt) return undefined;
   const nativePromptSha256 = hash(sourceMessageText(content));
   return { nativePromptSha256, entries: [
-    { type: "context_edit", targetId: userEntryId, replacement: { content } },
+    ...nativeDrafts,
+    ...(appended ? [{ type: "context_edit" as const, targetId: userEntryId, replacement: { content } }] : []),
     { type: "custom", customType: "context-broker", data: { nativePromptSha256, records } },
   ] };
 }
@@ -101,18 +127,20 @@ export function nativeReadReceipt(record: SkillRecord, toolCallId: string, conte
 }
 
 /** Link the receipt to an actual complete body span in the provider-visible message. */
-export function sourceDeliveryReceipt(record: SkillRecord, content: string, encoding: "raw" | "xml" | "json" = "raw", explicitStart?: number) {
+export function sourceDeliveryReceipt(record: SkillRecord, content: string, encoding: "raw" | "xml" | "json" | "pi-native" = "raw", explicitStart?: number) {
   if (!record.sourceId || !record.body) return undefined;
   const snapshotId = snapshot(record.snapshotId) ? record.snapshotId : record.source !== "notion" ? "local_" + hash(record.body) : undefined;
   if (!snapshotId) return undefined;
-  const body = encoding === "xml" ? escaped(record.body) : encoding === "json" ? JSON.stringify(record.body).slice(1, -1) : record.body;
-  const start = explicitStart ?? content.indexOf(body);
+  const native = encoding === "pi-native" ? piNativeBody(record.body) : undefined;
+  const body = native ? native.body : encoding === "xml" ? escaped(record.body) : encoding === "json" ? JSON.stringify(record.body).slice(1, -1) : record.body;
+  const start = explicitStart ?? (native ? content.indexOf("\n\n") + 2 : content.indexOf(body));
   if (start < 0 || content.slice(start, start + body.length) !== body) return undefined;
   return {
     version: 2, identity: recordIdentity(record), contentIdentity: sourceContentIdentity(record), loaded: true,
     snapshotId, bodySha256: hash(record.body), bytes: Buffer.byteLength(record.body),
     ...(record.source === "notion" ? {} : { source: "filesystem" }),
     delivery: { start, end: start + body.length, encoding },
+    ...(native ? { nativeProjection: native.remainder } : {}),
     ...(record.preparationBinding ? { binding: record.preparationBinding } : {}),
   };
 }
@@ -120,7 +148,7 @@ export function sourceDeliveryReceipt(record: SkillRecord, content: string, enco
 function verifiedReadProof(message: AgentMessage) {
   if (message.role !== "toolResult" || message.toolName !== "read" || message.isError === true || !object(message.details)) return undefined;
   const proof = message.details.contextBrokerRead;
-  if (!object(proof) || proof.loaded === false || ![1, 2, 3].includes(Number(proof.version)) || typeof proof.identity !== "string"
+  if (!object(proof) || proof.loaded === false || proof.version !== 2 && proof.version !== 3 || typeof proof.identity !== "string"
     || typeof proof.toolCallId !== "string" || !proof.toolCallId || proof.toolCallId !== message.toolCallId || !snapshot(proof.snapshotId)
     || proof.purpose !== undefined && proof.purpose !== "inspect") return undefined;
   const text = sourceMessageText(message.content);
@@ -144,7 +172,7 @@ function verifiedResourceReadProof(message: AgentMessage) {
   if (message.role !== "toolResult" || message.toolName !== "read" || message.isError === true || !object(message.details)
     || Array.isArray(message.content) && message.content.some(part => part.type !== "text")) return undefined;
   const proof = message.details.contextBrokerResource;
-  if (!object(proof) || ![1, 2].includes(Number(proof.version)) || proof.delivered_complete_text !== true || proof.loaded !== false
+  if (!object(proof) || proof.version !== 2 || proof.delivered_complete_text !== true || proof.loaded !== false
     || proof.purpose !== undefined && proof.purpose !== "inspect"
     || typeof proof.toolCallId !== "string" || !proof.toolCallId || proof.toolCallId !== message.toolCallId
     || typeof proof.scope !== "string" || !proof.scope || typeof proof.id !== "string" || !proof.id
@@ -156,14 +184,11 @@ function verifiedResourceReadProof(message: AgentMessage) {
       || reference.path !== proof.path) return undefined;
   } catch { return undefined; }
   const text = sourceMessageText(message.content);
-  if (proof.version === 2) {
-    const delivery = proof.delivery;
-    if (!object(delivery) || delivery.start !== 0 || delivery.encoding !== "raw" || !Number.isSafeInteger(delivery.end)
-      || Number(delivery.end) < 0 || Number(delivery.end) > text.length) return undefined;
-    const body = text.slice(0, Number(delivery.end));
-    return hash(body) === proof.sha256 && Buffer.byteLength(body) === proof.bytes ? proof : undefined;
-  }
-  return hash(text) === proof.sha256 && Buffer.byteLength(text) === proof.bytes ? proof : undefined;
+  const delivery = proof.delivery;
+  if (!object(delivery) || delivery.start !== 0 || delivery.encoding !== "raw" || !Number.isSafeInteger(delivery.end)
+    || Number(delivery.end) < 0 || Number(delivery.end) > text.length) return undefined;
+  const body = text.slice(0, Number(delivery.end));
+  return hash(body) === proof.sha256 && Buffer.byteLength(body) === proof.bytes ? proof : undefined;
 }
 
 function verifiedResourceBatchProof(message: AgentMessage) {
@@ -248,10 +273,12 @@ function injectedSnapshots(messages: readonly AgentMessage[], visit?: (proof: Re
     for (const item of Array.isArray(details.records) ? details.records : [details]) {
       if (!object(item) || item.version !== 2 || typeof item.identity !== "string" || item.loaded !== true || !deliverySnapshot(item.snapshotId, item.source) || !object(item.delivery)) continue;
       const { start, end, encoding } = item.delivery;
-      if (!Number.isSafeInteger(start) || !Number.isSafeInteger(end) || Number(start) < 0 || Number(end) <= Number(start) || Number(end) > content.length || !["raw", "xml", "json"].includes(String(encoding))) continue;
+      if (!Number.isSafeInteger(start) || !Number.isSafeInteger(end) || Number(start) < 0
+        || (encoding === "pi-native" ? Number(end) < Number(start) : Number(end) <= Number(start))
+        || Number(end) > content.length || !["raw", "xml", "json", "pi-native"].includes(String(encoding))) continue;
       const span = content.slice(Number(start), Number(end));
       let body: string;
-      try { body = encoding === "xml" ? unescaped(span) : encoding === "json" ? JSON.parse('"' + span + '"') : span; }
+      try { body = encoding === "pi-native" ? restorePiNativeBody(span, item.nativeProjection) ?? "" : encoding === "xml" ? unescaped(span) : encoding === "json" ? JSON.parse('"' + span + '"') : span; }
       catch { continue; }
       if (hash(body) === item.bodySha256 && Buffer.byteLength(body) === item.bytes) { result.push(item); visit?.(item, contentIndex, body); }
     }

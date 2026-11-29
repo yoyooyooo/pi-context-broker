@@ -142,7 +142,7 @@ test("a malformed latest selection blocks the branch until an explicit valid rep
 test("every input rereads local default while root verification and metadata keys reuse the same identity", async () => {
   let current = a, selections = 0;
   const verified: string[] = [];
-  const owner = createLibrarySelection({ sources: [{ type: "notion", id: "implicit", profile_id: "work" }] },
+  const owner = createLibrarySelection({ sources: [{ type: "notion", id: "implicit" }] },
     async options => { verified.push(options.library!); return descriptor(options.library!); },
     async options => { selections++; return options.library ?? current; });
   const first = owner.accept({ cwd: "/test" });
@@ -154,8 +154,8 @@ test("every input rereads local default while root verification and metadata key
   current = b;
   const second = owner.accept({ cwd: "/test" });
   expect((await owner.selected(second))?.library.library_id).toBe(b);
-  expect((await owner.selected(second))?.source).toMatchObject({ library: b, profile_id: "work" });
-  expect((await owner.selected(first))?.source).toMatchObject({ library: a, profile_id: "work" });
+  expect((await owner.selected(second))?.source).toMatchObject({ library: b });
+  expect((await owner.selected(first))?.source).toMatchObject({ library: a });
   expect(owner.key(second)).not.toBe(owner.key(first));
   expect(selections).toBe(3); expect(verified).toEqual([a, b]);
   expect(owner.isCurrent(first)).toBe(false);
@@ -164,9 +164,9 @@ test("every input rereads local default while root verification and metadata key
   await expect(owner.route(a, second)).rejects.toMatchObject({ code: "LIBRARY_SOURCE_UNAVAILABLE" });
 });
 
-test("an implicit Profile Source cannot choose a Library when the global default is missing", async () => {
+test("an implicit Source cannot choose a Library when the global default is missing", async () => {
   let resolutions = 0;
-  const owner = createLibrarySelection({ sources: [{ type: "notion", id: "profile", profile_id: "work" }] },
+  const owner = createLibrarySelection({ sources: [{ type: "notion", id: "implicit" }] },
     async () => { resolutions++; return descriptor(a); },
     async () => { throw Object.assign(new Error("no default"), { code: "LIBRARY_CONTEXT_REQUIRED" }); });
   await expect(owner.selected(owner.accept({}))).rejects.toMatchObject({ code: "LIBRARY_CONTEXT_REQUIRED" });

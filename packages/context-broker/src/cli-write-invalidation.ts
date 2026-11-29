@@ -513,7 +513,7 @@ export function decodeCliWriteOutput(body: string): CliOutput {
 export function installCliWriteInvalidation(api: ExtensionAPI, options: {
   sources: SourceConfig[] | ((ctx: ExtensionContext) => SourceConfig[]);
   records(ctx: ExtensionContext): SkillRecord[];
-  changed(sourceIds: string[], ctx: ExtensionContext): void;
+  changed(sourceIds: string[], ctx: ExtensionContext, acceptedSources: readonly NotionSource[]): void | Promise<void>;
 }): void {
   const sources = (ctx: ExtensionContext) => (typeof options.sources === "function" ? options.sources(ctx) : options.sources)
     .filter((source): source is NotionSource => source.type === "notion" && source.enabled !== false).map(source => ({ ...source }));
@@ -543,7 +543,7 @@ export function installCliWriteInvalidation(api: ExtensionAPI, options: {
       retain(id, { kind: "pending", command: event.input.command, invocation: call, bindings });
     }
   });
-  api.on("tool_result", (event, ctx) => {
+  api.on("tool_result", async (event, ctx) => {
     if (event.toolName !== "bash") return;
     const id = key(event.toolCallId, ctx), state = id ? calls.get(id) : undefined;
     if (!id || state?.kind !== "pending") return;
@@ -551,7 +551,7 @@ export function installCliWriteInvalidation(api: ExtensionAPI, options: {
     if (typeof event.input.command === "string" && event.input.command !== state.command) return;
     const output = decodeCliWriteOutput(text(event.content));
     const ids = affectedSources(state.invocation, output, state.bindings);
-    if (ids.length) options.changed([...new Set(ids)], ctx);
+    if (ids.length) await options.changed([...new Set(ids)], ctx, state.invocation.sources);
   });
   for (const event of ["session_shutdown", "session_switch", "session_tree", "session_branch"] as const) api.on(event, () => { calls.clear(); });
 }

@@ -31,7 +31,7 @@ try {
   const local = join(root, "local", "SKILL.md");
   await mkdir(join(root, "local"));
   await writeFile(local, "---\nname: local-helper\ndescription: protected local capability\n---\nLOCAL BODY MUST NOT ENTER INDEX\n");
-  const source = { type: "notion" as const, id: "machine-source-id", namespace: "production", cacheDir: join(root, "cache") };
+  const source = { type: "notion" as const, id: "machine-source-id", namespace: "production" };
   const secondSource = { ...source, id: "second-id", namespace: "secondary" };
   const config: ConfigFile = { skillRoots: [join(root, "local")], discoveryCatalogs: [catalog], sources: [source, secondSource] };
   const remote: CatalogRemoteReference = { type: "remote", source: { namespace: "production" }, id: initialRecords[0]!.id, locator: initialRecords[0]!.locator, ref: initialRecords[0]!.ref };
@@ -167,7 +167,7 @@ try {
   assert.throws(() => readDiscoveryCatalog(catalog, [], {}, context), /canonical unpinned/);
   assert.ok(runtime.calls.every(call => call.operation === "list" || call.operation === "consume"));
   const currentCatalog = structuredClone(runtime.state.catalog);
-  const selectedSource = { ...source, id: "runner-source", namespace: "runner", cacheDir: join(root, "runner-cache") };
+  const selectedSource = { ...source, id: "runner-source", namespace: "runner" };
   const selectedConfig = { sources: [selectedSource] };
   const libraryRoot = runtime.descriptor.library_id;
   for (const library of [libraryRoot, libraryRoot.replaceAll("-", "").toUpperCase(), "https://www.notion.so/Library-" + libraryRoot.replaceAll("-", "")]) {

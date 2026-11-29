@@ -103,7 +103,7 @@ export type NativeSkillSearchDefinition = Omit<NativeReadDefinition, "name"> & N
 export type NativeSkillPrepareDefinition = Omit<NativeReadDefinition, "name"> & NativeToolRenderers & { name: "skill_prepare" | "notion_use" };
 export type NativeSkillGraphDefinition = Omit<NativeReadDefinition, "name"> & { name: "skill_graph" | "notion_ctl" };
 type SessionBoundary = "session_before_switch" | "session_before_branch" | "session_before_tree"
-  | "session_switch" | "session_tree" | "session_branch" | "session_shutdown" | "agent_start" | "agent_end";
+  | "session_switch" | "session_tree" | "session_branch" | "session_shutdown" | "agent_start" | "agent_end" | "agent_settled";
 type ExtensionEvents = {
   session_start: { event: { type: "session_start"; reason?: string }; result: void };
   context: { event: ContextEvent; result: ContextResult };
@@ -219,6 +219,8 @@ export type ExtensionContext = {
   /** Pi's current agent-operation signal, exposed in event and tool contexts. */
   signal?: AbortSignal;
   abort?(): void;
+  isIdle?(): boolean;
+  hasPendingMessages?(): boolean;
   reload?(): Promise<void>;
   getSystemPrompt?(): string | string[];
   sessionManager?: {
@@ -320,14 +322,9 @@ export type SourceConfig = {
   | {
       type: "notion";
       library?: string;
-      default_view_id?: string;
-      profile_id?: string;
-      cacheDir?: string;
       discovery?: SourcePolicy;
       activation?: SourcePolicy;
       preparation?: import("./prepare-protocol").PreparationBudget;
-      /** Missing/boolean values keep a zero budget. Body prefetch requires an explicit bounded object. */
-      prefetch?: boolean | import("./prefetch-policy").PrefetchBudget;
       requestTimeoutMs?: number;
     }
 );
@@ -341,11 +338,6 @@ export type SourceFailure = {
   /** Partial metadata and default-View failures do not revoke exact-record access. */
   blocking?: boolean;
 };
-export type NotionView = { id: string; name: string; type: string; database_id: string; data_source_id: string; url: string };
-export type NotionViewState =
-  | { sourceId: string; origin: "session" | "configured" | "profile" | "first"; status: "ready"; view: NotionView; count: number; partial: boolean }
-  | { sourceId: string; origin: "session" | "configured" | "profile" | "first"; status: "empty" }
-  | { sourceId: string; origin: "session" | "configured" | "profile" | "first"; status: "error"; code: string };
 export type NotionListObservation = {
   sourceId: string;
   scope?: string;
@@ -356,12 +348,11 @@ export type NotionListObservation = {
   maxAgeMs?: number;
   stale?: boolean;
 };
-export type NotionDirectorySelection = { view?: string; profile?: string };
-export type NotionDirectory = SkillRecord[] & { list: NotionListObservation; failures: SourceFailure[]; view?: NotionView | null; profileId?: string };
-export type NotionDirectoryOutcome = { ok: true; value: NotionDirectory } | { ok: false; code: string };
-/** One discovery's paired result, consumed once and never persisted as a cache. */
-export type NotionDirectoryObservation = { selection: NotionDirectorySelection; outcome: NotionDirectoryOutcome };
-export type DiscoveryResult<T = DiscoveryRecord> = { records: T[]; failures: SourceFailure[]; lists?: NotionListObservation[]; views?: NotionViewState[]; directories?: Map<string, NotionDirectoryObservation> };
+export type NotionDirectory = SkillRecord[] & { list: NotionListObservation; failures: SourceFailure[] };
+export type DiscoveryResult<T = DiscoveryRecord> = {
+  localLeases?: import("./notion-sdk").LocalCatalogLease[];
+  projectionRoots?: string[];
+  revision?: string; records: T[]; failures: SourceFailure[]; lists?: NotionListObservation[] };
 
 export type ConfigFile = {
   sources?: SourceConfig[];
@@ -460,11 +451,12 @@ export type SkillRecord = SkillMetadata & {
   currentObservation?: import("./consumer-observation").CurrentEvidence;
   coverage?: unknown;
   sourceScope?: string;
-  metadataIndexPath?: string;
+  local?: import("./notion-sdk").LocalArtifact;
+  localRequires?: readonly import("./notion-sdk").LocalArtifact[];
   fileBindings?: readonly { file_id: string; page_id: string; path: string }[];
   preparationBinding?: import("./prepare-protocol").PreparationBinding;
   preparationDirectory?: import("./prepare-protocol").PreparationDirectory;
-  entryManifest?: import("./notion-entry").EntryManifest;
+  entryManifest?: import("./installed-entry").EntryManifest;
   render?: { type?: "member-index"; rules?: string[]; [key: string]: unknown };
   policy?: { memberBody?: "read-before-use"; scope?: "members-only" | "open"; prerequisites?: string[]; fallback?: string[]; [key: string]: unknown };
   members?: DiscoveryMember[];

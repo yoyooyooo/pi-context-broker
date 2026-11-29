@@ -61,7 +61,7 @@ function fixture(kind: "list" | "use", args: Record<string, unknown> = {}, chang
 }
 const record = (name = "flclash-kit", source = "daily") => ({
   kind: "skill", name, description: "配置和维护桌面宿主。\n保留完整描述。",
-  ref: "sr:C" + "d".repeat(22), source, availability: "available", in_default_view: false,
+  ref: "sr:C" + "d".repeat(22), source, availability: "available", default_context: false,
 });
 function catalog(records = [record()]) {
   return { ok: true, state: "known", count: records.length, total_count: records.length,

@@ -20,7 +20,7 @@ const { buildCliGuidance, buildInjectedPayload, installSkillGuidance } = await i
 const { installHostSkills } = await import(pathToFileURL(join(runtime.root, "src/host-skills.ts")).href);
 const { hostCliScope } = await import(pathToFileURL(join(runtime.root, "src/host-command.ts")).href);
 const { createLibrarySelection, createLibraryCommand } = await import(pathToFileURL(join(runtime.root, "src/library-selection.ts")).href);
-import { createPiHostAdapter } from "../src/pi-host-adapter";
+import { createPiHostAdapter } from "./fixtures/pi-host";
 import type { AgentMessage, ConfigFile, ContextResult, ExtensionAPI, ExtensionContext, NativeSkillGraphDefinition, SessionEntry, SkillRecord } from "../src/types";
 
 const full = ["read", "skill_search", "skill_prepare", "skill_graph", "bash"];
@@ -412,7 +412,7 @@ test("Notion source flags are scoped to native installations without rewriting s
   const original = JSON.stringify(history);
   const projected = await h.project("context", history);
   const guidance = guidanceText(projected);
-  expect(guidance).toContain("beyond the default View");
+  expect(guidance).toContain("beyond local Defaults");
   expect(guidance).toContain("Editor flags grant no permissions");
   expect(guidance).toContain("Local @Skills keep native availability");
   expect(guidance).toContain("Honor explicit source and prior choice");
@@ -492,6 +492,7 @@ async function graphHarness(settings: ConfigFile = config, known = true) {
   const emit = async (name: string, event: unknown = { type: name }) => {
     for (const handler of handlers.get(name) ?? []) { if (typeof handler !== "function") throw new Error("Invalid event handler"); await handler(event, ctx); }
   };
+  await emit("session_start");
   return { invoke, emit, command: (args: string) => command(args, ctx), deny: (root: string) => { deniedLibrary = root; },
     tools: (names: string[]) => { active = names; }, counts: () => ({ graphReads, loads, appends }) };
 }
@@ -567,11 +568,11 @@ test("ordinary accepted turns freeze CLI Library scope across a later successful
   expect(resultJson(await h.invoke({ cli_source: "beta" })).library).toBe(b);
   await h.emit("input", { source: "interactive", text: "A subsequent task." });
   expect(resultJson(await h.invoke({ cli_source: null })).library).toBe(a);
-  await h.emit("agent_end");
+  await h.emit("agent_settled");
   await h.emit("before_agent_start", { prompt: "A subsequent task." });
   await h.emit("agent_start");
   expect(resultJson(await h.invoke({ cli_source: null })).library).toBe(b);
-  await h.emit("agent_end");
+  await h.emit("agent_settled");
   h.deny(a);
   await h.command("library " + a);
   await h.emit("input", { source: "interactive", text: "Do not reuse the old write target." });

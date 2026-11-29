@@ -5,9 +5,9 @@ import * as filesystem from "node:fs/promises";
 import { mkdir, mkdtemp, readFile, readdir, realpath, stat, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join, relative } from "node:path";
-import { publishNotionEntry, materializeNotionEntryFile, materializeNotionResourceBatch } from "../src/notion-entry";
+import { adoptInstalledEntry, localArtifact, verifyInstalledFile } from "../src/installed-entry";
 import { installHostSkills } from "../src/host-skills";
-import { createPiHostAdapter } from "../src/pi-host-adapter";
+import { createPiHostAdapter } from "./fixtures/pi-host";
 import { hasLoadedSkill } from "../src/index";
 import { sessionSourceSnapshot, sourceMessageText } from "../src/session-source-snapshot";
 import { parseNativeReference } from "../src/native-reference";
@@ -16,36 +16,6 @@ import type { AgentMessage, ContentRecord, ExtensionAPI, ExtensionContext, Skill
 const hash = (value: string | Uint8Array) => createHash("sha256").update(value).digest("hex");
 const ensure = async (path: string) => { await mkdir(path, { recursive: true }); };
 
-test("binary batch projection materializes only selected bytes and reuses fixed verified paths without a main entry", async () => {
-  const f = await entry(), bytes = Buffer.from([0, 255, 1, 254, 2, 253, 3]);
-  const resource = { requested_ref: f.files[1]!.ref, ref: f.files[1]!.ref, path: "assets/data.bin", file_id: "binary",
-    bytes: bytes.length, sha256: hash(bytes), encoding: "base64" as const, content: bytes.toString("base64") };
-  const metadata = { ...f.metadata, snapshotId: f.selected.snapshotId }, cache = join(f.root, "resources-only");
-  const result = await materializeNotionResourceBatch(metadata, [resource], cache, ensure);
-  expect(result[0]?.encoding).toBe("base64");
-  const output = result[0]!.encoding === "base64" ? result[0]!.output : "";
-  expect(await readFile(output)).toEqual(bytes);
-  expect(await stat(join(dirname(output), "SKILL.md")).then(() => true, () => false)).toBe(false);
-  expect(metadata.body).toBeUndefined(); expect(metadata.entryManifest).toBeUndefined();
-  const files = await readdir(dirname(output));
-  expect(await materializeNotionResourceBatch(metadata, [resource], cache, ensure)).toEqual(result);
-  expect(await readdir(dirname(output))).toEqual(files);
-  await writeFile(output, "corrupt");
-  await expect(materializeNotionResourceBatch(metadata, [resource], cache, ensure)).rejects.toMatchObject({ code: "SOURCE_OUTPUT_CONFLICT" });
-});
-
-test("binary batch rejects invalid bytes, traversal, symlinks and cancellation without a ready result", async () => {
-  const f = await entry(), bytes = Buffer.from([0, 255]);
-  const record = { ...f.metadata, snapshotId: f.selected.snapshotId }, cache = join(f.root, "resource-errors");
-  const file = { requested_ref: f.files[1]!.ref, ref: f.files[1]!.ref, path: "data.bin", bytes: bytes.length, sha256: hash(bytes), encoding: "base64" as const, content: bytes.toString("base64") };
-  await expect(materializeNotionResourceBatch(record, [{ ...file, content: "corrupt" }], cache, ensure)).rejects.toMatchObject({ code: "SOURCE_RESPONSE_INVALID" });
-  await expect(materializeNotionResourceBatch(record, [{ ...file, path: "../outside" }], cache, ensure)).rejects.toMatchObject({ code: "SOURCE_REFERENCE_INVALID" });
-  const destination = join(cache, "scopes", record.sourceScope!, "records", hash(record.id!), "resources", record.snapshotId!, "tree", file.path);
-  await symlink(f.selected.path, destination);
-  await expect(materializeNotionResourceBatch(record, [file], cache, ensure)).rejects.toMatchObject({ code: "SOURCE_CACHE_UNSAFE" });
-  const signal = new AbortController(); signal.abort();
-  await expect(materializeNotionResourceBatch(record, [file], cache, ensure, signal.signal)).rejects.toMatchObject({ code: "SOURCE_CANCELLED" });
-});
 async function entry(nested = false, resourceHasFileId = true) {
   const root = await realpath(await mkdtemp(join(tmpdir(), "broker-entry-boundary-")));
   const id = "skill://owner?library=e7b5437d-6cd8-51fd-9db5-a13084be814d", snapshot = "s_" + hash("entry snapshot"), scope = hash("entry scope");
@@ -69,39 +39,58 @@ async function entry(nested = false, resourceHasFileId = true) {
       ...(resourceHasFileId ? [{ path: resource, file_id: "guide", page_id: "00000000-0000-4000-8000-000000000002" }] : []),
     ],
   };
-  const published = await publishNotionEntry(selected, files, join(root, "cache"), ensure);
-  return { root, main, resource, metadata, selected: published, bytes, files };
+  const directory = join(root, "core-store", "packages", snapshot);
+  await mkdir(dirname(join(directory, main)), { recursive: true });
+  await writeFile(join(directory, main), bytes.get(main)!);
+  const local = { artifact_id: snapshot, directory, entry_path: join(directory, main) };
+  const adopted = await adoptInstalledEntry(selected, local, files);
+  return { root, main, resource, metadata, selected: adopted, bytes, files, local };
 }
 
-test("corrupt and interrupted resource outputs never become ready, and a new owner can retry the exact file", async () => {
-  const f = await entry();
-  const fetch = async (file: { path: string }, output: string) => { await writeFile(output, f.bytes.get(file.path)!); };
-  const destination = join(f.selected.entryManifest!.root, f.resource);
-  await expect(materializeNotionEntryFile(f.selected, f.resource, ensure, async (_file, output) => { await writeFile(output, "corrupt"); }))
-    .rejects.toMatchObject({ code: "SOURCE_OUTPUT_CONFLICT" });
-  expect(await stat(destination).then(() => true, () => false)).toBe(false);
-  const cancelled = new AbortController();
-  await expect(materializeNotionEntryFile(f.selected, f.resource, ensure, async (file, output) => {
-    await fetch(file, output); cancelled.abort();
-  }, cancelled.signal)).rejects.toMatchObject({ code: "SOURCE_CANCELLED" });
-  expect(await stat(destination).then(() => true, () => false)).toBe(false);
-  expect(f.selected.entryManifest?.materialized_paths).toEqual([f.main]);
-  const completed = await materializeNotionEntryFile(f.selected, f.resource, ensure, fetch);
-  expect(await readFile(completed)).toEqual(f.bytes.get(f.resource)!);
-  expect(f.selected.entryManifest?.local_files_ready).toBe(true);
-  const restarted = await publishNotionEntry(f.selected, f.files, join(f.root, "cache"), ensure);
-  expect(restarted.entryManifest?.materialized_paths).toEqual([f.main]);
-  expect(restarted.entryManifest?.local_files_ready).toBe(false);
+// This controls the external core producer in host-only tests. It has no cache,
+// publication or retry algorithm; production Broker never receives a writer.
+async function installFixtureResource(record: SkillRecord, path: string, _ensure: typeof ensure,
+  produce: (file: { path: string; bytes: number; sha256: string; ref: string }, output: string) => Promise<void>, signal?: AbortSignal) {
+  const file = record.entryManifest?.files.find(file => file.path === path);
+  if (!file) throw new Error("Unexpected fixture resource");
+  const output = join(record.entryManifest!.root, path);
+  await mkdir(dirname(output), { recursive: true });
+  if (!await stat(output).then(() => true, () => false)) await produce(file, output);
+  await verifyInstalledFile(output, file, signal);
+  const paths = [...new Set([...record.entryManifest!.materialized_paths, path])];
+  record.entryManifest = { ...record.entryManifest!, materialized_paths: paths,
+    local_files_ready: record.entryManifest!.files.every(file => paths.includes(file.path)) };
+  return output;
+}
+
+test("core artifact adoption verifies exact bytes and creates no Broker tree or receipt", async () => {
+  const f = await entry(), before = await readdir(f.local.directory);
+  const value = await adoptInstalledEntry(f.selected, f.local, f.files);
+  expect(value.path).toBe(f.local.entry_path);
+  expect(await readFile(value.path)).toEqual(f.bytes.get(f.main)!);
+  expect(await readdir(f.local.directory)).toEqual(before);
+  expect(await stat(join(f.root, "cache")).then(() => true, () => false)).toBe(false);
+  expect(value.entryManifest?.materialized_paths).toEqual([f.main]);
+  await writeFile(f.local.entry_path, "corrupt");
+  await expect(adoptInstalledEntry(f.selected, f.local, f.files)).rejects.toMatchObject({ code: "SOURCE_OUTPUT_CONFLICT" });
+  expect(await readFile(f.local.entry_path, "utf8")).toBe("corrupt");
 });
 
-test("a conflicting entry manifest or foreign File ID cannot replace an immutable ready entry", async () => {
-  const f = await entry();
-  await expect(publishNotionEntry(f.selected, f.files.map(file => file.path === f.resource ? { ...file, sha256: hash("different") } : file), join(f.root, "cache"), ensure))
-    .rejects.toMatchObject({ code: "SOURCE_OUTPUT_CONFLICT" });
-  await expect(publishNotionEntry(f.selected, f.files.map(file => file.path === f.resource ? { ...file, ref: file.ref + "&file_id=foreign" } : file), join(f.root, "cache"), ensure))
-    .rejects.toMatchObject({ code: "SOURCE_REFERENCE_INVALID" });
-  expect(await readFile(f.selected.path)).toEqual(f.bytes.get(f.main)!);
-  expect(f.selected.entryManifest?.local_files_ready).toBe(false);
+test("installed adoption rejects a foreign path, symlink, missing file and cancelled read without repair", async () => {
+  for (const changed of [{ directory: "/other" }, { entry_path: "/other/SKILL.md" }, { artifact_id: "legacy" }]) {
+    const f = await entry();
+    expect(() => localArtifact({ ...f.local, ...changed }, f.main)).toThrow();
+  }
+  const f = await entry(), alias = join(f.root, "alias");
+  await symlink(f.local.directory, alias, "dir");
+  await expect(adoptInstalledEntry(f.selected, { ...f.local, directory: alias, entry_path: join(alias, f.main) }, f.files))
+    .rejects.toMatchObject({ code: "SOURCE_CACHE_UNSAFE" });
+  const missing = { ...f.local, directory: join(f.root, "missing"), entry_path: join(f.root, "missing", f.main) };
+  await expect(adoptInstalledEntry(f.selected, missing, f.files)).rejects.toBeDefined();
+  expect(await stat(missing.directory).then(() => true, () => false)).toBe(false);
+  const signal = new AbortController(); signal.abort();
+  await expect(adoptInstalledEntry(f.selected, f.local, f.files, signal.signal)).rejects.toBeDefined();
+  expect(await readFile(f.local.entry_path)).toEqual(f.bytes.get(f.main)!);
 });
 
 test("native resource tools read exact manifest paths and report materialization without claiming main delivery", async () => {
@@ -110,21 +99,20 @@ test("native resource tools read exact manifest paths and report materialization
   const api = { on(name: string, listener: (event: never, ctx: ExtensionContext) => unknown) { events.set(name, [...events.get(name) ?? [], listener]); } } as ExtensionAPI;
   const ctx: ExtensionContext = { cwd: f.root, hasUI: false, mode: "rpc" };
   const requested: string[] = [];
-  const metadata = Promise.withResolvers<{ records: SkillRecord[]; failures: [] }>();
   let mainReads = 0;
-  await installHostSkills(api, { config: {}, getRecords: async () => metadata.promise,
+  await installHostSkills(api, { config: {}, getRecords: async () => ({ records: [f.metadata], failures: [] }),
     loadRecord: async () => { mainReads++; return f.selected; },
     loadResource: async (record, path, _ctx, signal) => {
       requested.push(path);
-      return materializeNotionEntryFile(record, path, ensure, async (file, output) => { await writeFile(output, f.bytes.get(file.path)!); }, signal);
+      return installFixtureResource(record, path, ensure, async (file, output) => { await writeFile(output, f.bytes.get(file.path)!); }, signal);
     },
   }, createPiHostAdapter(api));
   const emit = async (name: string, event: unknown) => { const result = []; for (const listener of events.get(name) ?? []) result.push(await listener(event as never, ctx)); return result; };
+  await emit("session_start", {});
   const input = { path: f.files[1]!.ref };
   const pending = emit("tool_call", { toolName: "read", toolCallId: "resource", input });
   expect(mainReads).toBe(0); expect(requested).toEqual([]);
   expect(input.path).toBe(f.files[1]!.ref);
-  metadata.resolve({ records: [f.metadata], failures: [] });
   const admission = await pending;
   expect(admission, JSON.stringify(admission)).not.toContainEqual(expect.objectContaining({ block: true }));
   expect(mainReads).toBe(1);
@@ -159,7 +147,7 @@ test("a completed cold resource cannot authorize an old read after a controlled 
   await installHostSkills(api, { config: {}, getRecords: async () => ({ records: [f.metadata], failures: [] }),
     loadRecord: async () => f.selected,
     loadResource: async (record, path, _ctx, signal) => {
-      const output = await materializeNotionEntryFile(record, path, ensure, async (file, output) => { await writeFile(output, f.bytes.get(file.path)!); }, signal);
+      const output = await installFixtureResource(record, path, ensure, async (file, output) => { await writeFile(output, f.bytes.get(file.path)!); }, signal);
       completed.resolve(output);
       // The source has completed. The old host consumer still must recheck its
       // lifetime when this already completed result is admitted.
@@ -168,6 +156,7 @@ test("a completed cold resource cannot authorize an old read after a controlled 
     },
   }, createPiHostAdapter(api));
   const emit = async (name: string, event: unknown) => { const values = []; for (const listener of events.get(name) ?? []) values.push(await listener(event as never, ctx)); return values; };
+  await emit("session_start", {});
   const original = f.files[1]!.ref, input = { path: original };
   const pending = emit("tool_call", { toolName: "read", toolCallId: "old-resource", input });
   const output = await completed.promise;
@@ -209,43 +198,11 @@ for (const substituted of ["leaf", "parent"] as const) test(`resource admission 
       return destination;
     },
   }, createPiHostAdapter(api));
+  for (const listener of events.get("session_start") ?? []) await listener({} as never, ctx);
   const input = { path: f.files[1]!.ref }, admission = [];
   for (const listener of events.get("tool_call") ?? []) admission.push(await listener({ toolName: "read", toolCallId: "substitution", input } as never, ctx));
   expect(admission).toContainEqual(expect.objectContaining({ block: true, admission: expect.objectContaining({ stage: "path_validation", code: "SOURCE_REFERENCE_INVALID" }) }));
   expect(input.path).toBe(f.files[1]!.ref);
-});
-
-test("resource admission retains the verified directory path when file realpath names another hard link", async () => {
-  const f = await entry();
-  let stage = "";
-  const destination = await materializeNotionEntryFile(f.selected, f.resource, ensure, async (file, output) => {
-    stage = output;
-    await writeFile(output, f.bytes.get(file.path)!);
-  });
-  const [published, staged] = await Promise.all([stat(destination), stat(stage)]);
-  expect(published.ino).toBe(staged.ino);
-  expect(published.nlink).toBe(2);
-  const events = new Map<string, Array<(event: never, ctx: ExtensionContext) => unknown>>();
-  const api = { on(name: string, listener: (event: never, ctx: ExtensionContext) => unknown) { events.set(name, [...events.get(name) ?? [], listener]); } } as ExtensionAPI;
-  const ctx: ExtensionContext = { cwd: f.root, hasUI: false, mode: "rpc" };
-  await installHostSkills(api, { config: {}, getRecords: async () => ({ records: [f.metadata], failures: [] }),
-    loadRecord: async () => f.selected,
-    loadResource: async (record, path, _ctx, signal) => materializeNotionEntryFile(record, path, ensure,
-      async (file, output) => { await writeFile(output, f.bytes.get(file.path)!); }, signal),
-  }, createPiHostAdapter(api));
-  const originalRealpath = filesystem.realpath;
-  // macOS inode path lookup can report the other hard link. Reproduce that
-  // observed result deterministically, without requiring a runtime-specific race.
-  const lookup = spyOn(filesystem, "realpath").mockImplementation(async path => path === destination ? stage : originalRealpath(path));
-  try {
-    expect(await realpath(destination)).toBe(stage);
-    const input = { path: f.files[1]!.ref };
-    const admission = [];
-    for (const listener of events.get("tool_call") ?? []) admission.push(await listener({ toolName: "read", toolCallId: "hardlink", input } as never, ctx));
-    expect(admission, JSON.stringify(admission)).not.toContainEqual(expect.objectContaining({ block: true }));
-    expect(input.path).toBe(destination);
-    expect(await readFile(input.path)).toEqual(f.bytes.get(f.resource)!);
-  } finally { lookup.mockRestore(); }
 });
 
 for (const resourceHasFileId of [true, false]) for (const scheduling of ["sequential", "concurrent"] as const) test(`${resourceHasFileId ? "File ID" : "owner path"} ${scheduling} resource reads through an exact ref and advertised tree path deliver one provider body`, async () => {
@@ -263,11 +220,12 @@ for (const resourceHasFileId of [true, false]) for (const scheduling of ["sequen
         if (requested.length === 2) release();
         await bothEntered;
       }
-      return materializeNotionEntryFile(record, path, ensure, async (file, output) => { await writeFile(output, f.bytes.get(file.path)!); }, signal);
+      return installFixtureResource(record, path, ensure, async (file, output) => { await writeFile(output, f.bytes.get(file.path)!); }, signal);
     },
   }, createPiHostAdapter(api));
-  await host.activate(f.metadata, ctx);
   const emit = async (name: string, event: unknown) => { const values = []; for (const listener of events.get(name) ?? []) values.push(await listener(event as never, ctx)); return values; };
+  await emit("session_start", {});
+  await host.prepare(f.metadata, ctx);
   const read = async (path: string, toolCallId: string): Promise<AgentMessage> => {
     const input = { path };
     const admission = await emit("tool_call", { toolName: "read", toolCallId, input });
@@ -308,10 +266,11 @@ test("a nested main can read a sibling-directory resource from its exact immutab
     loadRecord: async () => f.selected,
     loadResource: async (record, path, _ctx, signal) => {
       requested.push(path);
-      return materializeNotionEntryFile(record, path, ensure, async (file, output) => { await writeFile(output, f.bytes.get(file.path)!); }, signal);
+      return installFixtureResource(record, path, ensure, async (file, output) => { await writeFile(output, f.bytes.get(file.path)!); }, signal);
     },
   }, createPiHostAdapter(api));
-  await host.activate(f.metadata, ctx);
+  for (const listener of events.get("session_start") ?? []) await listener({} as never, ctx);
+  await host.prepare(f.metadata, ctx);
   const input = { path: join(dirname(f.selected.path), "..", f.resource) };
   for (const listener of events.get("tool_call") ?? []) await listener({ toolName: "read", toolCallId: "sibling", input } as never, ctx);
   expect(requested).toEqual([f.resource]);
@@ -329,10 +288,11 @@ async function aliasedEntryHost() {
     loadRecord: async () => f.selected,
     loadResource: async (record, path, _ctx, signal) => {
       requested.push(path);
-      return materializeNotionEntryFile(record, path, ensure, async (file, output) => { await writeFile(output, f.bytes.get(file.path)!); }, signal);
+      return installFixtureResource(record, path, ensure, async (file, output) => { await writeFile(output, f.bytes.get(file.path)!); }, signal);
     },
   }, createPiHostAdapter(api));
-  await host.activate(f.metadata, ctx);
+  for (const listener of events.get("session_start") ?? []) await listener({} as never, ctx);
+  await host.prepare(f.metadata, ctx);
   const aliasedRoot = join(alias, relative(f.root, f.selected.entryManifest!.root));
   return { ...f, aliasedRoot, requested, async read(path: string) {
     const input = { path }, results = [];

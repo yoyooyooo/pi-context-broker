@@ -21,7 +21,7 @@ function fixture(version = "one") {
   const selected: SkillRecord = { ...metadata, body, path: "/private/cache/SKILL.md", snapshotId: snapshot, versionId: hash("version " + version),
     preparationBinding: { record, scope, snapshot_id: snapshot, version_id: hash("version " + version), body_sha256: hash(body), ref: files[0]!.ref },
     fileBindings: [{ file_id: "main", path: "SKILL.md", page_id: uuid(1) }, { file_id: "guide", path: resource, page_id: uuid(2) }],
-    entryManifest: { version: 1, root: "/private/cache", receipt: "/private/receipt", manifest_id: hash("verified fixture manifest"),
+    entryManifest: { version: 1, root: "/private/cache", manifest_id: hash("verified fixture manifest"),
       files, manifest_complete: true, local_files_ready: false, materialized_paths: ["SKILL.md"] } };
   return { record, metadata, selected, files };
 }

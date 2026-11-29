@@ -13,6 +13,77 @@ const providerUser = (text: string) => ({ role: "user", content: [
   { type: "text", text }, { type: "image_url", image_url: { url: `data:${requestImage.mimeType};base64,${requestImage.data}` } },
 ] });
 
+test("resuming valid delivered instructions retains their exact complete closure without repeating body work", async () => {
+  const h = await activeNotionSession();
+  try {
+    const graph = await h.seed(), history = JSON.stringify(h.branch);
+    await h.emit("session_switch");
+    const reserve = h.f.state.reserve; let sequence = 0;
+    const reservationsById: string[] = [];
+    h.f.state.reserve = async (input, options) => {
+      const value = await reserve(input, options);
+      if (!input.artifacts?.length) return value;
+      const reservation_id = "restored-reference-" + ++sequence;
+      reservationsById.push(reservation_id);
+      return { ...value, reservation_id };
+    };
+    const before = h.f.calls.length;
+    for (const text of ["Continue this restored task.", "Continue with the same fixed instructions."]) {
+      const turn = await h.turn(text, graph.records);
+      expect(turn.error).toBeUndefined(); expect(turn.provider).toBe(true); expect(turn.calls).toHaveLength(0);
+      for (const record of graph.records) expect(JSON.stringify(turn.payload).split(record.body!.trim())).toHaveLength(2);
+    }
+    const calls = h.f.calls.slice(before), reservations = calls.filter(call => call.operation === "local-reserve"
+      && Array.isArray(call.input && Reflect.get(call.input, "artifacts")));
+    expect(reservations).toHaveLength(2);
+    const expected = graph.records.map(record => record.snapshotId).sort();
+    for (const [index, reservation] of reservations.entries()) {
+      expect(Reflect.get(reservation.input!, "artifacts").sort()).toEqual(expected);
+      expect(calls.slice(calls.indexOf(reservation) + 1).some(call => call.operation === "local-commit"
+        && Reflect.get(call.input!, "reservation_id") === reservationsById[index])).toBe(true);
+    }
+    expect(JSON.stringify(h.branch)).toBe(history);
+  } finally { await h.close(); }
+});
+
+test("a failed restored reference withholds even valid historical body proof without selecting a newer version", async () => {
+  const h = await activeNotionSession();
+  try {
+    const graph = await h.seed(), history = JSON.stringify(h.branch), reserve = h.f.state.reserve;
+    await h.emit("session_switch");
+    h.f.state.reserve = async (input, options) => {
+      if (input.artifacts?.length) throw Object.assign(new Error("Fixed package missing"), { code: "SNAPSHOT_MISSING" });
+      return reserve(input, options);
+    };
+    const turn = await h.turn("Answer my ordinary question with the available context.", graph.records);
+    expect(turn.error).toBeUndefined(); expect(turn.provider).toBe(true); expect(turn.calls).toHaveLength(0);
+    expect(JSON.stringify(turn.messages)).toContain("SNAPSHOT_MISSING");
+    for (const record of graph.records) expect(JSON.stringify(turn.payload)).not.toContain(record.body!.trim());
+    expect(JSON.stringify(h.branch)).toBe(history);
+  } finally { await h.close(); }
+});
+
+test("a cancelled restored reference releases a late candidate without committing it", async () => {
+  const h = await activeNotionSession(), entered = Promise.withResolvers<void>(), finish = Promise.withResolvers<void>();
+  let pending: ReturnType<typeof h.turn> | undefined;
+  try {
+    const graph = await h.seed(), reserve = h.f.state.reserve;
+    h.f.state.reserve = async (input, options) => {
+      const value = await reserve(input, options);
+      if (!input.artifacts?.length) return value;
+      entered.resolve(); await finish.promise;
+      return { ...value, reservation_id: "late-restored-reference" };
+    };
+    pending = h.turn("Resume before cancellation.", graph.records);
+    await entered.promise; h.ctx.abort?.();
+    finish.resolve(); const turn = await pending;
+    await setImmediate();
+    expect(turn.provider).toBe(false);
+    const matching = h.f.calls.filter(call => call.input && Reflect.get(call.input, "reservation_id") === "late-restored-reference");
+    expect(matching.map(call => call.operation)).toEqual(["local-release"]);
+  } finally { finish.resolve(); await pending?.catch(() => undefined); await h.close(); }
+});
+
 test("restored bodies retain active task roots and the shared Required ownership after compact", async () => {
   const h = await activeNotionSession();
   try {
