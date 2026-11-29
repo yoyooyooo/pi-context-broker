@@ -217,7 +217,7 @@ node scripts/verify-pi-daily-installation.mjs candidate-run --config /absolute/c
   普通 CLI 全局配置仍须有正确的 `default_library`。
 - 从真实 package 注册读回包总数和目标 slot。`configurationSnapshot` 读取正常
   `~/.pi/agent/settings.json` 及正常 Broker source 配置，校验 slot 指向 `brokerRoot`。
-  它不接受 source override；本次 metadata 检查要求启用的 Notion source 不配置 `command`，且 prefetch 关闭。
+  它不接受 source override；启用的 Notion source 不得携带已退役的 `command`、`prefetch`、`cacheDir` 或 Default View 配置。
 - `cliRoot` 和 `brokerRoot` 必须是对应 next checkout 的 packages 路径。
   归档来自本轮配对的实际打包或安装检查。`packageClosure` 逐项比较归档成员和这些目录中的字节，
   同版本字符串不能代替。分别计算归档、`cliRoot/dist/ntn-skills.js`、
@@ -240,7 +240,7 @@ node scripts/verify-pi-daily-installation.mjs candidate-run --config /absolute/c
 上述读取受现有访问权限约束。若执行环境不允许读取日用配置，按交付合同记 `blocked`，不要换路径绕读。
 配置本身不含 token。`plan` 展示准备信息，不验证所有原件，也不证明 `run` 已成功。
 
-SDK 3 验证根结构会读取该根的直属 children。HTTP observer 仅保全 ID、parent 和分页
+SDK 4 验证根结构会读取该根的直属 children。HTTP observer 仅保全 ID、parent 和分页
 状态，独立建立 root→直属 Database→Data Source 的绑定，不保存正文或字段内容。
 `library` 操作只可读取认证、该根和这些结构描述；未完成分页、外根 child、孤立
 Data Source、任意 Skill/File blocks 或 markdown 都会失败。`list` 的数据源查询也须
@@ -306,6 +306,6 @@ T22 的本地充分负例在 daily 普通 Pi 中证明目标由原生全局发�
 
 ## 界面范围
 
-原生终端候选、Tab、光标、焦点和菜单操作必须实际驱动并观察。Pi 的 `$` 专项沿 [候选地图](dollar-completion-selection.md) 运行实 Editor 回放与当前 `scripts/pi-dollar-pty.mjs`，分别记录首次菜单、后台同屏更新、Esc、高亮身份、排队输入、网络故障及实际正文交付。受控 PTY 与每机普通安装读回各自留证，不能互相代替。旧 CLI fixture PTY 与旧 OMP/Tern daily UI 驱动已删除；OMP/Tern 产品代码保留但延期，不把一个宿主的结果替代另一个。
+原生终端候选、Tab、光标、焦点和菜单操作必须实际驱动并观察。Pi 的 `$` 专项沿 [候选地图](dollar-completion-selection.md) 运行实 Editor 回放与当前 `scripts/pi-dollar-pty.mjs`，分别记录首次菜单、服务完成后下一独立输入的接纳、原生 `/skill:` 补全、Esc、高亮身份、排队输入、网络故障及实际正文交付。受控 PTY 与每机普通安装读回各自留证，不能互相代替。旧 CLI fixture PTY 与旧 OMP/Tern daily UI 驱动已删除；OMP/Tern 产品代码保留但延期，不把一个宿主的结果替代另一个。
 
 清理仅限本轮自有进程与绝对scratch路径，经系统Trash。不要复制用户凭据、重置用户会话或以全局重装绕过身份问题。结果分别记录源码、安装、SDK/HTTP、Pi、真实Notion、模型和UI。

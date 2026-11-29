@@ -1,6 +1,6 @@
 ---
 name: verify-notion-skills-integration
-description: "验证双仓开发隔离、配对 CLI/SDK 与 Broker 的消费合同、完整目录、资源和独立安装包。修改隔离入口、Notion source、随包运行时或消费边界时使用；live Notion、真模型与两机 next 日用沿 AH-1197/AH-637/AH-1198 验收。"
+description: "验证双仓开发隔离、配对 CLI/SDK 与消费服务、本地 Default 分发、Pi 原生消费和独立安装包。修改这些边界时使用；live Notion、真模型与 Pro/Mini/imile-win 的 next 日用沿 AH-1370 验收。"
 ---
 
 # Verify Notion Skills Integration
@@ -9,6 +9,7 @@ description: "验证双仓开发隔离、配对 CLI/SDK 与 Broker 的消费合�
 
 只验证从当前 `next` 演进的单轨。开发使用隔离任务分支；正式日用使用精确 `next` 配对构建的独立安装包，不指向开发 worktree。复用现有检查和安装入口，不新增总验证 runner。
 OMP/Tern 延期；不恢复 `source.command`、CLI 正文消费、完整 export 回退或旧 snapshot reader。
+当前只有 CLI/core 的真实文件 Store。独立服务拥有远端观察与完整 Default 安装；Broker 读取本地 V，在下一独立输入前统一接纳模型目录、原生命令和补全。无 stub、Broker 私有正文缓存或 Default View owner。具体边界见 [本地分发](features/local-distribution.md)。
 [验证交接表](../../../docs/verification-routing.md) 指定 CLI 管理、消费、来源接手与 Broker 的负责人。
 本 Skill 检查跨仓消费和安装包，不复制作者操作验收。自然用户旅程、混合来源选路与日常管理闭环交给 [工作流验证 Skill](../verify-notion-agent-workflows/SKILL.md)。当前feature地图直接指向现役SDK、安装与实际Pi入口。
 
@@ -109,7 +110,7 @@ node scripts/skill-consumption-contract.mjs check-gates
 ```
 
 `CONTEXT_BROKER_GRAPH_CORE` 让完整 manifest 负例经过真实 SDK decoder；未设时会 skip，不能算通过。
-只接受 SDK v3、SKILL_REF_VERSION=2 和完整必需 capability。构建检查 runtime manifest 与实际 CLI/SDK bundle hash。
+只接受 SDK 4、Consume 2、Resource Read 2、SKILL_REF_VERSION=2 和完整必需 capability。旧组合 catalog-directory capability 已删除。构建检查 runtime manifest 与实际 CLI/SDK bundle hash。
 子进程删除 `NTN_SKILLS_DEV_ROOT`，不能赋空值；不得继承开发 shim 绕过所选包。
 
 ## 2. 按变化做当前消费检查
@@ -118,11 +119,11 @@ node scripts/skill-consumption-contract.mjs check-gates
 
 ```sh
 bun run typecheck
-bun test packages/context-broker/scripts/notion-source-sdk.test.ts packages/context-broker/scripts/shared-notion-adapter.test.ts packages/context-broker/scripts/catalog-cache.test.ts packages/context-broker/scripts/notion-entry.test.ts
+bun test packages/context-broker/scripts/notion-source-sdk.test.ts packages/context-broker/scripts/shared-notion-adapter.test.ts packages/context-broker/scripts/catalog-cache.test.ts packages/context-broker/scripts/installed-entry.test.ts
 ```
 
-核对完整分页目录、稳定 File 绑定与精确 owner/scope；目录完整不等于正文已下载或已投递。
-发现阶段只取目录，按实际选择获取完整正文/资源；不截断正文或省略文件来减少请求。
+核对显式远端查询的完整分页、稳定 File 绑定与精确 owner/scope。Default 的 V 根必须已完整安装且闭合全部 Requires；它与 provider 已投递仍是不同事实。
+非 Default 明确发现只取 metadata，按选择取得完整正文/资源。Default 的完整安装由服务执行；不截断正文或省略文件来减少请求。
 普通消费恒为零语义写入。旧 `readOnly` 参数应在 I/O 前拒绝，不能恢复隐藏写入分支。
 保留缓存年龄、凭据/Store 隔离、取消和迟到结果的 guard；失败不能延长 TTL 或发布不完整目录。
 缓存、TTL、库选择、启动/SDK 调用次序或会话复用变化，必须按 [缓存地图](features/session-cache-recovery.md#新进程复用)
@@ -145,22 +146,22 @@ node scripts/verify-artifacts.mjs --fixture /absolute/new/current-fixture/fixtur
 ```
 
 保留第 1 步的环境。入口自行执行 broker-only build/pack 和独立临时安装，无须另跑 pack。
-它复用 `scripts/verify-notion-sdk-installed.mjs`，不预植 snapshot/cache，不运行旧多根 fixture。
+它复用 `scripts/verify-notion-sdk-installed.mjs`，显式启动匹配安装 CLI 的自有消费服务，不预植 snapshot/cache，不运行旧多根 fixture。
 核对分页目录、完整 Files、主文、warm cache、use、标量/批量资源、错误 owner/scope 与两处取消。
 安装包同时检查 runtime 版本/hash、随包资源、消费 schema 和 `ctl library import` 必需参数。
 内嵌 CLI 的 `skills list/get/path` 必须从安装包离线提供目录、原始 Markdown、JSON、完整支持文件和匹配字节的实际路径；`skills` 默认列目录，包读取不得创建独立安装状态。退役命令的 schema 必须失败，不能保留独立安装生命周期。
 所选 CLI 的完整 THIRD_PARTY_NOTICES.md 必须按原始字节包含在 Broker dist/NOTICES.txt 中；检查冻结原件 hash、安装包中的完整内容及产物 inventory，不能只匹配依赖名称或版权关键词。
-读取本次 `manifest.json`、`commands.json`、`current-sdk/result.json` 与 HTTP 账本；不能只看退出码。
+读取本次 `manifest.json`、`commands.json`、`current-sdk/result.json`、消费服务 PID/hash 与完整 HTTP 账本；不能只看退出码。纯本地 refs 操作没有远端 metrics，不把缺省字段填成 HTTP 零值。服务产生的后台请求仍计入总成本。
 确认普通消费语义写入为零、CLI 正文读取子进程为零，且实际加载的是所选包的 CLI/SDK 字节。
 该入口只在自有临时目录安装 loader 依赖，不启动真实 Pi 会话，也不更改现有日用安装。
 
-正文进入 provider 的验收统一遵循 [Provider 正文契约](features/source-materialization.md#provider-正文契约)：使用 `scripts/provider-body-contract.mjs`，独立完整原文对真实 XML body/JSON content 比较一次编码、bytes 和 SHA，不用 raw substring 或全局 HTML 解码代替。首引、普通缓存、parity、自然观察和离线回放共用该契约；保留 selected root/ref 身份校验、原失败以及尚未执行的实际新进程阶段。验证源码身份与未改变的运行包身份分别记录。
+正文进入 provider 的验收统一遵循 [Provider 正文契约](features/source-materialization.md#provider-正文契约)：使用 `scripts/provider-body-contract.mjs`，独立完整原文对真实 XML body/JSON content 比较一次编码、bytes 和 SHA。Pi 原生正文另以精确 name/nativePath 验完整投影，frontmatter 与原始换行保留文件证据；不能用 raw 片段、另一路注入或全局 HTML 解码代替。首引、普通缓存、parity、自然观察和离线回放共用该契约；保留 selected root/ref 身份校验、原失败以及尚未执行的实际新进程阶段。验证源码身份与未改变的运行包身份分别记录。
 
 普通缓存基线允许实际 Source HTTP，但每个 SDK attempt 都必须有独立归因。canonical GitHub blob 的无 request-ID 原文读取仅可用 [GitHub Source HTTP 证据](features/daily-installation-ui.md#github-source-正文的-http-归因)：独立 capture 的 Source repo/commit/revision/owner/Main 与固定 Git blob，实际 ready 全文，以及被动 raw/decoded 响应摘要严格唯一绑定。缺证据、歧义或未关闭继续失败；不补写旧 raw，不因 Git 子进程为零声称 Git HTTP 为零。Notion request-ID、B 暖消费与即时 A/B 零 HTTP 门保持原合同。
 
 ## 4. 区分通过范围
 
-首次 `$` 引用、Source readiness、管理 binding、receipt、前台预算或失效交接改变时，执行 [Source 物化](features/source-materialization.md) 的 source-materialize-legacy、source-materialize-first、source-materialize-legacy-source、source-materialize-growth、source-materialize-native-root，以及独立取消迟到场景 source-materialize-cancel-late、冷目录慢请求场景 source-materialize-cold-budget，以及混合旧目录升级场景 source-materialize-cache-upgrade，以及成员能力阻断负例 source-materialize-blocked-member。同包固定 manager 实际落地后必须再走普通 consume，核完整 provider 正文、五分钟新 PID 和独立空客户端；projection 调用为 0。模型/代码围栏美元名不授权管理，取消不让迟到结果发布。对应 authority/receipt 单测和 CLI 原未知写故障回放分别保留，管理回执不充当消费证明。
+首次 `$` 引用、Source readiness、管理 binding、receipt、前台预算或失效交接改变时，执行 [Source 物化](features/source-materialization.md) 的 source-materialize-legacy、source-materialize-first、source-materialize-legacy-source、source-materialize-growth、source-materialize-native-root，以及独立取消迟到场景 source-materialize-cancel-late、冷目录慢请求场景 source-materialize-cold-budget，以及混合旧目录升级场景 source-materialize-metadata-retirement，以及成员能力阻断负例 source-materialize-blocked-member。同包固定 manager 实际落地后必须再走普通 consume，核完整 provider 正文、五分钟新 PID 和独立空客户端；projection 调用为 0。模型/代码围栏美元名不授权管理，取消不让迟到结果发布。对应 authority/receipt 单测和 CLI 原未知写故障回放分别保留，管理回执不充当消费证明。
 
 前台预算变更须由同一 cold-budget 场景证明慢发现之后仍能完成慢目录刷新和慢正文读取：实际发现加 finalization 跨过旧共享 180 秒，发现与管理也串联超过 180 秒，整次冷输入超过旧 240 秒，随后核普通 consume、完整根与 Requires provider 正文及新 PID 暖读。read/discovery/finalization/management 分别共用 60/180/180/600 秒累计额度，context 总墙钟仍为独立的 840 秒；不因 root、Requires、queued input 或阶段切换而续期。精确分桶由 core 回归验证，实际 Pi 逐原件核 SDK、manager request/PID/close 和 HTTP 时序；只有 ready 后的实际 SDK list/consume 才能证明 post 阶段，管理 API 收尾的同路径 GET 单列并立即释放。取消迟到仍沿原独立场景；TLC 的 owner/发布抽象不能代替定量时长，具体 statechart 和证据边界见 Source 物化页。
 
@@ -168,8 +169,8 @@ node scripts/verify-artifacts.mjs --fixture /absolute/new/current-fixture/fixtur
 
 源码检查通过，只证明所执行的当前消费回归；安装包通过，只证明独立包与受控 HTTP 服务的交互。
 Source ready、目录完整、本地有文件、正文已交付、当前 turn 成功必须分别判断。
-隔离 smoke 只记录本次实际 Pi 进程与受控 provider 交互；真实 Notion、真模型和日用安装保留 `not_run`，直到本次 AH-1197/AH-637/AH-1198 对当前配对实际执行。
-AH-1197 核两机实际 next 与持续同步，AH-637 独立验证 Mini，AH-1198 核当前真实时间线的配置、provider/serializer 正文、资源读取、恢复与取消。AH-1063 只保留历史范围。
+隔离 smoke 只记录本次实际 Pi 进程与受控 provider 交互；真实 Notion、真模型和日用安装保留 `not_run`，直到 AH-1370 对当前配对实际执行。
+本轮必须核 Pro、Mini、imile-win 普通入口、服务与新 Pi 进程，退出旧生产 actor，并验证配置、provider/serializer 正文、资源读取、恢复与取消。AH-1197、AH-637、AH-1198 和 AH-1063 仅说明各自历史证据范围，旧 Done 不填当前通过。
 不能用旧安装、旧回执、模拟 HTTP 或一次 read 代替真实日用成功；OMP/Tern 仍记为延期。
 
 ## 5. Formal 和文档改动

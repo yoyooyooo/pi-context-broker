@@ -1,6 +1,6 @@
 # CTX 当前有效上下文中的唯一内容
 
-当前归属 AH-1188 的验收整顿；AH-1014 保留为历史依据。本地图维护内容、
+当前归属 AH-1370；AH-1188 与 AH-1014 保留为历史依据。本地图维护内容、
 身份与最终请求合同，真实安装、服务、自然模型和普通日用入口沿各自验证层报告。
 
 ## 合同
@@ -53,7 +53,7 @@ host-prepare、host-refresh、session-refresh、session-recovery 和 read-intent
 重复/缺失正文、schema、原始角色义务和实体摘要。不把这些源码测试标成
 实际 Pi 已经运行过的反例。
 
-当前实际 Pi 使用唯一 SDK v3 driver：
+当前实际 Pi 使用唯一 SDK 4 driver：
 
 ```sh
 node scripts/notion-sdk-pi.mjs doctor --package "$BROKER" --fixture "$FIXTURE" --source-http-helper "$CLI_ROOT/scripts/sdk-source-fixture.mjs" --pi "$PI"

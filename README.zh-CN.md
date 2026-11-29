@@ -32,7 +32,7 @@ pi install npm:pi-context-broker
 
 Broker 的请求校验需要 Undici 提供实际发送的正文分块诊断，Node 22 的内置传输不提供该事件。这是 Broker 的运行时要求；独立 Notion CLI 维护自己的 Node 支持范围。
 
-当前真实 Pi 验证使用 Pi 1.6.0。可选 peer 的 `*` 范围允许宿主管理安装依赖，不表示所有 Pi 或 OMP 版本都已验证。升级宿主后按[现有验证入口](https://github.com/yoyooyooo/pi-context-broker/blob/next/docs/verification-routing.md)检查；Node 范围只覆盖列出的维护中 LTS 版本线。
+当前 `next` 支持 Pi 1.6.0，并声明精确 peer 版本。升级宿主前按[现有验证入口](https://github.com/yoyooyooo/pi-context-broker/blob/next/docs/verification-routing.md)检查；Node 范围只覆盖列出的维护中 LTS 版本线。
 
 npm 发布包与当前 `next` 源码可能不同。开发或试用未发布改动请遵循[隔离开发指南](https://github.com/yoyooyooo/pi-context-broker/blob/next/docs/isolated-development.md)，源码配对、构建和独立应用状态统一由该入口说明。
 
@@ -119,15 +119,15 @@ Broker 通过同一随包 SDK 读取 CLI 全局 `default_library`，没有第二
 
 使用 `/context-broker library ROOT_ID_OR_URL` 切换当前会话分支，`/context-broker library default` 回到 CLI 默认选择，不带参数则显示当前库。fork、rewind 和 resume 只继承活跃分支上的选择。语法无效的参数在接收请求前报错；有效根的验证失败则保留 blocked 请求，后续默认操作不能回落旧库。修复后明确重选。
 
-Source 的 `library` 可省略，此时绑定 CLI 默认库；所选根必须恰好匹配一个启用的 Source。仅连接 Source 不改变默认库。`profile_id` 在当次选定的库内解析，跨库同名 Profile 保持独立；当前库缺少或禁用该 Profile 时，不借用另一库的同名项。
+Source 的 `library` 可省略，此时绑定 CLI 默认库；所选根必须恰好匹配一个启用的 Source。仅连接 Source 不改变默认库。
 
-每次 interactive/RPC 输入接收后冻结 Library。切库只影响后续输入的默认发现与 CLI 目标，已经接受的任务、发出的短引用、活跃根及快照 pin 保持原身份。普通 `$name` 仅在当次默认库中匹配；明确的 `$name@source`（或配置的 namespace）按需读取对应已启用来源，再冻结其完整根身份。同次输入可以明确选择多个 Source，其结果不改默认库、Profile 或菜单。带完整 `library=ROOT_UUID` 的引用也可以精确指向另一已启用 Source。
+每次 interactive/RPC 输入接收后冻结 Library。切库只影响后续输入的默认发现与 CLI 目标，已经接受的任务、发出的短引用、活跃根及快照 pin 保持原身份。普通 `$name` 仅在当次默认库中匹配；明确的 `$name@source`（或配置的 namespace）按需读取对应已启用来源，再冻结其完整根身份。同次输入可以明确选择多个 Source，其结果不改默认库或菜单。带完整 `library=ROOT_UUID` 的引用也可以精确指向另一已启用 Source。
 
 Agent 使用 `notion_ctl({cli_source:null})` 取得已接收任务的 CLI 根范围；明确的 Source ID 则选择该来源的根。消费和管理统一使用返回的 `library` 作为 `--library ROOT`。旧 `source.database`、`--database` 和 `--entry` 选库参数不再接受。
 
 ### Source 配置
 
-连接命令会把 source 加入选定文件，也可以在该文件中检查或修改以下选项：
+连接命令把 source 加入选定文件：
 
 ```yaml
 sources:
@@ -137,46 +137,40 @@ sources:
     library: 00000000-0000-0000-0000-000000000000
     discovery: {maxAge: 5m, offline: false}
     activation: {maxAge: 1h, offline: false}
-    prefetch: false
 ```
 
-`next` 的 Notion 消费统一使用随包进程内 SDK，覆盖元数据、Skill/Router/Prompt 主文、支持文件和有预算的预取。一次 `consume` 负责准备和完整文件目录，首次仅物化选中主文，支持文件沿已验证的固定 File 引用按需读取。Prompt 每次显式提交重新取得本轮内容。诊断和明确管理保留配对 CLI。`source.command`、CLI prepare/read 链和完整 export 回退均已退役；包缺失或不匹配时明确要求升级。OMP/Tern 延后。
+配对 SDK 使用 CLI/core 的唯一真实文件 Store。独立用户服务负责远端发现、安装与恢复。使用已安装的配对 CLI 配置需要分发的 Library：
 
-首次显式 `$` 可经独立配对 manager 补齐尚未就绪的登记上游成员，再回到普通只读消费。已就绪内容保持原缓存路径。详见[首次显式选择 Source 成员](./packages/context-broker/docs/reference.zh-CN.md#首次显式选择已登记的-source-成员)。
-
-Pi 通过 `notion_list`、`notion_use` 与原生 `read` 提供会话引用：`sr:C` 表示目录候选，`sr:S` 表示固定的选中主文，`sr:R` 表示属于该选择的资源。原样复制返回的引用。`notion_use` 仅向模型顶层开放，不能从 Code mode 内部调用；准备成功与实际完整交付分别验证。这些引用属于当前会话分支，使用时仍检查来源授权和身份。准备、投递与恢复边界见 [Skill 消费运行时](./packages/context-broker/docs/skill-consumption-runtime.md)。
-
-每个 Notion source 可选配 `default_view_id`；不配置就用 API 返回的第一个 View。显式 ID 失效会提示，不静默改选；确认没有 View 时默认远程目录为空。Pi 发送普通消息时不等待远程目录，因此首次请求可能显示元数据仍在准备。每次模型请求使用内存中的当前目录，保留本地 Skill 和已加载正文；显式 `$` 选择会在首次请求前完成准备。View 内未勾选 Default Context 的记录可默认发现，View 外已勾选的记录也不会越过筛选。Pi 原生 `read` 检查选中记录或资源，`notion_use` 和显式 `$` 选择准备根与完整 Requires。独立补全仍展示全库元数据。代码或配置文件改变需要重启宿主，会话内切换 View 不需要。
-
-`/context-broker refresh` 刷新元数据，让后续 selection 可以取得新 snapshot，已有会话正文保留。默认发现只覆盖所选 Library；完整在线结果只能证明该库内不存在匹配，另一库的同名 Skill 属于不同范围。所有字段、scope 隔离、歧义和缓存策略见[source 配置与激活](./packages/context-broker/docs/reference.zh-CN.md#内置-sources)。
-
-Pi 输入 `$` 时先展示已准备的本地与缓存候选，后台目录到达后自动更新当前下拉。按 Esc 可关闭等待中或已展开的下拉；刷新不会重开它，也不会把当前高亮换成另一条记录。普通与排队提交均在接纳时固定选择，缓存仅用于发现，实际消费仍检查权限、完整正文和 Requires。
-
-Notion 缓存按凭据和远端目录身份共用。全库目录与 View 成员使用不同缓存选择，不会因会话筛选缩小其他会话的 `$` 候选。View 选择写入当前会话分支，进程续接时恢复；新会话独立解析默认值。共享刷新保留已加载工作流的固定快照。[缓存合同](./packages/context-broker/docs/reference.zh-CN.md#内置-sources)。
-
-执行 `/context-broker doctor` 检查官方 CLI 版本、能力、认证和 source 访问。缺少依赖或访问失败只将对应 source 标记为不可用，本地 Skill、正常 source 和普通聊天继续工作。已选 Skill 无法加载时，Pi 显示 warning 并继续原用户请求，不注入这些指令、不交付不完整内容，也不宣称已加载。未知简单引用即使使用该 source 的 namespace 也原样透传；已接受或完整身份的引用会明确报告未加载。修复后执行 `/context-broker refresh`。管理 CLI 固定来自同一随包产物，不允许 source 覆写。
-
-`/context-broker sources` 显示后台准备状态、snapshot/version ID、CLI freshness 与安全错误码；`ready` 只表示内容已准备，不代表指令已加载到会话。
-
-### 在当前会话切换 View
-
-```text
-/context-broker views
-/context-broker view
-/context-broker view VIEW_ID_OR_NOTION_URL
-/context-broker view notion VIEW_ID_OR_NOTION_URL
-/context-broker view default
+```sh
+ntn-skills service configure LIBRARY_ROOT_UUID
+ntn-skills service start
+ntn-skills service sync --library LIBRARY_ROOT_UUID
+ntn-skills service status
 ```
 
-`views` 按 API 顺序列出候选和可复制的选择命令。`view` 不带参数显示当前名称、ID、来源、选择原因及数量。省略 source ID 使用当前选定的 Library，明确指定则查询对应已启用来源。选择只影响当前会话；`default` 恢复配置值或首项兜底。这些命令不调用 LLM。下一条普通用户消息发送后，当前名称和描述才随请求交给模型，正文仍按需读取。固定默认值时，在 Notion source 的 `library` 旁填写 `default_view_id: VIEW_UUID`；不按 View 名字约定，也不保证 API 首项就是界面最左项。
+如果通过 `notion_ctl` 的 `cli_source` 取得 CLI，用返回的可执行文件运行这些命令。服务独立于 Pi，所有 Pi 会话退出后仍继续安装 Default Skill。服务配置与所有权见 [CLI 本地分发合同](https://github.com/yoyooyooo/notion-skills-cli/blob/next/docs/local-distribution.md)。
 
-Notion 预取默认为零预算，启动和 View 发现只读取元数据。显式选择 Skill 后才准备完整固定主文；采用指令还会准备 Requires 闭包。资源保留在完整且已验证的文件清单中，实际读取时逐项获取。`prefetch: false` 明确保留这一行为；可选预热需要节点数、字节、时间和速率预算。[Source 配置](./packages/context-broker/docs/reference.zh-CN.md#内置-sources)。
+Default 项必须启用、勾选 Default Context，且类型为 Skill 或 Router。服务完整安装根与全部 Requires 的每个文件后，才发布到本地视图，并发布供原生消费者使用的受管软链。Pi 通过同一个原生 registry 读取 Store 真实路径，排除受管软链的重复发现。取消 Default 会从后续目录撤下该项，已经接纳的会话继续保留固定版本。
+
+Pi 在 session_start 和下一次独立用户输入接纳本地视图，模型目录、`/skill:` 命令、`get_commands` 与原生补全同步更新。普通输入不等待远端下载。同一 activity 的排队后续输入、steering 和 retry 保持已接纳目录，直到 activity 结束。空闲或已经打开的下拉不会自动接纳服务后续发布的目录。
+
+非 Default Skill 通过明确的 `notion_list`、`$name@source` 和 `notion_use` 发现与使用。发现只读元数据；选中后准备完整根与 Requires 指令，附属文件在请求时物化。已经固定且在 Store 中完整存在的文件，在服务停止后仍可读取。Prompt 每次显式提交取得本轮内容。Builtin 保持随包离线消费。
+
+首次显式 `$` 可经独立配对 manager 补齐尚未就绪的登记上游成员，再请求服务同步。详见[首次显式选择 Source 成员](./packages/context-broker/docs/reference.zh-CN.md#首次显式选择已登记的-source-成员)。CLI/SDK 的明确 View 查询仍是远端交互，不改变 Default 目录。
+
+Pi 通过 `notion_list`、`notion_use` 与原生 `read` 提供会话引用：`sr:C` 表示目录候选，`sr:S` 表示固定的选中主文，`sr:R` 表示属于该选择的资源。原样复制返回的引用。`notion_use` 仅向模型顶层开放，不能从 Code mode 内部调用。准备成功与实际完整交付分别验证。引用属于当前会话分支，使用时仍检查来源授权和身份。详见 [Skill 消费运行时](./packages/context-broker/docs/skill-consumption-runtime.md)。
+
+`/context-broker refresh` 明确请求服务同步，再刷新本地发现，已有会话正文保留固定版本。`$` 补全使用本地与缓存候选，下一次独立输入或明确的发现操作可获得后续事实。Esc 可关闭等待中或已展开的下拉；更新不会重开已关闭菜单，也不改变普通或排队提交已经接受的选择身份。
+
+执行 `/context-broker doctor` 检查配对产物、凭据与 source 访问。`/context-broker sources` 显示 source 状态、snapshot 身份、freshness 与安全错误码。服务工作通过 `ntn-skills service status` 查看。准备好字节不代表指令已交给模型。来源不可用不阻止本地 Skill 和普通聊天；已经接受的选择无法加载时，系统给出 warning 并暂不交付不完整的指令闭包。
+
+当前配对要求 SDK 4、Consume 2、Resource Read 2。已退役的 `command`、`cacheDir`、`prefetch`、`default_view_id` 和 `profile_id` 等 source 字段明确拒绝。Broker 不再拥有私有内容 Store、远端轮询或回退 reader。有效字段和 scope 规则见 [source 配置与激活](./packages/context-broker/docs/reference.zh-CN.md#内置-sources)。
 
 ## 为什么使用它
 
-Context Broker 先提供技能名称和描述，再按任务加载选中的正文。Notion 来源依次使用会话选择的 View、配置的 `default_view_id`、API 返回的第一个 View。`Default Context` 只是普通属性，由 View 筛选决定是否使用它。完整 `$`、搜索和显式读取仍能使用 View 外的技能。启动可以准备元数据和快照，不发起模型请求，也不激活正文。
+Context Broker 让完整 Default Skill 通过 Pi 原生命令和读取使用，也提供其他 Notion Skill 的明确发现入口。任务期间固定选中根与 Requires 版本，必要时恢复完整指令。服务准备文件不会发送模型请求，也不会激活会话指令。
 
-Pi 的 Notion 消费入口为 `notion_list`、原生 `read` 和 `notion_use`。list 只发现元数据；read 检查主文或资源；use 一次取得根与完整 Requires，Members 仍按需选择。普通本地 Skill 使用 Pi 原生发现和读取。全部 Notion 目录与消费共用随包 SDK；旧 `source.command` 配置明确拒绝。每次 provider 输入保留一份与当前工具匹配的精简 `<ntn-skills-guidance>`。管理工具 `notion_ctl` 按需发现，OMP/Tern 在 `next` 延后。
+Pi 可通过 `/skill:` 或 `$` 选择已安装 Default，用原生 `read` 检查文件，用 `notion_list` 发现其他 Notion 记录。`notion_use` 取得选中根与完整 Requires，Members 保留为候选。普通本地 Skill 保持原生发现和读取。每次 provider 输入保留一份与当前工具匹配的精简 `<ntn-skills-guidance>`。明确管理使用按需发现的 `notion_ctl`。OMP 与 Tern 的 `next` 验收延期。
 
 Pi 可用一次 `read({ paths: [...] })` 读取同一 Skill 快照中最多 16 个选中资源，输入使用固定 `sr:R` 句柄或带 snapshot 的 `skill://` 文件引用。文本完整交付；二进制返回已验证的文件信息与本地路径。普通 `read({ path, offset?, limit? })` 保持 Pi 原生行为。选择、预算和投递语义见[固定资源批读](./packages/context-broker/docs/fixed-resource-batches.md)。
 
@@ -188,7 +182,7 @@ Pi 按需发现的 `notion_ctl` 还管理当前 Notion 工作集。`working_set:
 
 已有会话在 Notion 编辑和元数据过期后保留已选根与 Requires 的版本。显式 `read` 配合 `refresh: true` 检查当前主文，不改变任务的固定选择；`notion_use` 配合 `refresh: true` 为指定根采用完整当前版本。固定字节缺失时，系统给出明确能力提示并暂不交付受影响的指令闭包，其他独立对话仍可继续。详见[刷新与恢复](./packages/context-broker/docs/skill-consumption-runtime.md#内容变更明确刷新与管理开关)及[配对 next 安装合同](https://github.com/yoyooyooo/pi-context-broker/blob/next/docs/next-worktree-delivery.md)。
 
-用户点名询问某个 Notion Skill 是否存在或可用时，Agent 必须把名称作为 `query` 调用 `notion_list`，并设置 `refresh:true`。已有会话、先前查到或没查到、默认 View 已显示该名称，都不能省略这次核验；仍遵守用户明确指定的来源。查询只读元数据，保留已选 root/Requires 的固定版本。存在性与声明用途直接依据返回的元数据回答；用户要求检查或采用指令时，再读取或使用正文。只有当前新鲜且完整的查询才能说明搜索范围内未找到可用项；离线、过期、失败或部分结果不能证明当前不存在。
+用户点名询问某个 Notion Skill 是否存在或可用时，Agent 必须把名称作为 `query` 调用 `notion_list`，并设置 `refresh:true`。已有会话、先前查到或没查到、本地 Default 目录已显示该名称，都不能省略这次核验；仍遵守用户明确指定的来源。查询只读元数据，保留已选 root/Requires 的固定版本。存在性与声明用途直接依据返回的元数据回答；用户要求检查或采用指令时，再读取或使用正文。只有当前新鲜且完整的查询才能说明搜索范围内未找到可用项；离线、过期、失败或部分结果不能证明当前不存在。
 
 | 记录 | 来源 | 模型收到的内容 |
 | --- | --- | --- |
@@ -206,13 +200,13 @@ Pi 仅在 `after_provider_response` 收到 2xx 响应头，且完整正文与本
 
 未知简单 `$name`、`$name@namespace`、金额和 `$bunfs/root/chunks/cli-nxfh2cp0.js` 等路径保持普通文本，不产生失败提示。之前已接受的选择或完整身份 token 不可用时，用户与模型都会收到明确的“未加载”反馈，原文与图片仍只派发一次。歧义及实际已选记录的权限、网络、目录或完整性错误只阻止采用受影响的指令，对话继续；不悄然改选其他来源。完整有效的选择仍经过正常交付检查。
 
-下一次模型请求会包含 Skill 内容。正文仍在有效上下文时，通过 `$` 或 OMP 原生 `/skill:` 再次提交同一记录会复用已有正文。Pi 会在下一次请求前，从当前分支的确切快照恢复缺失的已确认 active 正文，包括压缩或 resume 后的普通续接。分支中没有该确认记录时，不继承激活状态。去重不会从后续请求中移除已经存在的上下文。
+下一次模型请求包含选中的 Skill 内容。通过 `$` 或 Pi 原生 `/skill:` 再次选择同一记录，会复用有效上下文中已有的完整正文。resume 或压缩后的分支发送下一请求前，Broker 为新会话实例 reserve 并 commit 该分支固定的根与 Requires artifacts。有效的历史投递证明可以省去重复正文，不能省去文件引用接纳。固定 artifact 缺失时暂不交付受影响的闭包并给出 warning，不自动选取新版。分支中没有 active 确认时，不继承激活状态。
 
 ## 内容生命周期
 
 CLI 目录只返回 `records`，每条必须包含 `id/kind/locator/name/alias/description/default_context/entrypoint/ref`。Broker 拒绝未知 kind、错误 locator 和旧 `skills/skill` 字段。选中消费将完整主文与文件清单绑定到同一 source、scope、record 和不可变快照。入口文件为 `SKILL.md`、`ROUTER.md` 和 `PROMPT.md`。
 
-用 `$alias@notion` 显式选择 Prompt。每次提交新建 invocation、会话 generation 与 prepared 集合，同轮预检和派发共用固定快照；下一轮再次引用会完整加入本轮用户任务，保留原文与图片。Prompt 不进入原生 Skill、默认发现、后台预取、关键词自动激活或 system prompt。用户取消和切会话阻止旧轮派发；Pi 中超时只撤下未完成的 Prompt 内容，以 warning 继续原请求。双宿主及 detached 补全在 v1 中共享 `identity/kind/source/ref` 与原 UTF-16 编辑范围；接受候选只改草稿。
+用 `$alias@notion` 显式选择 Prompt。每次提交新建 invocation、会话 generation 与 prepared 集合，同轮预检和派发共用固定快照；下一轮再次引用会完整加入本轮用户任务，保留原文与图片。Prompt 不进入原生 Skill、Default 安装、关键词自动激活或 system prompt。用户取消和切会话阻止旧轮派发；Pi 中超时只撤下未完成的 Prompt 内容，以 warning 继续原请求。双宿主及 detached 补全在 v1 中共享 `identity/kind/source/ref` 与原 UTF-16 编辑范围；接受候选只改草稿。
 
 旧 Bundle catalog 和 session 标记通过 `node scripts/migrate-content-assets.mjs INPUT OUTPUT` 显式转换。运行时只接受 Router；转换写独立输出，保留不可变快照和资源路径。
 转换只修改 catalog 记录字段及已识别的 Broker session details，包括结构化 Router 引用和来源回执身份。正文、snapshot ID、资源路径及未知嵌套数据即使含 `bundle:` 或 `kind="bundle"` 也原样保留。混合 catalog 结构及非法 member 会拒绝；原件和已存在输出不会被覆盖。
@@ -225,7 +219,7 @@ CLI 目录只返回 `records`，每条必须包含 `id/kind/locator/name/alias/d
 
 工作流来源和写入目标分别选择。随包指引不会选定 Notion source 或 Library；数据操作使用用户明确选择的来源对应的 CLI command，消费和管理都传 `--library ROOT`，不能隐式取第一个来源。普通业务 Skill 的发现与同名歧义规则保持不变。同名 Notion 页面是用户维护的独立工作流，不能凭名称冒充官方 Builtin。
 
-用户明确选择 Notion 团队流程时，在所选来源中读取精确 ref；需要发现时只查询该来源，也可读取默认 View 之外的授权条目。真正采用时调用 `notion_use(ref)` 加载完整 Requires，本任务已准备完整闭包时可复用；被编辑目标仍只 inspect，不激活其工作流。没有原生 use 时可用同来源 CLI 的 `use EXACT_REF --library ROOT_UUID --json`。CLI 使用规范引用，不能消费会话 `sr:` 句柄；没有可用路线就报告无法采用。pending、partial 或访问失败都不能把已选择的流程换成 Builtin。已有任务保留选中版本，只有明确刷新才采用新内容。本地和随包流程继续使用原生消费路线。
+用户明确选择 Notion 团队流程时，在所选来源中读取精确 ref；需要发现时只查询该来源，也可读取非 Default 的授权条目。真正采用时调用 `notion_use(ref)` 加载完整 Requires，本任务已准备完整闭包时可复用；被编辑目标仍只 inspect，不激活其工作流。没有原生 use 时可用同来源 CLI 的 `use EXACT_REF --library ROOT_UUID --json`。CLI 使用规范引用，不能消费会话 `sr:` 句柄；没有可用路线就报告无法采用。pending、partial 或访问失败都不能把已选择的流程换成 Builtin。已有任务保留选中版本，只有明确刷新才采用新内容。本地和随包流程继续使用原生消费路线。
 
 只有配置了至少一个未禁用的 `type: notion` source，才在 `$` 候选中显示 `$ntn-skills@builtin`、`$ntn-skills-maintain@builtin` 和 `$ntn-skills-sync@builtin`；尚未连通 Notion 或完成认证也能读取它们。在 Pi 中，零已启用 Notion source 的普通本地会话不暴露 Notion 候选、工具或系统指引。明确需要初始化时，遵循 [CLI 快速开始](https://github.com/yoyooyooo/notion-skills-cli/blob/next/README.zh-CN.md)，或通过随包 CLI 的 `skills get ntn-skills-maintain --path references/setup.md` 读取离线入口。
 
@@ -236,7 +230,7 @@ CLI 目录只返回 `records`，每条必须包含 `id/kind/locator/name/alias/d
 
 当前 Agent 读取选中的工作流，取得目标来源的真实 CLI argv 与数据库范围。Pi 在启用 `bash` 后，可按需发现并调用 `notion_ctl({cli_source:"SOURCE_ID"})` 获取当前机器的调用元数据；取得该信息不会执行命令或授予工作流权限。配置多个 Notion source 时须明确选择目标，不隐式取第一个。Notion 写入与同步沿用 CLI 自身的预览、精确目标和操作结果合同。同包 CLI 的 native Skill `create/update/register/remove`、import 和 Source 路由，只有被观察到的单条 literal 调用及匹配写入回执才使对应配置来源的目录失效；不推断复合 shell 或外部写入。验证刚写入的条目或查询最新目录时，调用 `notion_list({query:"名称",source:"来源ID",refresh:true})`；省略 source 则刷新所有已配置的 Notion 来源。分别检查返回的 freshness 与 coverage。配置为离线的来源保持离线；已采用的 Skill 版本、已接受草稿和固定引用保持不变。
 
-`/context-broker` 保留 View 选择、元数据刷新与诊断。旧 `/ntn-skills` 命令镜像、专用 `save` 和 Tern 管理面板已退役。把自然语言要求与附件留在普通 prompt 中；选择 Skill 只编辑草稿。
+`/context-broker` 保留 Library 选择、明确的元数据刷新与诊断。旧 `/ntn-skills` 命令镜像、专用 `save` 和 Tern 管理面板已退役。把自然语言要求与附件留在普通 prompt 中；选择 Skill 只编辑草稿。
 
 已经接受的引用失效时，用户和模型都会收到明确的“未加载”反馈，原文、图片和其他有效引用仍只派发一次。普通未知 `$name`、`$name@namespace`、金额和路径继续按字面文本处理。
 

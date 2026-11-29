@@ -6,11 +6,13 @@
 
 Pi 注册 `notion_list({query?, source?, limit?, cursor?, refresh?})`、`notion_use({ref, refresh?})` 和原生 `read`。list 只返回候选元数据，`count`/`has_more` 表示当前查询分页；`coverage` 报告来源完整性，`freshness.sources` 独立报告原始验证时间、当前年龄、时限、策略和过期状态，未知观察为 null。完整覆盖不代表刚验证过，不把空页解释为最新完整空目录。创建后验证发现或要求最新目录时可用 `refresh:true`：指定 source 只刷新该配置来源，省略则刷新全部已启用配置来源，离线策略不变。它不改变当前回合或已采用的 root/Requires 版本；分页游标跨刷新失效，不能与 `refresh:true` 合用。`ref` 可为一个返回引用或一起需要的多个根。use 一次准备根与完整 Requires，read 只检查主文或精确资源，未选 Members 不读正文。普通本地 Skill 保留 Pi 原生路径。
 
-用户点名询问某个 Notion Skill 是否存在或可用时，Agent 必须把名称作为 `query` 调用 `notion_list`，并设置 `refresh:true`。已有会话、先前查到或没查到、默认 View 已显示该名称，都不能省略这次核验；仍遵守用户明确指定的来源。查询只读元数据，保留已选 root/Requires 的固定版本。存在性与声明用途直接依据返回的元数据回答；用户要求检查或采用指令时，再读取或使用正文。只有当前新鲜且完整的查询才能说明搜索范围内未找到可用项；离线、过期、失败或部分结果不能证明当前不存在。 未找到只针对可用目录，不能据此推断物理 Notion 页面不存在。普通关键词搜索继续遵守既有 TTL；此规则由模型判断用户意图，不在宿主里匹配自然语言关键词。
+用户点名询问某个 Notion Skill 是否存在或可用时，Agent 必须把名称作为 `query` 调用 `notion_list`，并设置 `refresh:true`。已有会话、先前查到或没查到、本地 Default 目录已显示该名称，都不能省略这次核验；仍遵守用户明确指定的来源。查询只读元数据，保留已选 root/Requires 的固定版本。存在性与声明用途直接依据返回的元数据回答；用户要求检查或采用指令时，再读取或使用正文。只有当前新鲜且完整的查询才能说明搜索范围内未找到可用项；离线、过期、失败或部分结果不能证明当前不存在。 未找到只针对可用目录，不能据此推断物理 Notion 页面不存在。普通关键词搜索继续遵守既有 TTL；此规则由模型判断用户意图，不在宿主里匹配自然语言关键词。
 
-完整目录与 Default View 通过随包 `listCatalog` SDK 复用 core 查询和缓存。Skill/Router、Prompt 及有预算的预取统一进入 `consume`；首次物化主文并保留完整 File 目录，子文件沿准确绑定按需读取。`source.command`、CLI prepare/read 与完整 export 消费路径已删除，旧 SDK capability 缺失直接失败。管理和 doctor 保留配对 CLI。OMP/Tern 的当前验收范围单独报告。
+CLI/core 持有唯一真实文件 Store，用户级消费服务持有远端工作。服务完整安装 Enabled、Default 且非 Prompt 的根及 Requires 全文件后发布 V 和受管软链 S。Broker 在冷 session_start 与下一独立用户输入前，只读预约本地 V，再原子替换同一 Pi ResourceLoader 的模型目录、命令与补全；受管 S 不重复登记。运行中续跑、steering、follow-up 和 retry 在 agent_settled 前保留旧目录。没有 idle 轮询或第二份 Default View 权威。
 
-`notion_use` 使用 Pi 的 `exposure: model-only`、`defaultActive: true`，只允许模型顶层调用。`notion_ctl` 为 `deferred`、默认不激活，按需导出固定 canonical ref 或显式 CLI source。旧 `skill_prepare` 会话回执仍按原验证规则读取，历史 toolName 和正文不重写。内部返回、摘要、截断和只落盘不形成完整外层交付；正式边界仍由实际 provider 的完整正文和有效证明决定。
+非 Default 通过明确的 list/source-member/read/use 按需发现和消费；所有远端工作经同一服务。完整固定内容与资源直接由本地 core reader 返回，无需服务在线。Broker 不复制正文，普通 read 使用 Store 真路径。Builtin 随包离线。已退役的 source.command、cacheDir、prefetch、default_view_id 和 profile_id 在配置边界拒绝。管理和 doctor 保留配对 CLI；OMP/Tern 本轮验收延期。
+
+`notion_use` 使用 Pi 的 `exposure: model-only`、`defaultActive: true`，只允许模型顶层调用。`notion_ctl` 为 `deferred`、默认不激活，按需导出固定 canonical ref 或显式 CLI source。当前 `skill_prepare` 投影回执仍沿同一严格验证器，历史 toolName 和作者正文不重写。已退役的主文 read v1 与资源 read v1 不再被运行时接受；已有有效证明经一次性身份、文件字节与真实 span 核验转换。内部返回、摘要、截断和只落盘不形成完整外层交付；正式边界仍由实际 provider 的完整正文和有效证明决定。
 
 被动 `context-broker.notion-sdk` 观察目录/正文操作及安全请求指标；私有验证驱动可显式订阅 `context-broker.notion-sdk-result` 取得同一调用 ID 的实际返回值。默认运行不订阅原文结果，metrics 不含凭据或正文。现有消费专项包含新工具、分页/覆盖、旧版本回执和 SDK 缺导出反例；安装态、真实 Notion/模型与双机验收另留每次产物身份，旧运行结果不自动升级为新合同结果。
 
@@ -22,7 +24,7 @@ Pi 注册 `notion_list({query?, source?, limit?, cursor?, refresh?})`、`notion_
 “查看最新”用 read refresh，“采用最新”才用 use refresh。
 
 `notion_ctl({cli_source: "SOURCE_ID"})` 返回当前明确 source 的配对 CLI argv、
-数据库范围和 `execution`，不执行命令或证明权限。与 `refs` 互斥，只接受一个
+Library 范围和 `execution`，不执行命令或证明权限。与 `refs` 互斥，只接受一个
 启用且无歧义的 source，不猜全局安装或第一个来源。普通消费结果不携带机器路径。
 `execution.default_cli_timeout_ms` 为 `600000`；显式 `--timeout` 也使用毫秒。
 宿主等待窗口需覆盖该预算及启动、收尾余量。前台无法持续等待时，保留同一后台
@@ -77,17 +79,17 @@ span；生成 effects footer 仍须精确匹配该次操作，未知不能变成
 
 ## 消费不写远端
 
-Pi `read` 与 `notion_use` 不公开 `readOnly`。携带该旧参数时，无论值为 true 或 false，都在 I/O 前返回 `INVALID_ARGUMENT`。随包 SDK v3 不接收这个参数，当前消费恒零语义写入，不通过首次读取 retention/adoption 或写 Records。旧选择缺少所需本地字节时，明确获取当前候选并重新选择，不承诺远端历史恢复。
+Pi `read` 与 `notion_use` 不公开 `readOnly`。携带该旧参数时，无论值为 true 或 false，都在 I/O 前返回 `INVALID_ARGUMENT`。随包 SDK 4 不接收这个参数，当前消费恒零语义写入，不通过首次读取 retention/adoption 或写 Records。旧选择缺少所需本地字节时，明确获取当前候选并重新选择，不承诺远端历史恢复。
 
 ### 显式输入的管理准备边界
 
-真实 InputReceipt 中的字面 `$` 可以为尚未就绪的登记 Source member 授予一次有限管理准备。该授权绑定输入、session、branch、配置来源、Library scope 与精确 root，并在 preflight 结束后撤销。它不放进 SkillRecord、消费策略或会话 pin；通用 read/use、补全、预取与恢复不继承它。
+真实 InputReceipt 中的字面 `$` 可以为尚未就绪的登记 Source member 授予一次有限管理准备。该授权绑定输入、session、branch、配置来源、Library scope 与精确 root，并在 preflight 结束后撤销。它不放进 SkillRecord、消费策略或会话 pin；通用 read/use、补全、本地目录接纳与恢复不继承它。
 
 未建行的 Source member 只在 Catalog/CompletionCandidate 中存在。管理端返回真实 ContentRecord 后才能进入原消费者；旧行缺 current schema 时，只有该次显式 root 或其 Requires 的确定缺项允许一次修复。认证失败、身份冲突、无效作者内容和普通网络失败不触发管理。已就绪热路径不调用管理。
 
 根本身没有登记 Source 时，只接受 SDK 针对该真实 root 的新鲜完整 `requires_of` 结果。`authorization_root` 绑定稳定 Skill ID、page 与 Requires 摘要；manager 在固定作用域内重新核验，再准备仍属于该闭包的登记依赖。Members、错误字符串或模型补出的名称都不增加范围。
 
-`context-broker-materialization` 会话条目及独立 `context-broker.notion-materialization` observation 记录 request、operation、Source revision 和管理 effects。它们与 `context-broker-consumption-effects` 分离。有效回执使 CLI 持久 facts 与 Broker 内存失效，随后普通 SDK consume 重新证明完整内容；回执本身不参与 provider 指令投递。取消不能把未知远端写解释成零写，也不能让迟到的结果复活旧回合。
+`context-broker-materialization` 会话条目及独立 `context-broker.notion-materialization` observation 记录 request、operation、Source revision 和管理 effects。它们与 `context-broker-consumption-effects` 分离。有效回执使 CLI 持久 facts 与 Broker 本地观察失效，随后由服务同步事实、普通 SDK consume 重新证明完整内容；回执本身不参与 provider 指令投递。取消不能把未知远端写解释成零写，也不能让迟到的结果复活旧回合。
 
 SDK 与构建 manifest 必须具备匹配的消费能力，缺失时在操作前拒绝；旧 `source.command` 同样在配置入口拒绝。此边界由 `notion-sdk.test.ts` 的无 readOnly 能力门槛和当前独立安装 HTTP 检查验证，不依赖用户选一个保护开关。
 
@@ -114,7 +116,7 @@ version-1 `effects` 只包含 `version`、`remote_writes` 和 `author_content`�
 
 释放追加分支事件并退休正在准备的旧代次，不删除历史消息、snapshot、物化文件，也不写 Notion。下次 provider 投影移除已释放指令；完整源正文和原 toolCallId 仍保存在原始 Session。resume、fork、rewind 和 compaction 只按有效祖先事件恢复；显式再 use 可以重新激活相同固定版本。已确认的历史投递不变成“从未投递”。
 
-缓存容量和工作集大小分别管理。Core 的当前容量策略覆盖它明确列出的可重建 derived SQLite 数据；Broker 的固定导出/物化目录属于外部保护域，不由该策略自动清除。工作集释放不表示回收磁盘，逻辑容量下降也不表示 SQLite 主文件已经缩小。
+缓存容量和工作集大小分别管理。Core 管理 SQLite 派生事实及唯一文件 Store，并按 producer、V/S、候选预约和已接受引用保护包。Broker 没有固定导出或物化私有目录。工作集释放退休相应会话引用，实际磁盘回收由 core 完成；逻辑容量下降不表示 SQLite 主文件立即缩小。
 
 ## 首次连接到 Pi
 
@@ -148,7 +150,7 @@ version-1 `effects` 只包含 `version`、`remote_writes` 和 `author_content`�
 
 ## 缓存丢失后的会话连续性
 
-清除可重建缓存不删除选择或替换任务版本。完整正文仍在当前上下文时继续复用；compaction 后需要恢复时，仅请求原固定节点和原闭包。缺失原字节不会转为读取最新版本。
+清除可重建缓存不删除选择或替换任务版本。有效历史正文可以复用，但新实例仍须为完整固定根与 Requires 预约并提交实际引用；历史 loaded 证明不能代替这一步。compaction 后需要恢复正文时，仅读取原固定节点和原闭包。预约、提交或读取失败就撤下该不完整闭包；取消和过期结果不能提交引用。缺失原字节不会转为读取最新版本。
 
 恢复按相连的 Required 闭包处理，失败时移除该不完整闭包的指令，保留独立能力，并给 Agent 有限 warning。旧 pins 不变，用户仍能继续普通问答、明确刷新或释放根。一次 context 恢复共享 30 秒读预算；失败有 30 秒重试间隔，避免每个工具轮次重复等待。它不保证远端原版本可重新取得。
 
@@ -161,6 +163,6 @@ version-1 `effects` 只包含 `version`、`remote_writes` 和 `author_content`�
 [Broker Skill](https://github.com/yoyooyooo/pi-context-broker/blob/next/.agents/skills/verify-context-broker/SKILL.md) 按变化路由到现有check、当前SDK/安装与实际Pi助手；[integration](https://github.com/yoyooyooo/pi-context-broker/blob/next/.agents/skills/verify-notion-skills-integration/SKILL.md) 绑定同一CLI/SDK与真实decoder；[consumer-state](https://github.com/yoyooyooo/pi-context-broker/blob/next/.agents/skills/verify-notion-consumer-state/SKILL.md) 维护已有模型和守卫。
 
 `bun run check:broker` 与独立安装/current HTTP 只证明各自受控边界。实际 Pi 沿根目录
-`scripts/notion-sdk-pi.mjs` 的当前 SDK v3 场景执行，见[当前验收复现](https://github.com/yoyooyooo/pi-context-broker/blob/next/docs/current-context-candidate.md)。
+`scripts/notion-sdk-pi.mjs` 的当前 SDK 4 场景执行，见[当前验收复现](https://github.com/yoyooyooo/pi-context-broker/blob/next/docs/current-context-candidate.md)。
 真实 Notion、自然模型、正常安装和原生终端各自报告实际候选与观察，未执行项保持
 not_run。没有当前独立证据时，不宣称 OMP/Tern 或其他宿主已通过。

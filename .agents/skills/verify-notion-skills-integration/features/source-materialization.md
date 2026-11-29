@@ -8,7 +8,7 @@
 
 上游 fixture 的 HEAD 必须已经前移，且 root 的正文与已接受 commit 不同。runner 先实际读取 Git HEAD 和对应正文，再要求 Source plan 与最终 provider 完整正文仍绑定旧 accepted commit；只改无关文件不能证明没有误跟 HEAD。
 
-runner 启动实际 Git smart HTTP backend、受控 Notion HTTP、同一安装包的固定 manager 和真实 Pi RPC/provider serializer。manager 拥有私有 canonical Store 和与消费者不同的受控凭据；client binding 只能选定固定命令，不能覆盖 generation、Source 集合、凭据、origin 或 Store。回执 scope 必须来自 SDK 对消费者的实际鉴权，manager_scope 保留管理端的实际鉴权；runner 从两边 SQLite identities 独立读取后比较，不能只比较请求回显。正常成功路径的 manager scope 与 consumer scope 可以相同或不同；两者分别来自各自的实际鉴权，不能互相替代。本受控场景特意使用能产生不同 scope 的凭据，独立证明这次分离。命令使用本轮明确选定的受支持 Node 绝对路径；示例 `node` 表示该路径。
+runner 启动实际 Git smart HTTP backend、受控 Notion HTTP、同一安装包的固定 manager 和真实 Pi RPC/provider serializer。manager 拥有隔离的 canonical Store 和与消费者不同的受控凭据；启动器在进程初始化前传入配置中同一 request_scheduler_root，不能让初始 admission 打开用户日用队列；client binding 只能选定固定命令，不能覆盖 generation、Source 集合、凭据、origin 或 Store。回执 scope 必须来自 SDK 对消费者的实际鉴权，manager_scope 保留管理端的实际鉴权；runner 从两边 SQLite identities 独立读取后比较，不能只比较请求回显。正常成功路径的 manager scope 与 consumer scope 可以相同或不同；两者分别来自各自的实际鉴权，不能互相替代。本受控场景特意使用能产生不同 scope 的凭据，独立证明这次分离。命令使用本轮明确选定的受支持 Node 绝对路径；示例 `node` 表示该路径。
 
 ## 来源选择前件
 
@@ -78,8 +78,8 @@ node scripts/notion-sdk-pi.mjs run --package /absolute/selected/broker \
   --fixture /absolute/owned/materialization-fixture/fixture.json \
   --source-http-helper /absolute/selected/cli/scripts/sdk-source-fixture.mjs \
   --pi /absolute/installed/pi/dist/bundle/cli.js \
-  --scenario source-materialize-cache-upgrade --out /absolute/owned/materialize-cache-upgrade
-node scripts/notion-sdk-pi.mjs evidence --evidence /absolute/owned/materialize-cache-upgrade
+  --scenario source-materialize-metadata-retirement --out /absolute/owned/materialize-metadata-retirement
+node scripts/notion-sdk-pi.mjs evidence --evidence /absolute/owned/materialize-metadata-retirement
 
 node scripts/notion-sdk-pi.mjs run --package /absolute/selected/broker \
   --fixture /absolute/owned/materialization-fixture/fixture.json \
@@ -91,7 +91,7 @@ node scripts/notion-sdk-pi.mjs evidence --evidence /absolute/owned/materialize-b
 
 上述五个成功场景先运行实际模型工具的 readonly list，再提交用户字面 `$lazy-root`、growth 的 `$lazy-required`，或同名混合来源 first 场景的 `$lazy-root@current-sdk`。覆盖旧行 Content/Current State 属性存在且值为空、仅 Source 无 Skill、Source 的 Content/Contributions 全空、已 ready 集合扩展四种初态。legacy-source 保留真实旧注册形状：Status=applied、Operation 为空、Last Revision 是原 Git commit；旧 commit 仅冻结所选 Git 输入，不能充当 current plan authority。旧行保留 page、Main File ID、stable Skill ID 和人工字段；Members 中的 sibling 不展开，Source 声明集合不能被局部选择替换。legacy 两例用真实 Requires 关系证明完整闭包；source-only 不凭 frontmatter 发明不存在的依赖关系。native-root 另以真实 native 主文为明确根，沿实际 Requires 修复旧 Source 依赖，保留 native 权威和三篇完整正文；authorization_root 的 physical page、scope 和 requires_digest 必须保持，Members 不展开。
 
-物化 ready 回执只覆盖这次 root/Requires，仍是 partial 元数据。沿现役 SDK 完整目录读取核实当前 Library/scope，完成持久化后才回到普通只读 consume；记录这两步的实际顺序。不能用回执行拼成 complete 目录，也不能只看正文 local_cache 就报告整条缓存复用成功。目录失败、partial、错 scope，或等待期间取消/切换 session 都须阻止本次交付；单独的 metadata refresh 应重读原 Source，不应取消或改绑已接纳任务。
+物化 ready 回执只覆盖这次 root/Requires，不构成完整目录或正文交付。Broker 请求现役 SDK serviceSync，由用户服务退休旧事实并观察当前 Library；随后普通只读 consume 精确证明所选闭包。记录管理、service-sync、consume 与 provider 的实际顺序，不恢复 Broker 全目录 reader 或第二份 Default View。同步失败、错 scope、消费不完整，或等待期间取消/切换 session 都须阻止本次交付；独立明确 metadata refresh 不应取消或改绑已接纳任务。服务的 Default 下载与其它后台 HTTP 同样计入本次窗口成本。
 
 这五个成功场景随后启动相同 Store 的另一个空 Pi session/PID，确实在五分钟内复用第一次消费取得的缓存；Notion HTTP、Git HTTP、管理新调用均为 0。source-only 使用首次未物化候选的原精确 `alias@skill%3A<stable-id>@namespace` token，物化后的真实目录必须直接复用它，不能偷偷改成另一次宽松别名匹配。最后启动全新独立 client-2，配置、Store、cache、session 不与 client-1 共用，未复制消费者文件；它从同一 Notion 事实与 Git 取得自身原件，语义写为 0。
 
@@ -109,23 +109,23 @@ provider wire 要排除原主文和补丁后的整篇主文，原 Pi session 不
 
 `source-materialize-cold-budget` 使用独立的 legacy-source 远端事实与空客户端，第一次用户消息就是 `$lazy-root`。提交前不得执行 `notion_list`、consume 或来源发现，也不得产生 Notion HTTP。保留原五例的只读工具权限检查；这些先查目录的用例不能代替本例。
 
-沿现有 HTTP fixture 的精确 hold 复现发现、管理和消费收尾串联的路径。首次目录和初次 consume 仍是真实冷读，逐请求观察，但不再人为增加 48 秒等待；普通 read 的 60 秒边界由 core 回归覆盖。source-members 的 root GET 等 14 秒，children 和 Skills、Files、Records、Sources 四个 schema GET 各等 20 秒，共 114 秒。固定 manager 的 root、children、Skills 和 Files schema GET 各等 20 秒，共 80 秒。管理 ready 后，完整 catalog 的 root、children、Skills schema GET 各等 12 秒；最终普通 consume 的根与 Requires owner GET 各等 18 秒。post catalog 与最终 consume 分别有 36 秒延迟，发现与它们合计 186 秒，全部人工延迟为 266 秒。每个请求由实际 SDK 或原 manager 发出，单次延迟低于 CLI 默认 30 秒期限；不改 SDK、产品时钟、manager 配置或 HTTP 事实。
+沿现有 HTTP fixture 的精确 hold 复现发现、管理和消费收尾串联的路径。首次目录和初次 consume 仍是真实冷读，逐请求观察，但不再人为增加 48 秒等待；普通 read 的 60 秒边界由 core 回归覆盖。source-members 的 root GET 等 14 秒，children 和 Skills、Files、Records、Sources 四个 schema GET 各等 20 秒，共 114 秒。固定 manager 的 root、children、Skills 和 Files schema GET 各等 20 秒，共 80 秒。管理 ready 后，service-sync 的 root、children、Skills schema GET 各等 12 秒；最终普通 consume 的根与 Requires owner GET 各等 18 秒。post service-sync 与最终 consume 分别有 36 秒延迟，发现与它们合计 186 秒，全部人工延迟为 266 秒。每个请求由实际 SDK 或原 manager 发出，单次延迟低于 CLI 默认 30 秒期限；不改 SDK、产品时钟、manager 配置或 HTTP 事实。
 
-通过须由原件重算实际时间。`cold-budget.json` version 3 将每个消费者 hold 绑定原 SDK ID，将管理 hold 绑定原 request_id 与 manager PID，并保存阶段、HTTP 开始、到达、释放、结束和实际 close。source-members 必须完整结束后才出现唯一管理请求。原 manager 的实际 spawn/close、完整 stdout/stderr 和已验证 ready 回执由同一 evidence 入口联合核对。发现开始到原 manager close 的跨度必须超过 180 秒，整次 prompt 到完成超过 240 秒；不能只相加计划延迟声称复现。实际 discovery 小于 180 秒，管理诊断小于 600 秒，初次读取小于 60 秒；ready 后到最终 consume 完成的可见跨度小于 180 秒，发现至最终 consume 的跨度扣除完整管理诊断后大于 180 秒，整次观测小于 840 秒。普通 post catalog 和最终 consume 各自必须包含至少 36 秒的实际延迟。
+通过须由原件重算实际时间。`cold-budget.json` version 3 将每个消费者 hold 绑定原 SDK ID，将管理 hold 绑定原 request_id 与 manager PID，并保存阶段、HTTP 开始、到达、释放、结束和实际 close。source-members 必须完整结束后才出现唯一管理请求。原 manager 的实际 spawn/close、完整 stdout/stderr 和已验证 ready 回执由同一 evidence 入口联合核对。发现开始到原 manager close 的跨度必须超过 180 秒，整次 prompt 到完成超过 240 秒；不能只相加计划延迟声称复现。实际 discovery 小于 180 秒，管理诊断小于 600 秒，初次读取小于 60 秒；ready 后到最终 consume 完成的可见跨度小于 180 秒，发现至最终 consume 的跨度扣除完整管理诊断后大于 180 秒，整次观测小于 840 秒。service-sync 和最终 consume 各自必须包含至少 36 秒的实际延迟。
 
-管理子进程关闭后，公开管理 API 仍可能读取 Library 来验证消费者 scope。若待延迟的 post-catalog-root 捕获了这类 GET，controller 验证仍是同一未完成管理请求、没有活动消费者 SDK 后立即释放，并重新等待相同路径。每次即时释放单列在 `deferred_holds`，保留原 request/PID、零人为延迟、完整 HTTP close；最多八次。它们不能兼任延迟样本，也不能计为 ready 后的 finalization。随后只有实际 ready 诊断之后的 SDK list 可以接收三个 catalog 延迟；两个正文延迟必须属于同一最终 ready consume。
+管理子进程关闭后，公开管理 API 仍可能读取 Library 来验证消费者 scope。若待延迟的 post-service-sync-root 捕获了这类 GET，controller 验证仍是同一未完成管理请求、没有活动消费者 SDK 后立即释放，并重新等待相同路径。每次即时释放单列在 `deferred_holds`，保留原 request/PID、零人为延迟、完整 HTTP close；最多八次。它们不能兼任延迟样本，也不能计为 ready 后的 finalization。随后只有实际 ready 诊断之后的 SDK service-sync 可以接收三个同步延迟；两个正文延迟必须属于同一最终 ready consume。
 
-这些观测区间不等同于产品内部的精确计费时点。管理诊断包含边界前后的少量工作，不能仅减去 manager 子进程生命周期来计算非管理时间。精确累计、切换和到期由 core 时间回归证明，包括 125 秒 discovery、163 秒 management、36 秒 catalog、30 秒 consume 的真实 production hook 路径。真实 Pi 必须继续完成完整根与 Requires 的 provider 正文，不能拿 manager ready 代替交付。原 360 秒 RPC 外层期限保留，它容纳这次受控延迟组合，不证明实际等待了 600 或 840 秒；若外层先结束，保留原失败和未结清管理事实，不推断产品已耗尽自己的额度。run 的 `cold-budget-phase-observation` 输出实际 SDK/request/PID 和各段时长，evidence 从同一批原件重新核算。
+这些观测区间不等同于产品内部的精确计费时点。管理诊断包含边界前后的少量工作，不能仅减去 manager 子进程生命周期来计算非管理时间。精确累计、切换和到期由 core 时间回归证明，包括 125 秒 discovery、163 秒 management、36 秒 service-sync、30 秒 consume 的真实 production hook 路径。真实 Pi 必须继续完成完整根与 Requires 的 provider 正文，不能拿 manager ready 代替交付。原 360 秒 RPC 外层期限保留，它容纳这次受控延迟组合，不证明实际等待了 600 或 840 秒；若外层先结束，保留原失败和未结清管理事实，不推断产品已耗尽自己的额度。run 的 `cold-budget-phase-observation` 输出实际 SDK/request/PID 和各段时长，evidence 从同一批原件重新核算。
 
 保存全部原始账本，沿同一 evidence 入口独立复算，拒绝错 SDK/request/PID、重复请求、未闭合 manager、过短延迟或过期区间。随后仍执行同一 case 的不同 PID、五分钟内 0 Notion / 0 Git / 0 management 暖读，以及独立空客户端。旧包失败与新包结果使用不同输出目录，旧 Store 和失败标签不改。现役 core 回归另覆盖 finalization 与 discovery 的独立余额、多 root/Requires/queued input 累计、找不到候选、Stop/session switch、重入/迟到 scope，以及过期 timer 尚未执行的边界。
 
-## 升级后的混合目录 Store
+## 当前多 selection 目录退休
 
-source-materialize-cache-upgrade 使用新的 legacy-source 远端事实、空客户端和真实只读发现。随后只在本场景私有 Store 中加入两个旧 v1 shared_library 目录；键排在实际发现所得 v2 目录前。输入 fixture 不携带消费状态，seed 不写正文、snapshot 或会话。另保留同 scope 的完整无关 v2 目录、另一 scope 的旧目录及各自 fence，作为字节不变的对照。
+`source-materialize-metadata-retirement` 使用尚未就绪的登记 Source 事实、空客户端和真实只读发现。随后仅在场景自有 Store 增加当前 shared_library v2 的同 scope、同 Library 多 selection 目录，含完整与不完整两类。另保留同 scope 的另一 Library 目录、另一 scope 的目录及各自 fence，作为字节不变的对照。seed 不含正文、snapshot 或会话；不保留旧 schema reader 或旧目录升级场景。
 
-先用旧独立安装包执行并保留首个失败，再用修复后的包在全新目录复验。不能改旧 Store、冻结包或失败标签。被动 observer 在真实 manager close、管理模块结果和实际 SDK 完整 list 返回处同步保存目录 payload、generation 与退休 fence。成功必须依次证明：manager 原始回执和实际 exit 0；旧目录及目标目录退休；无关与跨 scope 对照保持原字节；完整当前目录按新 generation 重建；正常 consume 与完整 root＋Requires provider 正文。随后照常执行小于五分钟的新 PID 0 Notion／0 Git／0 management 暖读，以及独立空 client 的 0 语义写／0 投影写。
+被动 observer 在真实 manager close、管理模块结果、service-sync 完成和后续明确 list 返回处同步保存 payload、generation 与退休 fence。成功依次证明：原 manager receipt 与 exit 0；受影响的同库 selection 退休；无关 Library 与跨 scope 对照字节不变；服务同步不假装重建显式 list 的完整目录；所选 consume 与完整 root＋Requires provider 交付；随后明确 list 才重建当前目录。不同 PID 的五分钟内暖读与独立空 client 继续验证，不用目录成功替代消费。
 
-cache-upgrade/seed.json、逐时点原件及索引、cache-upgrade-result.json 由同一公开 evidence 入口独立复算。缺退休、fence 未推进、错 scope、无关字节变化、目录未完整重建、消费越过目录屏障、缺原始 stderr 或实际 close 都失败。Node 负例同时破坏这些观测，不能只测试作者摘要。
+`metadata-retirement/seed.json`、逐时点原件及索引和 `metadata-retirement-result.json` 由同一 evidence 入口独立复算。缺退休、fence 未推进、错 scope、无关字节变化、没有明确目录重建、消费先于服务同步完成、缺原始 stderr 或实际 close 均失败。Node 负例破坏这些原件，不能只测试作者摘要。旧包失败与新包复验保留不同输出目录，不修改冻结包、旧 Store 或失败标签。
 
 ## 管理结果与消费者失败
 
@@ -141,7 +141,7 @@ Broker 再核当前 request/library/target/authorization_root、phase/code 及�
 | --- | --- | --- |
 | read | 60 秒 | 尚未进入授权 Source 准备的普通目录/consume，以及准备 scope 返回后的 task prompt 与 active restoration |
 | discovery | 180 秒 | 当前 Source scope 内三个既有 metadata 发现入口的 `withDiscovery` 调用，包括显式根和 Requires 查找 |
-| finalization | 180 秒 | 授权 Source 准备的默认阶段：receipt 校验、完整 catalog、普通 consume，以及同次图展开中非 discovery/management 的工作 |
+| finalization | 180 秒 | 授权 Source 准备的默认阶段：receipt 校验、service-sync、普通 consume，以及同次图展开中非 discovery/management 的工作 |
 | management | 600 秒 | 当前有效 Source scope 内公开 management API 的等待，包括该 API 内部的消费者 load/invalidate 收尾 |
 | context | 840 秒 | 从本 context 开始经过的全部墙钟时间；不等于四份额度的总和 |
 
@@ -164,7 +164,7 @@ stateDiagram-v2
     closed --> [*]
 ```
 
-每次切换和最终返回都检查已耗时间，即使 timer 回调尚未运行。实现显式保留总墙钟 840 秒；四桶剩余总和更大也不能延长它。源码回归覆盖每个桶累计、多 root/Requires/queued input、失败调用、旧 scope、纯 ready 的 60 秒边界和未执行 timer 的扣账。管理的 `finally` 扣账不能丢弃真实 receipt；已验证回执仍先沿现有 `onReceipt` 退休共享事实，再由取消/当前输入守卫决定是否允许本轮发布。真实 Pi 的 cold-budget 场景证明慢发现后仍能完成慢 catalog、完整消费与新进程复用。TLC 继续验证取消、owner 和发布资格的抽象，不把 SelectionGraph 的字节预算或有限模型结果当作墙钟、Promise 调度或精确分桶证明。
+每次切换和最终返回都检查已耗时间，即使 timer 回调尚未运行。实现显式保留总墙钟 840 秒；四桶剩余总和更大也不能延长它。源码回归覆盖每个桶累计、多 root/Requires/queued input、失败调用、旧 scope、纯 ready 的 60 秒边界和未执行 timer 的扣账。管理的 `finally` 扣账不能丢弃真实 receipt；已验证回执仍先沿现有 `onReceipt` 退休共享事实，再由取消/当前输入守卫决定是否允许本轮发布。真实 Pi 的 cold-budget 场景证明慢发现后仍能完成慢服务同步、完整消费与新进程复用。TLC 继续验证取消、owner 和发布资格的抽象，不把 SelectionGraph 的字节预算或有限模型结果当作墙钟、Promise 调度或精确分桶证明。
 
 超时和 Stop 只结束前台等待及旧 session 的发布资格，不终止已接纳 writer、不创建新 request、不删除 pending。固定 manager 的服务端时限与未知派发恢复仍由它自己的配置和 Store 决定。迟到回执可以失效共享事实，不能追加到已取消 session、激活选择或进入 provider。未捕获 manager exit 时如实记录未捕获；PID 消失不能推断 exit 0。原独立 cancel-late 场景继续核实际取消、session 替换、原 writer 迟到结清和后续正常消费。
 
@@ -222,10 +222,10 @@ A/B 全目标 Source HTTP 均须为 0，B 完成距 F prompt 完成少于五分�
 其余 authority/receipt 负例沿以下现有单测核对：真实 input receipt、精确 roots/scope/session/branch、引用/代码围栏美元名、取消与撤销；请求/返回 Library、注册、commit/revision 和 physical identity；pending/blocked、迟到 receipt、旧 pin 和最终 provider fence。它们不能替代上述实际 Pi 成功和取消路径。
 
 ~~~sh
-bun test packages/context-broker/scripts/preparation-authority.test.ts packages/context-broker/scripts/source-materialization-contract.test.ts packages/context-broker/scripts/source-member-candidates.test.ts packages/context-broker/scripts/notion-management.test.ts packages/context-broker/scripts/source-materialization.test.ts packages/context-broker/scripts/source-materialization-catalog.test.ts packages/context-broker/scripts/notion-sdk.test.ts
+bun test packages/context-broker/scripts/preparation-authority.test.ts packages/context-broker/scripts/source-materialization-contract.test.ts packages/context-broker/scripts/source-member-candidates.test.ts packages/context-broker/scripts/notion-management.test.ts packages/context-broker/scripts/source-materialization.test.ts packages/context-broker/scripts/source-materialization-service.test.ts packages/context-broker/scripts/notion-sdk.test.ts
 bun test packages/context-broker/scripts/host-prepare.test.ts packages/context-broker/scripts/resource-read-host.test.ts packages/context-broker/scripts/host-content-search.test.ts packages/context-broker/scripts/nonblocking-context.test.ts
 PI_QUEUED_INPUT_PACKAGE=/absolute/installed/pi bun test packages/context-broker/scripts/pi-queued-input.test.ts
-node --test scripts/notion-sdk-pi.test.mjs scripts/notion-sdk-pi-cache-upgrade.test.mjs scripts/skill-consumption-source-observer.test.mjs scripts/notion-skill-graph-model-evidence.test.mjs
+node --test scripts/notion-sdk-pi.test.mjs scripts/notion-sdk-pi-metadata-retirement.test.mjs scripts/skill-consumption-source-observer.test.mjs scripts/notion-skill-graph-model-evidence.test.mjs
 ~~~
 
 未知写另由 CLI operation/source-writer 的真实 HTTP/Store 回放和 current-lifecycle 的 SourceWriterSettlement 负责。业务/控制 PATCH 结果未知时，即使 desired 相等也不能派发第二次；唯一原写终结前拒绝 successor，任一子意图未结清就不能先替换父 Source。客户端取消仅撤销等待和发布资格，不删除 manager pending 或因超时自动接管。
@@ -234,7 +234,7 @@ node --test scripts/notion-sdk-pi.test.mjs scripts/notion-sdk-pi-cache-upgrade.t
 
 如果目录、TTL、readiness 或事实失效发生变化，还必须运行 [新进程缓存四例](session-cache-recovery.md#新进程复用) 的 http-warm-restart、http-warm-directory-expired、http-smart-revalidate、http-smart-current。它们拥有原先缓存全链路回归，新增物化案例不替代它们。
 
-现役 CI 使用同一冻结 CLI 生成器、独立安装 Broker 与 Pi 1.6.0 执行原五例、独立取消迟到例和冷目录慢请求例与混合旧目录升级例，以及成员能力阻断负例，随后逐例运行同一 `evidence` 入口。失败也保留原始证据。`verification-skill-routing.test.mjs` 要求生成器、九次实际执行、九次独立回放及各自上传目录齐全；文档有命令不能替代该自动执行链。
+现役 CI 使用同一冻结 CLI 生成器、独立安装 Broker 与 Pi 1.6.0 执行原五例、独立取消迟到例和冷目录慢请求例与当前多 selection 目录退休例，以及成员能力阻断负例，随后逐例运行同一 `evidence` 入口。失败也保留原始证据。`verification-skill-routing.test.mjs` 要求生成器、九次实际执行、九次独立回放及各自上传目录齐全；文档有命令不能替代该自动执行链。
 
 ## 结果范围
 

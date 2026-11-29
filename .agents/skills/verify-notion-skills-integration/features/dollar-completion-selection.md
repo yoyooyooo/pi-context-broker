@@ -2,7 +2,7 @@
 
 当前 `$name@source` 候选来自实际可见的当前目录，使用 source namespace；不恢复 repo/upstream 隐式 namespace。名称、source、scope、logical ID、locator 与引用保持独立，接受候选后不能换成同名对象。
 
-源码入口复用 completion、naming-contract、accepted-selections、session-short-ref、view-discovery 和 input-guard，完整执行由 `bun run check:broker` 统一。保留 Unicode/百分号、同名多源、false-enabled、permission、partial View 与旧 locator 拒绝等守卫。
+源码入口复用 completion、naming-contract、accepted-selections、session-short-ref、pi-local-catalog 和 input-guard，完整执行由 `bun run check:broker` 统一。保留 Unicode/百分号、同名多源、false-enabled、permission、明确远端查询 partial、完整 V 与旧 locator 拒绝等守卫。
 
 普通未知字符串不自动变成接受引用。明确接受后来源失效时向用户/模型说明未加载；取消与新 epoch 隔离，迟到选择不能激活正文。菜单出现、草稿接受、完整正文投递与 turn 完成各自判断。
 

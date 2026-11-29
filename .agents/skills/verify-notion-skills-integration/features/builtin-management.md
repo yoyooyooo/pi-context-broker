@@ -14,7 +14,7 @@ Broker 与 Tern 分发三份完整的本地 Skill，经普通发现、选择与�
 
 ## 执行路线
 
-先构建本次 CLI/Broker。跨仓开发可以使用 `NTN_SKILLS_BUILD_ENTRY`；正式产物固定已发布 CLI 依赖。逻辑回归使用既有 `bundled-builtins.test.ts`、`accepted-selections.test.ts`、smoke 与 completion 检查；独立包使用 `control.mjs run distribution`，宿主消费和 UI 使用现有 source/editor/Pi PTY 或三 surface 路线。
+先构建本次 CLI/Broker。跨仓开发可以使用 `NTN_SKILLS_BUILD_ENTRY`；正式产物固定已发布 CLI 依赖。逻辑回归使用既有 `bundled-builtins.test.ts`、`accepted-selections.test.ts`、smoke 与 completion 检查；独立包使用 `scripts/verify-artifacts.mjs`，宿主消费和终端使用现役 `scripts/notion-sdk-pi.mjs`、`scripts/pi-dollar-pty.mjs` 和 daily 入口。OMP/Tern 验收延期。
 
 分别检查 Pi terminal、OMP terminal、OMP native GUI 的候选、接受草稿、完整正文和资源。Tern 手动 picker 插入完整身份 token；宿主自动补全在接受事件记录精确身份。正文、资源、CLI 指引、多来源隔离和实际模型使用分别报告，不以候选出现代替正文消费。
 
