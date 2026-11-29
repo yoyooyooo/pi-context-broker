@@ -32,6 +32,8 @@ node .agents/skills/verify-notion-consumer-state/scripts/control.mjs doctor
 
 Doctor 核完整工具哈希、受支持 Node/Bun/Java 和已有依赖。缺工具或来源不一致记 blocked；它不访问真实 Notion、不调用模型，也不证明认证。
 
+锁定 JAR 的 TLA+ Tools 发布标签为 `v1.7.4`，其 TLC engine banner 为 `2.19`；二者是同一 JAR 的不同版本标识。当前 `summary.tlc` 记录发布标签。工具身份以锁定 SHA、JAR manifest 和原始 TLC banner 一起核对，不因版本字符串不同更换工具。
+
 ## 执行既有检查
 
 改变模型、入口或整体源码映射时执行完整 run；仅定位一个受影响状态时执行该模型的全部配置和对应真实守卫。
@@ -51,6 +53,8 @@ node scripts/check-consumer-state-mutations.mjs --out "$CONSUMER_MUTATION_PARENT
 ```
 
 mutation 输出目录本身须不存在。按实际变化从上述表格选择模型，不复制工具内部参数。模型 runner 生成 Mermaid/report/TLC；需要展示图时依照 [图形产物复现](../../../docs/formal-verification-maintenance.md#图形产物定位与复现)，只渲染本次真实生成的图。
+
+单模型切片保留该次 `summary.json`、所有原始 TLC 输出、实际命令、源码与工具身份及文件哈希；逐配置核对 complete、cut、独立规则和原始 verdict。对应真实守卫有自己的 baseline/mutated/restored 回执。`control evidence` 只接受上述完整 run 的六步骤 v2 manifest，不能用它为单切片补造完整运行；未执行的其余步骤明确记 `not_run`。
 
 T01 涉及缓存、变化证据、TTL、库选择、启动/SDK 次序或会话复用时，必须交接 [新进程缓存验证](../verify-notion-skills-integration/features/session-cache-recovery.md#新进程复用) 的 `http-warm-restart`、`http-warm-directory-expired`、`http-smart-revalidate` 和 `http-smart-current`，随后复验普通安装。Core 持有跨进程事实 epoch、完整集合、权限/退休记录和最终全闭包读集；Broker 消费其准入结果，保持 ticket、scope、原 pin 与完整交付守卫。metadata unchanged 不独立证明整图可用，known dirty 遇到 unknown 不恢复旧资格。这里的模型、SDK 或 hooks 只证明对应状态守卫，不能代填新 PID/session、全部 HTTP、准确的 snapshot/校验时间与实际 provider 全文的 host 结果。
 
