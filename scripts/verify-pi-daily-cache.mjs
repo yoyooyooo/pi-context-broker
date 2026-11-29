@@ -377,9 +377,17 @@ export async function cachePlan(config) {
 }
 
 /** Keep diagnostics outside the first-to-reuse interval; a failed phase never starts its successor. */
-export async function runCacheSequence({ delivery, runPhase, serializerFor, freezeSelection }) {
+export async function runCacheSequence({ delivery, identity, runPhase, serializerFor, freezeSelection }) {
   let d, a, b, selection, serializer;
   if (delivery) {
+    assert.deepEqual(delivery.first.host.launcher, identity.host.launcher, 'First Pi launcher changed');
+    // First-reference reports carry the loaded module's flat FileIdentity.
+    // Keep this gate in the dispatcher, before serializer work or any Pi launch.
+    const autoload = delivery.first.autoload;
+    assert.ok(autoload && typeof autoload === 'object' && !Array.isArray(autoload), 'First Broker identity is required');
+    const loaded = identity.files.filter(file => file.realpath === autoload.realpath);
+    assert.equal(loaded.length, 1, 'First loaded a different Broker');
+    assert.deepEqual(loaded[0], autoload, 'First loaded a different Broker');
     selection = delivery.selection;
     serializer = await serializerFor(delivery.first.observed_host);
     assert.deepEqual(serializer, delivery.first.serializer, 'First and reuse must use the same actual serializer');
@@ -408,13 +416,10 @@ export async function runCache(config, { classifyDailyHttp }) {
   try {
     const delivery = opt.immediateReuse ? await loadImmediateReuse(opt.immediateReuse, opt) : undefined;
     if (delivery) {
-      assert.deepEqual(delivery.first.host.launcher, info.host.launcher, 'First Pi launcher changed');
-      const loaded = info.files.find(file => file.realpath === delivery.first.autoload?.entry?.realpath);
-      assert.ok(loaded && loaded.sha256 === delivery.first.autoload.entry.sha256, 'First loaded a different Broker');
       opt.immediateInput = delivery.prompt;
       result.immediate_reuse = { first_result: delivery.files[0], evidence: delivery.files, order: ['F', 'A', 'B', 'D'] };
     }
-    const { d, a, b, serializer } = await runCacheSequence({ delivery,
+    const { d, a, b, serializer } = await runCacheSequence({ delivery, identity: info,
       runPhase: async (name, target, selectedSerializer) => {
         const receipt = await phase(name, opt, info, classifyDailyHttp, target, selectedSerializer);
         result.phases.push(receipt); return receipt;

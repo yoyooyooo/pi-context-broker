@@ -140,7 +140,15 @@ async function firstFixture() {
     entry: { realpath: '/ordinary/pi/cli.js', sha256: hash('entry') }, node: { realpath: '/ordinary/node', sha256: hash('node') },
     package: { name: '@earendil-works/pi-coding-agent', version: '1.6.0', root: '/ordinary/pi', manifest: { sha256: hash('package') } } };
   const serializer = { serializer: { path: '/ordinary/serializer.js', sha256: hash('serializer') }, api_package: { sha256: hash('api') } };
+  // Actual F11/F12 report shape, with machine paths normalized. Autoload is
+  // the FileIdentity itself, not { entry: FileIdentity }.
+  const autoload = { path: '/ordinary/broker/src/index.ts', realpath: '/ordinary/broker/src/index.ts',
+    bytes: 142366, sha256: 'fce7bc59a8158bee042914e4e5b8a6d8a140413472f7fba0ad76296f505935fd' };
+  const launcher = { path: '/ordinary/bin/pi', realpath: '/ordinary/pi-shim',
+    bytes: 639, sha256: '6617e459ff67a93c7161dab844e62fb78e966fad5ed041637ec635279c52af16' };
+  const identity = { host: { launcher: { ...launcher } }, files: [{ ...autoload }] };
   const first = { version: 1, kind: 'ordinary-pi-first-reference', status: 'consumer_path_passed',
+    host: { launcher }, autoload,
     target: { library, query: 'test-skill', skill: 'root', page }, input: '$test-skill@notion Apply this Skill to this task.',
     launch: { cwd: '/ordinary/project', args: ['--mode', 'rpc', '--session-dir', join(directory, 'sessions')], normal_extensions_and_skills: true },
     consume: { graph: g, request_id: 'consume-first' }, observed_host: host,
@@ -154,7 +162,7 @@ async function firstFixture() {
     { event: 'close', pid: 100, cwd: first.launch.cwd, args: first.launch.args, at: at(1050), code: 0, signal: null, observedExit: true }], true);
   const opt = { library, query: 'test-skill', maxAgeMs: 300000, cwd: first.launch.cwd };
   const writeResult = value => save('result.json', value).then(result => ({ result }));
-  return { directory, first, session, wire, save, writeResult, opt, binding: await writeResult(first) };
+  return { directory, first, identity, session, wire, save, writeResult, opt, binding: await writeResult(first) };
 }
 
 test('an explicitly present malformed immediate mode never falls back to D/A/B', () => {
@@ -263,7 +271,7 @@ test('the actual phase dispatcher starts immediate consumption before diagnostic
   for (const prior of [undefined, delivery]) {
     const calls = [];
     const phases = immediatePhases(delivery);
-    const result = await runCacheSequence({ delivery: prior, serializerFor: async () => fixture.first.serializer,
+    const result = await runCacheSequence({ delivery: prior, identity: fixture.identity, serializerFor: async () => fixture.first.serializer,
       freezeSelection: async selection => assert.deepEqual(selection, delivery.selection),
       runPhase: async (name, selection) => {
         calls.push(name); if (name !== 'D') assert.deepEqual(selection, delivery.selection);
@@ -272,17 +280,49 @@ test('the actual phase dispatcher starts immediate consumption before diagnostic
     assert.deepEqual(calls, prior ? ['A', 'B', 'D'] : ['D', 'A', 'B']); assert.equal(result.d.phase, 'D');
   }
   const calls = [];
-  await assert.rejects(() => runCacheSequence({ delivery, serializerFor: async () => fixture.first.serializer, freezeSelection: async () => {},
+  await assert.rejects(() => runCacheSequence({ delivery, identity: fixture.identity, serializerFor: async () => fixture.first.serializer, freezeSelection: async () => {},
     runPhase: async name => { calls.push(name); throw Error('consumption failed'); } }), /consumption failed/);
   assert.deepEqual(calls, ['A']);
   for (const failingPhase of ['A', 'B']) for (const request of ['directory_requests', 'metadata_requests', 'library_root_structure_requests']) {
     const phases = immediatePhases(delivery), calls = [];
     const receipt = phases.find(phase => phase.phase === failingPhase);
     receipt.http[request] = 1; receipt.http.all_target_requests = 1; receipt.http.sdk_requests = 1;
-    await assert.rejects(() => runCacheSequence({ delivery, serializerFor: async () => fixture.first.serializer, freezeSelection: async () => {},
+    await assert.rejects(() => runCacheSequence({ delivery, identity: fixture.identity, serializerFor: async () => fixture.first.serializer, freezeSelection: async () => {},
       runPhase: async name => { calls.push(name); return phases.find(phase => phase.phase === name); } }), /target Source HTTP/);
     assert.deepEqual(calls, failingPhase === 'A' ? ['A'] : ['A', 'B']);
   }
+});
+
+
+test('cache-run preflight rejects changed or malformed first Broker identities before any successor work', async () => {
+  const fixture = await firstFixture();
+  const accepted = await loadImmediateReuse(fixture.binding, fixture.opt, { now: Date.parse(at(1200)) });
+  const mutations = [
+    first => { delete first.autoload; },
+    first => { first.autoload = null; },
+    first => { first.autoload = { entry: first.autoload }; },
+    first => { first.autoload = [first.autoload]; },
+    first => { first.autoload.path = '/different/broker/src/index.ts'; },
+    first => { first.autoload.realpath = '/different/broker/src/index.ts'; },
+    first => { first.autoload.sha256 = hash('different Broker bytes'); },
+    first => { first.autoload.bytes++; },
+    first => { first.autoload.extra = 'unknown identity shape'; },
+    first => { first.host.launcher.sha256 = hash('different Pi launcher'); },
+  ];
+  for (const mutate of mutations) {
+    const delivery = structuredClone(accepted), calls = []; mutate(delivery.first);
+    await assert.rejects(() => runCacheSequence({ delivery, identity: fixture.identity,
+      serializerFor: async () => { calls.push('serializer'); return fixture.first.serializer; },
+      freezeSelection: async () => { calls.push('selection'); },
+      runPhase: async name => { calls.push(name); return immediatePhases(delivery).find(phase => phase.phase === name); },
+    }), /Broker|launcher/);
+    assert.deepEqual(calls, [], 'An invalid first identity must stop before serializer, selection, A, B or D');
+  }
+  const identity = structuredClone(fixture.identity);
+  identity.files.push({ ...identity.files[0] });
+  await assert.rejects(() => runCacheSequence({ delivery: accepted, identity,
+    serializerFor: async () => assert.fail('Ambiguous loaded module reached serializer'),
+  }), /different Broker/);
 });
 
 async function gitFixture() {
