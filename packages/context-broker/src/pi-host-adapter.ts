@@ -8,6 +8,8 @@ import { consumptionEffectsJsonSchema } from "./consumption-effects";
 import { createPiReadRenderers } from "./pi-read-renderer";
 import { loadPiNotionRenderers } from "./pi-notion-renderer";
 import { relativeReadInput } from "./native-reference";
+import type { PiLocalCatalog } from "./pi-local-catalog";
+import { piNativeBody } from "./pi-native-body";
 
 const escapeText = (value: string) => value.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;");
 const PI_PACKAGE_NAME = "@earendil-works/pi-coding-agent";
@@ -30,17 +32,15 @@ const resourceOutputSchema = {
   }, required: ["status", "files"], additionalProperties: false,
 };
 
-export function createPiHostAdapter(api: ExtensionAPI, loadReadFactory: ReadFactoryLoader = loadPiReadFactory): HostCapabilities {
-  let records: SkillRecord[] = [];
-  let discoveredPaths: string[] | undefined;
-  api.on("resources_discover", () => {
-    discoveredPaths = records.map(record => record.metadataIndexPath ?? record.path);
-    return { skillPaths: discoveredPaths };
-  });
+export function createPiHostAdapter(api: ExtensionAPI, loadReadFactory: ReadFactoryLoader = loadPiReadFactory, catalog?: PiLocalCatalog): HostCapabilities {
   return {
     paths: { host: "pi" },
     submission: { mode: "transform", receipt: "input-digest" },
     metadataDiscovery: "deferred",
+    independentInputAvailable(ctx) {
+      if (!catalog) throw Object.assign(new Error("Pi local catalog bridge is required."), { code: "HOST_LOCAL_CATALOG_UNSUPPORTED" });
+      return catalog.inputAvailable(ctx);
+    },
     notionToolRenderers: loadPiNotionRenderers,
     presentAuthorization: presentPiAuthorization,
     registerReadExecutor(execute, displayForCall) {
@@ -128,13 +128,12 @@ export function createPiHostAdapter(api: ExtensionAPI, loadReadFactory: ReadFact
     },
     handledInput: { action: "handled" }, continuedInput: { action: "continue" },
     transformInput(text, images) { return { action: "transform", text, images }; },
-    async registerCatalog(next, signal) {
+    async registerCatalog(next, signal, ctx, roots = []) {
       signal?.throwIfAborted();
-      records = next.filter(record => record.kind === undefined || record.kind === "skill");
-      const paths = records.map(record => record.metadataIndexPath ?? record.path);
-      // Pi 1.4 collects these paths only at startup/reload. Late metadata is
-      // available through the broker prompt/read/input gates, not its native menu.
-      return discoveredPaths === undefined || paths.length === discoveredPaths.length && paths.every((path, index) => path === discoveredPaths![index]);
+      if (!ctx) return true;
+      if (!catalog) throw Object.assign(new Error("Pi local catalog bridge is unavailable"), { code: "HOST_LOCAL_CATALOG_UNSUPPORTED" });
+      catalog.replace(ctx, next.filter(record => record.kind !== "prompt"), roots);
+      return true;
     },
     skillInstructions(_record, { directory, directoryRedacted }) {
       return [
@@ -148,7 +147,7 @@ export function createPiHostAdapter(api: ExtensionAPI, loadReadFactory: ReadFact
       // A persisted native invocation must not point at an ephemeral index alias.
       const path = snapshot.path;
       const name = (metadata.token ?? metadata.name).replace(/[^a-z0-9-]/g, "-");
-      const body = snapshot.body!;
+      const body = piNativeBody(snapshot.body!).body;
       const block = `<skill name="${name}" location="${path}">\nReferences are relative to ${dirname(path)}.\n\n${body}\n</skill>`;
       return args ? `${block}\n\n${args}` : block;
     },

@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { installHostSkills } from "../src/host-skills";
-import { createPiHostAdapter } from "../src/pi-host-adapter";
+import { createPiHostAdapter } from "./fixtures/pi-host";
 import { buildCliGuidance } from "../src/index";
 import type { ConfigFile, ExtensionAPI, ExtensionContext, NativeSkillSearchDefinition, PiReadDefinition, SkillRecord } from "../src/types";
 
@@ -60,7 +60,7 @@ test("Pi extension reinstallation recomputes Notion capabilities across disabled
 test("Pi exposes one Notion consumption contract and keeps use outside nested code execution", async () => {
   const registered: Parameters<NonNullable<ExtensionAPI["registerTool"]>>[0][] = [];
   const active = ["read", "notion_list", "notion_use", "bash", "tool_search"];
-  const config: ConfigFile = { sources: [{ id: "notion", type: "notion", prefetch: false }] };
+  const config: ConfigFile = { sources: [{ id: "notion", type: "notion" }] };
   const api: ExtensionAPI = { on() {}, registerTool(tool) { registered.push(tool); }, getActiveTools: () => [...active] };
   await installHostSkills(api, {
     config,
@@ -106,7 +106,7 @@ test("an empty metadata page retains incomplete or unknown source coverage", asy
     let list: NativeSkillSearchDefinition | undefined;
     const api: ExtensionAPI = { on() {}, registerTool(tool) { if (tool.name === "notion_list") list = tool; } };
     const host = await installHostSkills(api, {
-      config: { sources: [{ id: "notion", type: "notion", prefetch: false }] },
+      config: { sources: [{ id: "notion", type: "notion" }] },
       getRecords: async () => ({ records: [], failures: [], lists: [{ sourceId: "notion", policy: "default", exhaustive }] }),
       loadRecord: async () => { throw new Error("Discovery must not read instructions"); },
     }, createPiHostAdapter(api));
@@ -133,7 +133,7 @@ test("Notion discovery reports disabled metadata and permission failures indepen
   });
   const api: ExtensionAPI = { on() {}, registerTool(tool) { if (tool.name === "notion_list") list = tool; } };
   const host = await installHostSkills(api, {
-    config: { sources: [{ id: "notion", type: "notion", prefetch: false }, { id: "denied", type: "notion", prefetch: false }] },
+    config: { sources: [{ id: "notion", type: "notion" }, { id: "denied", type: "notion" }] },
     getRecords: async () => ({ records, failures: [{ sourceId: "denied", code: "ACCESS_DENIED" }],
       lists: [{ sourceId: "notion", policy: "default", exhaustive: true }] }),
     loadRecord: async () => { bodyLoads++; throw new Error("Metadata must not load bodies"); },

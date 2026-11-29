@@ -1,6 +1,4 @@
-import { mkdir, mkdtemp, symlink } from "node:fs/promises";
-import { tmpdir } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { HostCapabilities } from "./host-adapter";
 import type { ExtensionAPI } from "./types";
@@ -17,7 +15,6 @@ export function createOmpHostAdapter(api: ExtensionAPI): HostCapabilities {
   const native = api.pi!;
   let setting: Setting | undefined;
   let installed = new Set<string>();
-  const aliases = new Map<string, string[]>();
   const installedEditors = new WeakSet<object>();
   return {
     paths: { host: "omp", agentDir: native.getAgentDir?.() },
@@ -86,10 +83,10 @@ export function createOmpHostAdapter(api: ExtensionAPI): HostCapabilities {
       const { installOmpDollarAutocompleteEditor } = await import("./omp-dollar-editor");
       if (await installOmpDollarAutocompleteEditor(ctx, bind)) installedEditors.add(ctx.ui);
     },
-    async registerCatalog(records, signal) {
+    async registerCatalog(records, signal, _ctx, projectionRoots = []) {
       records = records.filter(record => record.kind === undefined || record.kind === "skill");
       if (!native.settings) return false;
-      if (!records.some(record => record.metadataIndexPath) && !installed.size) return true;
+      if (!records.length && !installed.size) return true;
       if (!setting) {
         // OMP-only optional peer cannot be statically imported by the Pi distribution.
         try { setting = (await import("@oh-my-pi/pi-coding-agent/config/registry")).lookup("skills.customDirectories") as Setting | undefined; }
@@ -98,15 +95,7 @@ export function createOmpHostAdapter(api: ExtensionAPI): HostCapabilities {
       if (!setting) return false;
       const current = setting.get(native.settings);
       const others = Array.isArray(current) ? current.filter((path): path is string => typeof path === "string" && !installed.has(path)) : [];
-      const root = await mkdtemp(join(tmpdir(), "context-broker-omp-defaults-"));
-      aliases.clear();
-      for (const [index, record] of records.entries()) {
-        const directory = join(root, String(index));
-        if (record.metadataIndexPath) await symlink(dirname(resolve(record.metadataIndexPath)), directory, "dir");
-        else { await mkdir(directory); await symlink(resolve(record.path), join(directory, "SKILL.md")); }
-        aliases.set(record.metadataIndexPath ?? record.path, [join(directory, "SKILL.md")]);
-      }
-      const next = new Set(records.length ? [root] : []);
+      const next = new Set(projectionRoots);
       signal?.throwIfAborted();
       // OMP scans child entries only; this root contains exclusively eligible metadata.
       setting.override(native.settings, [...new Set([...others, ...next])]);
@@ -114,7 +103,6 @@ export function createOmpHostAdapter(api: ExtensionAPI): HostCapabilities {
       // Deferred publication may finish after the host's startup catalog snapshot.
       return false;
     },
-    catalogPaths(record) { return aliases.get(record.metadataIndexPath ?? record.path) ?? []; },
     async buildPrompt(snapshot, args, prompt) {
       if (!native.buildSkillPromptMessage) throw Object.assign(new Error("HOST_SKILL_API_UNAVAILABLE"), { code: "HOST_SKILL_API_UNAVAILABLE" });
       return (await native.buildSkillPromptMessage({ name: snapshot.name, filePath: snapshot.path, baseDir: dirname(snapshot.path) }, { args, prompt })).message;

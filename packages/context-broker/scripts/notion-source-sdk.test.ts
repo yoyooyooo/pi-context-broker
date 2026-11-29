@@ -5,7 +5,7 @@ import { noConsumptionWrites } from "../src/consumption-effects";
 import { normalizeSources } from "../src/sources";
 import { sourceFailureMessage } from "../src/notion-source";
 import { installHostSkills, type HostSkills } from "../src/host-skills";
-import { createPiHostAdapter } from "../src/pi-host-adapter";
+import { createPiHostAdapter } from "./fixtures/pi-host";
 import { buildInjectedContextMessage } from "../src/index";
 import { sourceMessageText } from "../src/session-source-snapshot";
 import type { AgentMessage, ExtensionAPI, ExtensionContext } from "../src/types";
@@ -16,52 +16,6 @@ import { createHash } from "node:crypto";
 const hash = (value: string) => createHash("sha256").update(value).digest("hex");
 const uuid = (n: number) => "00000000-0000-4000-8000-" + n.toString().padStart(12, "0");
 const exists = (path: string) => stat(path).then(() => true, () => false);
-
-test("a settled catalog publishes candidates while the same SDK operation still waits for its View", async () => {
-  const f = await fixture();
-  let enter!: () => void, release!: () => void, notifications = 0;
-  const entered = new Promise<void>(resolve => { enter = resolve; });
-  const held = new Promise<void>(resolve => { release = resolve; });
-  let published: ReturnType<typeof f.boundary.readNotionCandidateSnapshot> | undefined;
-  f.state.list = async options => {
-    options.onCatalogSettled?.();
-    enter();
-    await held;
-    return { version: 1, catalog: { ok: true, value: f.state.catalog }, directory: { ok: true, value: f.state.catalog } };
-  };
-  let completed = false;
-  const discovery = f.boundary.discoverNotionCatalogAndDirectory(f.source, f.root, {}, { onCatalogSettled: source => {
-    notifications++;
-    published = f.boundary.readNotionCandidateSnapshot(source, f.root);
-  } }).finally(() => { completed = true; });
-  try {
-    await entered;
-    expect(notifications).toBe(1);
-    expect(completed).toBe(false);
-    const snapshot = await published;
-    if (snapshot?.kind !== "snapshot") throw new Error("Expected the settled catalog snapshot");
-    expect(snapshot.candidates).toHaveLength(1);
-    expect(await exists(f.source.cacheDir!)).toBe(false);
-    expect(f.calls.map(call => call.operation)).toEqual(["list", "candidates"]);
-  } finally { release(); await discovery; }
-  expect(notifications).toBe(1);
-});
-
-test("an early combined discovery refusal publishes its local denial once and cancelled discovery stays silent", async () => {
-  for (const cancelled of [false, true]) {
-    const f = await fixture(), controller = new AbortController();
-    let notifications = 0;
-    f.state.list = async () => {
-      if (cancelled) controller.abort();
-      throw { code: "ACCESS_DENIED" };
-    };
-    const error = await f.boundary.discoverNotionCatalogAndDirectory(f.source, f.root, {}, {
-      signal: controller.signal, onCatalogSettled: () => { notifications++; },
-    }).catch(error => error);
-    expect(error.code).toBe(cancelled ? "SOURCE_CANCELLED" : "ACCESS_DENIED");
-    expect(notifications).toBe(cancelled ? 0 : 1);
-  }
-});
 
 test("custom Notion CLI configuration is retired with an actionable upgrade error", () => {
   for (const command of ["ntn-skills", ["node", "/old/ntn-skills.js"]])
@@ -97,10 +51,10 @@ test("current Skill, Router and Prompt loads use one SDK consume and retain the 
     const f = await fixture(kind), loaded = await f.boundary.loadNotionSkill(f.selected, f.source, f.root);
     expect(loaded.body).toBe(f.body); expect(await readFile(loaded.path, "utf8")).toBe(f.body);
     expect(loaded.entryManifest).toMatchObject({ manifest_complete: true, local_files_ready: false, materialized_paths: [f.record.entrypoint] });
-    expect(loaded.entryManifest?.files).toEqual([...f.files].sort((a, b) => a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
+    expect(loaded.entryManifest?.files).toEqual(f.files);
     expect(f.calls).toHaveLength(1); expect(f.calls[0]).toMatchObject({ operation: "consume", input: { purpose: "inspect", freshness: { policy: "max_age", max_age_ms: 1000 } } });
     expect(f.calls[0]!.options).not.toHaveProperty("readOnly");
-    expect(await exists(join(f.source.cacheDir!, "snapshots"))).toBe(false);
+    expect(await exists(join(f.obsoleteBrokerCache, "snapshots"))).toBe(false);
     for (const file of f.files.slice(1)) {
       expect(await exists(join(loaded.entryManifest!.root, file.path))).toBe(false);
       const path = await f.boundary.loadNotionResource(loaded, file.path, f.source, f.root);
@@ -120,7 +74,7 @@ test("Source main and sparse Notion bindings retain every source path and exact 
     expect(await readFile(loaded.path, "utf8")).toBe(f.body);
     expect(loaded.preparationBinding?.ref).not.toContain("file_id=");
     expect(loaded.fileBindings?.map(binding => binding.path)).toEqual(boundPaths);
-    expect(loaded.entryManifest?.files).toEqual([...f.files].sort((a, b) => a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
+    expect(loaded.entryManifest?.files).toEqual(f.files);
     for (const file of f.files) expect(file.ref).not.toContain("file_id=");
     for (const file of f.files.slice(1)) {
       const path = await f.boundary.loadNotionResource(loaded, file.path, f.source, f.root);
@@ -154,6 +108,7 @@ test("Pi explicitly submits Prompt source bytes in both turns without activating
     },
     confirmDelivery: records => { activated += records.length; },
   }, createPiHostAdapter(api));
+  await emit("session_start", {});
   for (const turn of [1, 2]) {
     const user: AgentMessage = { role: "user", content: "$entry task " + turn };
     await emit("input", { source: "rpc", text: user.content });
@@ -167,7 +122,7 @@ test("Pi explicitly submits Prompt source bytes in both turns without activating
     expect(f.calls).toHaveLength(turn);
     await emit("before_provider_request", {});
     await emit("after_provider_response", { status: 200 });
-    await emit("agent_end", {});
+    await emit("agent_settled", {});
   }
   expect(f.calls.map(call => call.operation)).toEqual(["consume", "consume"]);
   expect(skillGraphCalls).toBe(0); expect(activated).toBe(0);
@@ -188,7 +143,7 @@ test.skipIf(!process.env.CONTEXT_BROKER_GRAPH_CORE)("a partial or inconsistent m
       return value;
     };
     await expect(f.boundary.loadNotionSkill(f.selected, f.source, f.root)).rejects.toBeDefined();
-    expect(f.calls).toHaveLength(1); expect(await exists(f.source.cacheDir!)).toBe(false);
+    expect(f.calls).toHaveLength(1); expect(await exists(f.obsoleteBrokerCache)).toBe(false);
   }
 });
 
@@ -196,18 +151,7 @@ test.skipIf(!process.env.CONTEXT_BROKER_GRAPH_CORE)("current SDK observations ca
   const f = await fixture("skill", { legacySnapshot: true });
   await expect(f.boundary.loadNotionSkill(f.selected, f.source, f.root)).rejects.toMatchObject({ code: "CONSUME_INVALID_PROOF" });
   expect(f.calls).toHaveLength(1); expect(f.state.decoded).toBe(0);
-  expect(await exists(f.source.cacheDir!)).toBe(false);
-});
-
-test("background prefetch uses the same bounded SDK operation without publishing a host tree", async () => {
-  const f = await fixture(), signal = new AbortController().signal;
-  const result = await f.boundary.prefetchNotionSkills({ source: f.source, records: [f.selected],
-    budget: { maxNodes: 1, maxDepth: 0, maxBytes: 65536, maxTimeMs: 5000, rateShare: 0.1 } }, f.root, signal);
-  expect(result.preparedNodes).toBe(1); expect(f.calls).toHaveLength(1);
-  expect(f.calls[0]).toMatchObject({ operation: "consume", input: { purpose: "inspect", budget: { maxNodes: 1, maxDepth: 0, maxInstructionBytes: 65536 } },
-    options: { signal, execution: { priority: "prefetch", timeBudgetMs: 5000, queueBudgetMs: 1000, rateShare: 0.1 } } });
-  expect(f.calls[0]!.options).not.toHaveProperty("readOnly");
-  expect(await exists(f.source.cacheDir!)).toBe(false);
+  expect(await exists(f.obsoleteBrokerCache)).toBe(false);
 });
 
 test("current acquisition failures retain their next action across catalog, body and resource operations", async () => {
@@ -229,7 +173,7 @@ test("current acquisition failures retain their next action across catalog, body
   ] as const) {
     f.state.list = async () => { throw { code: received }; };
     f.state.read = async () => { throw { code: received }; };
-    f.state.transform = () => ({ version: 1, status: "failed", effects: noConsumptionWrites(), error: { code: received, message: "controlled current failure" } });
+    f.state.transform = () => ({ version: 2, status: "failed", effects: noConsumptionWrites(), error: { code: received, message: "controlled current failure" } });
     await expect(f.boundary.discoverNotionSource(f.source, f.root)).rejects.toMatchObject({ code });
     await expect(f.boundary.loadNotionSkill(f.selected, f.source, f.root)).rejects.toMatchObject({ code });
     await expect(f.boundary.loadNotionResource(loaded, f.files[1]!.path, f.source, f.root)).rejects.toMatchObject({ code });
@@ -251,15 +195,15 @@ test("current acquisition failures retain their next action across catalog, body
 
 test("SDK failures, cancellation and foreign scopes never publish a ready entry or start a second transport", async () => {
   const denied = await fixture();
-  denied.state.transform = () => ({ version: 1, status: "failed", effects: noConsumptionWrites(), error: { code: "ACCESS_DENIED", message: "denied" } });
+  denied.state.transform = () => ({ version: 2, status: "failed", effects: noConsumptionWrites(), error: { code: "ACCESS_DENIED", message: "denied" } });
   await expect(denied.boundary.loadNotionSkill(denied.selected, denied.source, denied.root)).rejects.toMatchObject({ code: "ACCESS_DENIED" });
-  expect(denied.calls).toHaveLength(1); expect(await exists(denied.source.cacheDir!)).toBe(false);
+  expect(denied.calls).toHaveLength(1); expect(await exists(denied.obsoleteBrokerCache)).toBe(false);
   const cancelled = await fixture(), controller = new AbortController(); cancelled.state.afterConsume = () => controller.abort();
   await expect(cancelled.boundary.loadNotionSkill(cancelled.selected, cancelled.source, cancelled.root, { signal: controller.signal })).rejects.toMatchObject({ code: "SOURCE_CANCELLED" });
-  expect(cancelled.calls).toHaveLength(1); expect(await exists(cancelled.source.cacheDir!)).toBe(false);
+  expect(cancelled.calls).toHaveLength(1); expect(await exists(cancelled.obsoleteBrokerCache)).toBe(false);
   const foreign = await fixture();
   await expect(foreign.boundary.loadNotionSkill({ ...foreign.selected, sourceScope: hash("foreign") }, foreign.source, foreign.root)).rejects.toMatchObject({ code: "SOURCE_PREPARATION_INVALID" });
-  expect(foreign.calls).toHaveLength(1); expect(await exists(foreign.source.cacheDir!)).toBe(false);
+  expect(foreign.calls).toHaveLength(1); expect(await exists(foreign.obsoleteBrokerCache)).toBe(false);
 });
 
 test("candidate snapshots publish exact metadata without host projections or consumption authority", async () => {
@@ -272,10 +216,11 @@ test("candidate snapshots publish exact metadata without host projections or con
   expect(candidate).toMatchObject({ origin: "notion", scope: f.state.catalog.scope, record: { id: f.record.id, locator: f.record.locator } });
   expect(candidate.record).not.toHaveProperty("path");
   expect(candidate.record).not.toHaveProperty("currentObservation");
-  expect(await exists(f.source.cacheDir!)).toBe(false);
+  expect(await exists(f.obsoleteBrokerCache)).toBe(false);
   expect(f.calls.map(call => call.operation)).toEqual(["candidates"]);
   const selected = await f.boundary.materializeCompletionCandidate(candidate, f.root);
-  expect(await exists(selected.path)).toBe(true);
+  expect(selected.path).toBe(f.record.ref);
+  expect(await exists(f.obsoleteBrokerCache)).toBe(false);
   expect(selected).not.toHaveProperty("currentObservation");
   expect(selected.locator).toEqual(f.record.locator);
   expect(selected.sourceScope).toBe(f.state.catalog.scope);
@@ -289,9 +234,9 @@ test("cached denial clears remote candidates and malformed snapshots never becom
   const denied = await fixture();
   denied.state.catalogFailure = "ACCESS_DENIED";
   expect(await denied.boundary.readNotionCandidateSnapshot(denied.source, denied.root)).toMatchObject({ kind: "blocked", candidates: [] });
-  expect(await exists(denied.source.cacheDir!)).toBe(false);
+  expect(await exists(denied.obsoleteBrokerCache)).toBe(false);
   const foreign = await fixture();
   foreign.state.catalog = { ...foreign.state.catalog, records: [{ ...foreign.record, locator: { ...foreign.record.locator, library_id: uuid(199) } }] };
   await expect(foreign.boundary.readNotionCandidateSnapshot(foreign.source, foreign.root)).rejects.toBeDefined();
-  expect(await exists(foreign.source.cacheDir!)).toBe(false);
+  expect(await exists(foreign.obsoleteBrokerCache)).toBe(false);
 });

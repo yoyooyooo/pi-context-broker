@@ -15,7 +15,7 @@ const builtinMod = await import("../src/bundled-builtins.ts");
 const configuredOnly = records => records.filter(record => !builtinMod.isBundledBuiltin(record));
 const hostSkillsMod = await import("../src/host-skills.ts");
 const ompAdapterMod = await import("../src/omp-host-adapter.ts");
-const piAdapterMod = await import("../src/pi-host-adapter.ts");
+const piAdapterMod = await import("./fixtures/pi-host.ts");
 const sessionSourceMod = await import("../src/session-source-snapshot.ts");
 
 
@@ -831,12 +831,13 @@ try {
   ].join("\n"));
   process.env.CONTEXT_BROKER_CONFIG = commandConfigPath;
   const registeredCommands = new Map();
-  await mod.default({
+  const commandApi = {
     on() {},
     registerCommand(name, command) {
       registeredCommands.set(name, command);
     },
-  });
+  };
+  await mod.default(commandApi, piAdapterMod.createPiHostAdapter(commandApi));
   assert.ok(registeredCommands.has("context-broker"), "/context-broker command must be registered");
   const commandNotifications = [];
   await registeredCommands.get("context-broker").handler("doctor", {
@@ -1207,7 +1208,7 @@ try {
 
   {
     const record = { name: "boundary-source", token: "boundary-source", description: "Boundary fixture",
-      sourceId: "boundary", id: "page", path: designContextPath, metadataIndexPath: designContextPath };
+      sourceId: "boundary", id: "page", path: designContextPath, };
     const first = deferred();
     const firstStarted = deferred();
     const second = deferred();
@@ -1239,7 +1240,6 @@ try {
   }
 
   {
-    const indexPath = await writeSkill(join(temp, "resource-revision-index"), "skill", "name: resource-revision\ndescription: Resource revision fixture", "");
     const snapshots = [];
     for (const revision of ["first", "second"]) {
       const path = await writeSkill(join(temp, `resource-revision-${revision}`), "skill", "name: resource-revision\ndescription: Resource revision fixture", "Read references/guide.md.");
@@ -1248,22 +1248,24 @@ try {
       snapshots.push(path);
     }
     const record = { name: "resource-revision", token: "resource-revision", description: "Resource revision fixture",
-      sourceId: "resource-revision", id: "page", path: indexPath, metadataIndexPath: indexPath };
+      sourceId: "resource-revision", id: "page", path: snapshots[0] };
     let snapshot = snapshots[0];
     const host = await preparationHost(async () => {}, [record], async () => ({ ...record, path: snapshot, body: await readFile(snapshot, "utf8") }));
-    await host.skills.activate(record, host.ctx);
-    assert.equal(await readFile(join(indexPath, "../references/guide.md"), "utf8"), "first resource contents");
+    const first = await host.skills.activate(record, host.ctx);
+    assert.equal(await readFile(join(first.path, "../references/guide.md"), "utf8"), "first resource contents");
     snapshot = snapshots[1];
-    await host.skills.activate(record, host.ctx);
-    assert.equal(await readFile(join(indexPath, "../references/guide.md"), "utf8"), "second resource contents",
-      "A validated resource-only snapshot change must update resources beside the advertised entry");
+    const second = await host.skills.activate(record, host.ctx);
+    assert.equal(await readFile(join(second.path, "../references/guide.md"), "utf8"), "second resource contents",
+      "The accepted record uses the producer's exact complete tree");
+    assert.equal(await readFile(join(first.path, "../references/guide.md"), "utf8"), "first resource contents",
+      "A later version cannot rewrite an earlier installed tree");
   }
 
   {
     const failure = deferred();
     const started = deferred();
     const sources = ["first", "second"].map(name => ({ name, token: name, description: "Referenced source",
-      sourceId: "multiple", id: name, path: designContextPath, metadataIndexPath: designContextPath }));
+      sourceId: "multiple", id: name, path: designContextPath, }));
     const host = await preparationHost(async (text, ctx, signal, skills) => {
       if (text === "$first $second") for (const record of sources) await skills.activate(record, ctx, signal);
     }, sources, async record => {
@@ -1333,16 +1335,8 @@ try {
       await host.withPreparedPrompt(submitted, ctx, async signal => { assert.equal((await host.activate(prompt, ctx, signal)).snapshotId, "snapshot-" + reads); });
       await emit("agent_start", {});
       upstream++;
-      const resource = await emit("tool_call", { toolName: "read", input: { path: `/metadata/reference.md?snapshot=snapshot-${submittedVersion}:2-4` } });
-      assert.equal(resource.input.path, `/snapshots/s${submittedVersion}/reference.md:2-4`, "Current Prompt resources retain the submitted snapshot after agent_start releases preparation");
-      const unqualified = await emit("tool_call", { toolName: "read", input: { path: "/metadata/reference.md" } });
-      assert.equal(unqualified.input.path, `/snapshots/s${submittedVersion}/reference.md`, "Unqualified resource reads also use this turn's submitted snapshot");
-      assert.equal(reads, submittedVersion, "Reading a submitted Prompt resource must not reactivate changed upstream content");
-      const stale = await emit("tool_call", { toolName: "read", input: { path: `/metadata/reference.md?snapshot=snapshot-${upstream}` } });
-      assert.equal(stale.block, true, "A different upstream snapshot cannot replace the current Prompt binding");
-      await emit("agent_end", {});
-      const ended = await emit("tool_call", { toolName: "read", input: { path: `/metadata/reference.md?snapshot=snapshot-${submittedVersion}` } });
-      assert.equal(ended.block, true, "Turn completion clears Prompt snapshot authority without a loaded marker");
+      assert.equal(reads, submittedVersion, "The accepted Prompt body remains bound for this submission");
+      await emit("agent_settled", {});
     }
     assert.equal(reads, 2, mode + " must pin once per submission and invoke again next turn");
   }

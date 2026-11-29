@@ -1,13 +1,13 @@
-import { nativeFileRef, nativeSkillId, withNativeSnapshot } from "../src/native-reference";
+import { activeNotionSession } from "./fixtures/active-notion-session";
+import { nativeFileRef, nativeSkillId } from "../src/native-reference";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdtemp, mkdir, writeFile } from "node:fs/promises";
+import { mkdtemp, mkdir, realpath, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import contextBroker, { configuredRules, parseInvocations, matchDiscoveryRecord } from "../src/index";
 import { installHostSkills, type HostSkills } from "../src/host-skills";
 import { createOmpHostAdapter } from "../src/omp-host-adapter";
-import { createPiHostAdapter } from "../src/pi-host-adapter";
 import { SourceError } from "../src/notion-source";
 import type { ActivePreparation } from "../src/skill-preparation";
 import { softMissRegressions } from "./soft-miss-regressions.test";
@@ -26,394 +26,80 @@ function textOf(value: unknown): string {
   return text as string;
 }
 
-async function pendingMetadataRegressions(root: string): Promise<void> {
-  const path = join(root, "startup-fixed", "SKILL.md");
-  await mkdir(join(root, "startup-fixed"));
-  const body = "STARTUP_SELECTED_BODY_V1";
-  await writeFile(path, body);
-  // A canonical owner reaches exact metadata lookup directly. A physical page
-  // UUID instead requires the authorized page-to-owner resolver, which this
-  // focused discovery fixture deliberately does not provide.
-  const owner = "skill://entry?library=6a001315-53e9-5ef7-b414-6aa7f715ad7a";
-  const record: SkillRecord = {
-    kind: "skill", id: owner, sourceId: "fixture", source: "notion", sourceScope: "startup-scope",
-    ref: nativeFileRef(owner, "SKILL.md"), entrypoint: "SKILL.md",
-    name: "startup", token: "fixture/startup", path, description: "Startup fixture", aliases: [],
-    normalizedName: "startup", normalizedAliases: [], normalizedDescription: "startup fixture", autoloadEnabled: false, defaultDiscovery: false,
-  };
-  const rules = configuredRules({});
-  const turn = () => new Promise<void>(resolve => setImmediate(resolve));
-  async function bounded<T>(operation: Promise<T>, message: string): Promise<T> {
-    let timer: ReturnType<typeof setTimeout> | undefined;
+async function localAdmissionRegressions(_root: string): Promise<void> {
+  const remote = new Set(["list", "consume", "read", "read-resources", "content-search", "source-members", "service-sync"]);
+  const h = await activeNotionSession({ warmCatalog: false });
+  try {
+    assert.equal(h.f.calls.some(call => remote.has(call.operation)), false,
+      "Cold session admission uses the local view and reserves references without remote discovery");
+    for (const text of ["ordinary first turn", "Code: `$root@notion`", "```text\n$root@notion\n```", "\\$root@notion", "Amounts 10 and variable `$HOME`"]) {
+      const start = h.f.calls.length, turn = await h.turn(text);
+      assert.equal(turn.provider, true); assert.equal(turn.error, undefined);
+      assert.equal(h.f.calls.slice(start).some(call => remote.has(call.operation)), false,
+        "Ordinary input and literal examples cannot start remote Skill work");
+      assert.equal(JSON.stringify(turn.payload).includes(h.record("root").body!.trim()), false);
+    }
+    const held = Promise.withResolvers<void>(), entered = Promise.withResolvers<void>();
+    const list = h.f.state.list.bind(h.f.state);
+    h.f.state.list = async options => { entered.resolve(); await held.promise; return list(options); };
+    const controller = new AbortController();
+    const pending = h.tool("notion_list").execute("explicit-held", {}, controller.signal, undefined, h.ctx).catch(error => error);
+    await entered.promise;
+    const ordinary = await h.turn("Continue ordinary conversation while explicit discovery is pending.");
+    assert.equal(ordinary.provider, true); assert.equal(ordinary.error, undefined);
+    controller.abort();
+    assert.equal((await pending).code, "SOURCE_ACTIVATION_CANCELLED");
+    const branch = JSON.stringify(h.branch);
+    held.resolve(); await new Promise(resolve => setImmediate(resolve));
+    assert.equal(JSON.stringify(h.branch), branch, "A cancelled explicit discovery cannot publish a selection later");
+  } finally { await h.close(); }
+  for (const boundary of ["cancel", "session"] as const) {
+    const selected = await activeNotionSession();
+    const entered = Promise.withResolvers<void>(), release = Promise.withResolvers<void>();
     try {
-      return await Promise.race([operation, new Promise<never>((_resolve, reject) => {
-        timer = setTimeout(() => reject(new Error(message)), 1_000);
-      })]);
-    } finally { clearTimeout(timer); }
-  }
-  function fixture(kind: "pi" | "omp" = "pi") {
-    const events = new Map<string, Listener[]>(), tools = new Map<string, NativeReadDefinition>();
-    const requests: Array<ReturnType<typeof Promise.withResolvers<DiscoveryResult<SkillRecord>>>> = [];
-    const published: SkillRecord[][] = [], notices: string[] = [], loads: SkillRecord[] = [];
-    let nativeEntries: SessionEntry[] = [], messageOrder = 0;
-    let session = "startup-session", aborts = 0, entry: ActivePreparation | undefined, loaded = false, operation: AbortController | undefined;
-    let load = async (selected: SkillRecord): Promise<SkillRecord> => ({ ...selected, body, snapshotId: "startup-v1" });
-    const api: ExtensionAPI = {
-      pi: {},
-      on(name, handler) { events.set(name, [...events.get(name) ?? [], handler as unknown as Listener]); },
-      registerTool(tool) { tools.set(tool.name, tool); }, registerCommand() {},
-    };
-    const ctx: ExtensionContext = {
-      mode: "rpc", hasUI: false, cwd: root, sessionManager: { getSessionId: () => session, getEntries: () => nativeEntries, getBranch: () => nativeEntries,
-        buildSessionProjection: () => ({ entries: nativeEntries.map(sourceEntry => ({ sourceEntry, messages: sourceEntry.message ? [sourceEntry.message] : [] })),
-          messages: nativeEntries.flatMap(entry => entry.message ? [entry.message] : []) }) },
-      ui: { notify: text => notices.push(text) }, abort: () => { aborts++; operation?.abort(); },
-    };
-    const adapter = kind === "pi" ? createPiHostAdapter(api) : createOmpHostAdapter(api);
-    if (kind === "omp") adapter.registerCatalog = async () => false;
-    let host: HostSkills;
-    const installed = installHostSkills(api, {
-      config: { sources: [{ id: "fixture", type: "notion", prefetch: false }] }, getRecords: () => { const pending = Promise.withResolvers<DiscoveryResult<SkillRecord>>(); requests.push(pending); return pending.promise; },
-      loadRecord: selected => { loads.push(selected); return load(selected); },
-      onMetadata: records => published.push(records), onPreparation: value => { entry = value; },
-      needsPreflightPrompt: text => parseInvocations(text, rules).length > 0,
-      preflightPrompt: async (text, context, signal) => {
-        if (parseInvocations(text, rules).some(request => request.query === "startup@fixture")) {
-          // This fixture typed a name and has no accepted completion receipt.
-          // Resolve its directory before selecting a record, as index does.
-          await search(signal);
-          await host.prepare(record, context, signal);
-        }
-      },
-      buildPreparedPrompt: async (_text, _ctx, _signal, prepared) => ({ customType: "context-broker", content: prepared.map(record => record.body).join("\n"), display: false }),
-      isLoaded: () => loaded,
-      sessionSnapshot: () => loaded ? "startup-v1" : undefined,
-      projectContext: messages => messages,
-    }, adapter).then(value => { host = value; return value; });
-    const emit = async (name: string, event: unknown = {}) => {
-      const results = [];
-      for (const handler of events.get(name) ?? []) results.push(await handler(event as never, ctx));
-      return results;
-    };
-    const systemPrompt = async () => {
-      const [projection] = await emit("context_with_system", { messages: [{ role: "system", content: "base" }] });
-      const messages = object(projection).messages;
-      assert.ok(Array.isArray(messages));
-      return messages.filter(message => object(message).role === "system" || object(message).customType === "context-broker-notion-catalog").flatMap(message => {
-        const value = object(message), sections = value.sections;
-        return [value.content, ...Object.values(sections && typeof sections === "object" ? sections : {})]
-          .filter(text => typeof text === "string");
-      }).join("\n\n");
-    };
-    const search = (signal?: AbortSignal) => tools.get(kind === "pi" ? "notion_list" : "skill_search")!.execute("startup-search", { query: "startup" }, signal, undefined, ctx);
-    const deliver = async (content: MessageContent) => {
-      const message: AgentMessage = { role: "user", content };
-      await emit("message_start", { type: "message_start", message });
-      nativeEntries.push({ type: "message", id: "native-" + ++messageOrder, message });
-      return message;
-    };
-    const begin = async (text: string) => {
-      const [result] = await emit("input", { source: "rpc", text });
-      const submitted = result && object(result).action === "transform" ? textOf(result) : text;
-      await emit("before_agent_start", { prompt: submitted, systemPrompt: "base" });
-      operation = new AbortController(); ctx.signal = operation.signal;
-      await emit("agent_start");
-      const message = await deliver(submitted);
-      return { result, submitted, project: () => emit("context", { messages: [structuredClone(message)] }) };
-    };
-    return {
-      installed, emit, systemPrompt, requests, published, notices, loads, search, adapter, ctx, begin, deliver,
-      stop: () => operation?.abort(),
-      async end() { await emit("agent_end"); ctx.signal = undefined; operation = undefined; },
-      entry: () => entry, aborts: () => aborts, host: () => host,
-      setLoad: (next: typeof load) => { load = next; }, setLoaded: () => { loaded = true; },
-      move: () => { session = "replacement-session"; nativeEntries = []; },
-      resolve: (index = requests.length - 1, records = [record]) => requests[index]!.resolve({ records, failures: [] }),
-      async close() { await emit("session_shutdown"); for (const pending of requests) pending.resolve({ records: [], failures: [] }); await installed; },
-    };
-  }
-  {
-    const f = fixture();
-    try {
-      await bounded(f.installed, "Pi registration must finish while metadata is unresolved");
-      assert.equal(f.requests.length, 1);
-      assert.deepEqual(await f.emit("resources_discover"), [{ skillPaths: [] }]);
-      for (const text of ["ordinary first turn", "Code: `$startup@fixture`", "```text\n$startup@fixture\n```", "\\$startup@fixture", "Amounts 10 and variable `$HOME`"]) {
-        assert.deepEqual(await bounded(f.emit("input", { source: "rpc", text }), `Ordinary Pi input must not await metadata: ${text}`), [{ action: "continue" }]);
-        const [before] = await bounded(f.emit("before_agent_start", { prompt: text, systemPrompt: "base" }), "Ordinary Pi provider setup must not await metadata");
-        assert.equal(before, undefined, "Pi must not freeze an early system prompt before context preparation");
-        const prompt = await bounded(f.systemPrompt(), "Ordinary Pi system projection must not await metadata");
-        assert.match(prompt, /status="pending"/);
-        assert.match(prompt, /notion_list/);
-      }
-      assert.deepEqual(await bounded(f.emit("tool_call", { toolName: "read", input: { path: join(root, "ordinary.txt") } }), "An unrelated Pi read must not await Skill discovery"), [undefined]);
-      assert.equal(f.requests.length, 1, "Ordinary input does not restart background directory maintenance");
-      assert.deepEqual(f.loads, [], "No ordinary message or literal example reads a Skill body");
-      f.resolve();
-      await f.search();
-      assert.equal(await f.adapter.registerCatalog([record]), false, "Late paths are not a refreshed Pi native catalog");
-      assert.deepEqual(await f.emit("input", { source: "rpc", text: "$missing@unknownsource unchanged" }), [{ action: "continue" }], "An unresolved literal reference retains soft-miss pass-through after discovery");
-      assert.deepEqual(f.loads, []);
-    } finally { await f.close(); }
-  }
-  for (const mode of ["print", "json"] as const) {
-    const f = fixture();
-    f.ctx.mode = mode;
-    try {
-      await bounded(f.installed, "Print extension registration must not block on metadata");
-      const submitted = await bounded(f.begin("Describe the available default directory"), "Print input must reach its cancellable operation");
-      let finished = false;
-      const context = submitted.project().then(value => { finished = true; return value; });
-      await turn();
-      assert.equal(finished, false, "The first print provider context must await its default metadata");
-      assert.deepEqual(f.loads, [], "Default cognition must not prepare any instruction body");
-      f.resolve(0, [{ ...record, defaultDiscovery: true }]);
-      await bounded(context, "Print context must continue after the original metadata request");
-      const prompt = await f.systemPrompt();
-      assert.match(prompt, /Startup fixture/);
-      assert.doesNotMatch(prompt, /status="pending"/);
-      assert.doesNotMatch(prompt, new RegExp(body));
-      assert.equal(f.requests.length, 1);
-      assert.deepEqual(f.loads, []);
-    } finally { await f.close(); }
-  }
-  for (const boundary of ["abort", "session-switch", "failure"] as const) {
-    const f = fixture();
-    f.ctx.mode = "print";
-    try {
-      await f.installed;
-      const submitted = await f.begin("Describe the current directory without loading bodies");
-      let finished = false;
-      const context = submitted.project().then(value => { finished = true; return value; });
-      await turn();
-      assert.equal(finished, false);
-      if (boundary === "failure") {
-        f.requests[0]!.reject(new SourceError("ACCESS_DENIED", "fixture"));
-        await bounded(context, "A failed default directory must not hang print mode");
-        assert.match(await f.systemPrompt(), /status="unavailable"/);
-        assert.equal(f.aborts(), 0, "An unselected unavailable source does not cancel an ordinary task");
-      } else if (boundary === "abort") {
-        f.stop();
-        await bounded(context, "Print cancellation must not wait for directory I/O");
-      } else {
-        await f.emit("session_before_switch");
-        f.move();
-        const retired = await bounded(context, "The old print operation must settle at session replacement without an extension error");
-        assert.ok(!JSON.stringify(retired).includes(body));
-        assert.equal(f.aborts(), 0, "The replaced operation cannot abort the new session");
-      }
-      assert.deepEqual(f.loads, []);
-    } finally { await f.close(); }
-  }
-  for (const text of ["$startup@fixture task", "/skill:fixture-startup task"]) {
-    const f = fixture();
-    try {
-      await f.installed;
-      const accepted = await bounded(f.begin(text), "Explicit input and before_agent_start must not wait for metadata");
-      let finished = false;
-      const context = accepted.project().then(value => { finished = true; return value; });
-      await turn();
-      assert.equal(finished, false, "Explicit acquisition waits inside the cancellable context boundary");
-      assert.deepEqual(f.loads, []);
-      const images = [{ type: "image" as const, mimeType: "image/png", data: "queued-image" }];
-      const queued = await f.emit("input", { source: "rpc", text, images, streamingBehavior: "followUp" });
-      assert.deepEqual(queued, text.startsWith("/skill:") ? [{ action: "transform", text: "\n" + text, images }] : [{ action: "continue" }],
-        "A second submission and its images remain owned by Pi's native queue");
-      f.resolve();
-      const [projection] = await bounded(context, "Selected context must finish after metadata");
-      assert.equal(f.loads.length, 1);
-      assert.equal(f.loads[0]?.id, record.id);
-      const submitted = accepted.submitted;
-      if (text.startsWith("/skill:")) assert.equal(submitted, "\n" + text, "The original native input is neutralized without loading a body");
-      assert.equal(JSON.stringify(projection).split(body).length - 1, 1, "The first provider context has the complete body once");
-      await f.host().withPreparedPrompt(submitted, f.ctx, async (_signal, _native, original, prepared) => {
-        assert.equal(original, text);
-        assert.deepEqual(prepared?.map(value => [value.id, value.snapshotId]), [[record.id, "startup-v1"]]);
-      });
-      const queuedContent = [{ type: "text", text: submitted }, ...images];
-      const queuedMessage = await f.deliver(queuedContent);
-      const [queuedContext] = await f.emit("context", { messages: [structuredClone(queuedMessage)] });
-      assert.equal(f.loads.length, 2, "A queued selection is prepared when its message reaches context, without another input hook");
-      const queuedMessages = object(queuedContext).messages;
-      assert.ok(Array.isArray(queuedMessages));
-      assert.deepEqual(queuedMessages.find(message => object(message).role === "user")?.content, queuedContent);
-      assert.equal(f.aborts(), 0);
-      await f.end();
-      f.setLoaded();
-      const refreshing = f.host().refresh(f.ctx);
-      assert.deepEqual(await bounded(f.emit("input", { source: "rpc", text: "continue with the active rules" }), "Active rules do not make ordinary input wait for a refresh"), [{ action: "continue" }]);
-      await bounded(f.emit("before_agent_start", { prompt: "continue with the active rules", systemPrompt: "base" }), "Active ordinary provider setup stays nonblocking");
-      const messages = [{ role: "user" as const, content: body }];
-      assert.deepEqual(await f.emit("context", { messages }), [{ messages }], "Ordinary input preserves already active conversation bodies");
-      assert.equal(f.loads.length, 2);
-      f.resolve();
-      await refreshing;
-    } finally { await f.close(); }
+      selected.f.state.consume = async input => { entered.resolve(); await release.promise; return selected.ready(input); };
+      const controller = new AbortController();
+      const pending = selected.tool("notion_use").execute("late-body", { ref: selected.record("root").ref }, controller.signal, undefined, selected.ctx)
+        .then(value => ({ value }), error => ({ error }));
+      await entered.promise;
+      if (boundary === "cancel") controller.abort();
+      else await selected.emit("session_before_switch");
+      const result = await pending;
+      assert.ok("error" in result, "Cancelled acquisition must settle before its producer");
+      const branch = JSON.stringify(selected.branch);
+      release.resolve(); await new Promise(resolve => setImmediate(resolve));
+      assert.equal(JSON.stringify(selected.branch), branch);
+      assert.equal(selected.selected().scopes.size, 0, "No late graph becomes an accepted task selection");
+    } finally { release.resolve(); await selected.close(); }
   }
   for (const code of ["RATE_LIMITED", "NOTION_UNAVAILABLE", "ACCESS_DENIED", "CURRENT_SOURCE_NOT_READY"]) {
-    const f = fixture();
+    const failed = await activeNotionSession({ warmCatalog: false });
     try {
-      await f.installed;
-      f.requests[0]!.reject(new SourceError(code, "fixture"));
-      await assert.rejects(f.search(), new RegExp(code));
-      assert.deepEqual(await bounded(f.emit("input", { source: "rpc", text: "ordinary after failure" }), "Failed discovery must not block ordinary input"), [{ action: "continue" }]);
-      const [before] = await bounded(f.emit("before_agent_start", { prompt: "ordinary after failure", systemPrompt: "base" }), "Failed discovery must not block provider setup");
-      assert.equal(before, undefined);
-      assert.match(await bounded(f.systemPrompt(), "Failed discovery must not block final system projection"), /status="unavailable"/);
-      for (const text of ["$startup@fixture task", "/skill:fixture-startup task"]) {
-        const accepted = await bounded(f.begin(text), "Failed metadata cannot block input acceptance");
-        const projection = await accepted.project();
-        assert.match(JSON.stringify(projection), new RegExp(code));
-        assert.match(JSON.stringify(projection), /context-broker-preparation-warning/);
-        assert.ok(JSON.stringify(projection).includes(accepted.submitted.replaceAll("\n", "\\n")));
-        assert.equal(f.ctx.signal?.aborted, false, "An acquisition failure must not cancel the user's turn");
-        assert.ok(f.notices.some(notice => notice.includes(code)));
-        assert.ok(!JSON.stringify(projection).includes(body));
-        await f.end();
-      }
-      const [read] = await f.emit("tool_call", { toolName: "read", input: { path: record.ref } });
-      assert.equal(object(read).block, true);
-      assert.match(String(object(read).reason), new RegExp(code));
-      assert.deepEqual(f.loads, []);
-      assert.equal(f.aborts(), 0, "Both failed selections continue with warnings");
-    } finally { await f.close(); }
-  }
-  {
-    const f = fixture();
-    try {
-      await f.installed;
-      f.resolve();
-      await f.search();
-      const refreshing = f.host().refresh(f.ctx);
-      const accepted = await f.begin("/skill:fixture-startup accepted identity");
-      const context = accepted.project();
-      await turn();
-      assert.deepEqual(f.loads, []);
-      const replacement = "skill://replacement?library=6a001315-53e9-5ef7-b414-6aa7f715ad7a";
-      f.resolve(1, [{ ...record, id: replacement, ref: nativeFileRef(replacement, "SKILL.md") }]);
-      await refreshing;
-      await context;
-      assert.match(accepted.submitted, /accepted identity/);
-      assert.deepEqual(f.loads.map(value => value.id), [record.id], "A late same-name record cannot replace the identity selected before discovery finished");
-    } finally { await f.close(); }
-  }
-  for (const operation of ["search", "read"] as const) {
-    const f = fixture();
-    try {
-      await f.installed;
-      let finished = false;
-      const pending = (operation === "search" ? f.search() : f.emit("tool_call", { toolName: "read", input: { path: record.ref } }))
-        .then(value => { finished = true; return value; });
-      await turn();
-      assert.equal(finished, false, `${operation} waits for exact authorized metadata`);
-      assert.deepEqual(f.loads, []);
-      f.resolve();
-      const result = await pending;
-      if (operation === "search") assert.equal(object(object(result).details).count, 1);
-      else assert.deepEqual(f.loads.map(value => value.id), [record.id]);
-    } finally { await f.close(); }
-  }
-  {
-    const f = fixture();
-    try {
-      await f.installed;
-      const controller = new AbortController();
-      const pending = f.search(controller.signal);
-      controller.abort();
-      await assert.rejects(bounded(pending, "Cancelled search must not wait for metadata"), /cancelled/i);
-      f.resolve();
-      await f.search();
-      assert.deepEqual(f.loads, [], "A cancelled metadata search cannot acquire a Skill body");
-    } finally { await f.close(); }
-  }
-  for (const boundary of ["cancel", "session_start", "session_shutdown"] as const) {
-    const f = fixture();
-    try {
-      await f.installed;
-      const accepted = await f.begin("/skill:fixture-startup cancelled");
-      const context = accepted.project();
-      const settled = boundary === "cancel"
-        ? context.then(result => { assert.deepEqual(result, [undefined], "An already aborted Pi operation must not produce an extension error"); })
-        : context.then(result => { assert.ok(!JSON.stringify(result).includes(body), "A retired session cannot publish its late source body"); });
-      await turn();
-      if (boundary === "cancel") { f.stop(); assert.equal(f.ctx.signal?.aborted, true); }
-      else { f.move(); await f.emit(boundary); }
-      await bounded(settled, "Cancellation must settle without waiting for metadata");
-      f.resolve(0);
-      await turn();
-      if (boundary !== "cancel") assert.deepEqual(f.published, [], "An old session cannot publish late metadata");
-      if (boundary === "session_start") {
-        assert.deepEqual(await bounded(f.emit("input", { source: "rpc", text: "new session ordinary" }), "The new session cannot inherit the old wait"), [{ action: "continue" }]);
-        f.resolve(1, [{ ...record, name: "replacement", token: "fixture/replacement" }]);
-        await f.search();
-        assert.equal(f.published.length, 1);
-        assert.equal(f.published[0]?.[0]?.name, "replacement");
-      }
-      assert.deepEqual(f.loads, [], "A cancelled selection cannot load or dispatch after discovery finishes");
-      assert.equal(f.aborts(), 0, "An old input cannot abort a new session or turn");
-    } finally { await f.close(); }
-  }
-  {
-    const f = fixture();
-    try {
-      await f.installed;
-      const controller = new AbortController();
-      f.ctx.signal = controller.signal;
-      const input = { path: record.ref };
-      const pending = f.emit("tool_call", { toolName: "read", toolCallId: "stopped-native-read", input });
-      await turn();
-      controller.abort();
-      const [result] = await bounded(pending, "Pi Stop must settle a selected native read while metadata is unresolved");
-      assert.equal(object(result).block, true);
-      assert.match(String(object(result).reason), /SOURCE_ACTIVATION_CANCELLED/);
-      f.ctx.signal = undefined;
-      f.resolve();
-      await f.search();
-      assert.equal(input.path, record.ref, "Late discovery cannot rewrite a stopped native read");
-      assert.deepEqual(f.loads, [], "Late discovery cannot prepare or publish a stopped read's body");
-      assert.deepEqual(await f.emit("input", { source: "rpc", text: "next ordinary turn" }), [{ action: "continue" }]);
-      assert.equal(f.aborts(), 0);
-    } finally { await f.close(); }
-  }
-  {
-    const f = fixture();
-    try {
-      await f.installed;
-      f.requests[0]!.resolve({ records: [record], failures: [{ sourceId: "fixture", namespace: "fixture", type: "notion", code: "ACCESS_DENIED", message: "Denied fixture" }] });
-      const search = await f.search();
-      assert.deepEqual(object(search.details).failures, [{ source: "fixture", code: "ACCESS_DENIED" }]);
-      assert.deepEqual(await f.emit("input", { source: "rpc", text: "ordinary with a failed source" }), [{ action: "continue" }]);
-      const accepted = await f.begin("/skill:fixture-startup forbidden");
-      const projection = await accepted.project();
-      assert.match(JSON.stringify(projection), /ACCESS_DENIED/);
-      assert.equal(f.ctx.signal?.aborted, false);
-      assert.deepEqual(f.loads, [], "A known candidate cannot bypass current source permission failure");
-    } finally { await f.close(); }
-  }
-  {
-    const f = fixture("omp");
-    try {
-      await f.installed;
-      let finished = false;
-      const before = f.emit("before_agent_start", { prompt: "ordinary OMP", systemPrompt: "base" }).then(value => { finished = true; return value; });
-      await turn();
-      assert.equal(finished, false, "OMP retains its existing directory wait");
-      f.resolve();
-      await bounded(before, "OMP still completes after discovery");
-    } finally { await f.close(); }
+      failed.f.state.list = async () => { throw Object.assign(new Error("Controlled discovery failure"), { code }); };
+      const result = await failed.tool("notion_list").execute("explicit-failed", { refresh: true }, undefined, undefined, failed.ctx);
+      assert.ok(JSON.stringify(result).includes(code));
+      const ordinary = await failed.turn("Continue without unavailable remote Skills.");
+      assert.equal(ordinary.provider, true); assert.equal(ordinary.error, undefined); assert.equal(ordinary.aborts, 0);
+      assert.equal(JSON.stringify(ordinary.payload).includes(failed.record("root").body!.trim()), false);
+      assert.equal(failed.f.calls.some(call => call.operation === "consume" || call.operation === "local-consume"), false);
+    } finally { await failed.close(); }
   }
 }
 
 async function coldOmpReadRegressions(root: string): Promise<void> {
   type MetadataSession = ConstructorParameters<NonNullable<NonNullable<ExtensionAPI["pi"]>["ReadTool"]>>[0];
   const schema = { type: "object", properties: { path: { type: "string" }, offset: { type: "number" }, limit: { type: "number" } } };
+  const id = nativeSkillId("11111111-1111-4111-8111-111111111111", "22222222-2222-4222-8222-222222222222");
+  const ref = nativeFileRef(id, "SKILL.md");
   const record: SkillRecord = {
-    kind: "skill", id: "cold-native", sourceId: "fixture", source: "notion", sourceScope: "scope",
-    name: "cold-native", token: "fixture/cold-native", path: join(root, "metadata-native/SKILL.md"),
+    kind: "skill", id, ref, entrypoint: "SKILL.md", sourceId: "fixture", source: "notion", sourceScope: "scope",
+    name: "cold-native", token: "fixture/cold-native", path: ref,
     description: "Cold native read", aliases: [], normalizedName: "cold-native", normalizedAliases: [],
     normalizedDescription: "cold native read", autoloadEnabled: false, defaultDiscovery: false,
   };
-  const snapshot: SkillRecord = { ...record, body: "COMPLETE_COLD_BODY", snapshotId: "s-cold", path: join(root, "fixed-native/SKILL.md") };
+  const snapshot: SkillRecord = { ...record, body: "COMPLETE_COLD_BODY", snapshotId: `s_${"a".repeat(64)}`, path: join(root, "fixed-native/SKILL.md") };
+  await mkdir(join(root, "fixed-native"));
+  await writeFile(snapshot.path, snapshot.body!);
   const delay = () => new Promise<void>(resolve => setTimeout(resolve, 20));
   async function fixture({ wrap = true, active = true, source = "builtin" } = {}) {
     const settings = { style: "hashline" };
@@ -576,10 +262,10 @@ async function coldOmpReadRegressions(root: string): Promise<void> {
   }
 }
 
-const root = await mkdtemp(join(tmpdir(), "broker-input-guard-"));
+const root = await realpath(await mkdtemp(join(tmpdir(), "broker-input-guard-")));
 const previous = { ...process.env };
 try {
-  await pendingMetadataRegressions(root);
+  await localAdmissionRegressions(root);
   const rules = configuredRules({});
   for (const text of ["`$missing@unknownsource`", "```text\n$missing@unknownsource\n```", "~~~\n$missing@unknownsource\n~~~", "\\$missing@unknownsource", "prefix$missing@unknownsource", "``a `$missing@unknownsource` b``"]) {
     assert.deepEqual(parseInvocations(text, rules), [], `Literal example must not execute: ${text}`);
@@ -612,13 +298,14 @@ try {
   const ctx: ExtensionContext = { mode: "tui", hasUI: false, cwd: root, sessionManager: { getSessionId: () => "guard-session", getEntries: () => [] }, ui: { notify: text => notices.push(text), setEditorText: text => drafts.push(text) }, abort: () => { aborts++; } };
   // The recorder erases event variance internally; production registration remains typed.
   const api: ExtensionAPI = { pi: { buildSkillPromptMessage: async (_skill, input) => ({ message: "Native fixture body\n" + input.args }) }, on(name, handler) { listeners.set(name, [...(listeners.get(name) ?? []), handler as unknown as Listener]); }, registerCommand(name, command) { commands.set(name, command); }, sendUserMessage: content => { sends.push(content); } };
-  await contextBroker(api);
+  await contextBroker(api, createOmpHostAdapter(api));
   assert.equal(commands.has("ntn-skills"), false, "CLI maintenance is invoked through ordinary bundled Skills, not a mirrored host command");
   const emit = async (name: string, event: unknown) => {
     const values = [];
     for (const listener of listeners.get(name) ?? []) values.push(await listener(event as never, ctx));
     return values;
   };
+  await emit("session_start", {});
   const bootstrap = "Read-only bootstrap: explain $/manualpicker and $三Kind与@local/@notion说明; do not activate anything.";
   for (const source of [undefined, "extension"]) {
     const before = notices.length;
@@ -706,8 +393,7 @@ try {
       version++;
       await one("before_agent_start", { prompt: "$missing@unknownsource bootstrap" });
       await one("input", { text: "ordinary queued input", source: "rpc" });
-      const resource = await one("tool_call", { toolName: "read", input: { path: `/metadata/reference.md?snapshot=s${version - 1}` } });
-      assert.equal(object(object(resource).input).path, `/snapshots/s${version - 1}/reference.md`, "Active turn keeps its Prompt snapshot until agent_end");
+      assert.equal(reads, version - 1, "Ordinary queued input cannot reload the accepted Prompt body");
       await one("agent_end", {});
     }
     assert.equal(reads, 2, `${mode}: s1/s2 each prepare once`);
@@ -726,7 +412,7 @@ try {
       buildPrompt: async () => { throw Error("Unexpected activation before metadata"); },
       systemPrompt: prompt => String(prompt) + "\nHost loaded-content guidance",
     };
-    const metadata = { kind: "skill", id: "deferred", sourceId: "fixture", source: "filesystem", name: "deferred", token: "fixture/deferred", path: join(skills, "guard-fixture/SKILL.md"), metadataIndexPath: join(skills, "guard-fixture/SKILL.md"), description: "Deferred metadata", defaultDiscovery: true, aliases: [], normalizedName: "deferred", normalizedAliases: [], normalizedDescription: "deferred", autoloadEnabled: false } as SkillRecord;
+    const metadata = { kind: "skill", id: "deferred", sourceId: "fixture", source: "filesystem", name: "deferred", token: "fixture/deferred", path: join(skills, "guard-fixture/SKILL.md"), description: "Deferred metadata", defaultDiscovery: true, aliases: [], normalizedName: "deferred", normalizedAliases: [], normalizedDescription: "deferred", autoloadEnabled: false } as SkillRecord;
     const host = await installHostSkills(deferredApi, {
       config: {}, getRecords: () => pending.promise,
       loadRecord: async () => { throw Error("Metadata must not load a body"); },
@@ -737,14 +423,16 @@ try {
       for (const handler of events.get(name) ?? []) values.push(await handler(event as never, ctx));
       return values;
     };
-    await dispatch("session_start", {});
-    await dispatch(boundary, {});
+    const starting = dispatch("session_start", {});
+    await Promise.resolve();
+    const replacing = dispatch(boundary, {});
     pending.resolve({ records: [metadata], failures: [] });
+    await Promise.all([starting, replacing]);
     if (boundary === "session_switch") {
       const results = await dispatch("before_agent_start", { prompt: "ordinary first turn", systemPrompt: "base" });
       assert.deepEqual(published, [[metadata]], "Session change must not discard initial metadata publication");
       const catalog = results.find(value => value && object(value).systemPrompt);
-      assert.match(String(object(catalog).systemPrompt), /<name>fixture-deferred<\/name>/);
+      assert.equal(String(object(catalog).systemPrompt), "base\nHost loaded-content guidance");
       assert.match(String(object(catalog).systemPrompt), /Host loaded-content guidance/);
       assert.doesNotMatch(String(object(catalog).systemPrompt), /LOCAL_READ_ONLY_FIXTURE_BODY/);
       await dispatch("session_shutdown", {});

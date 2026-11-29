@@ -84,9 +84,9 @@ test("production index resolves a relative read through the scoped SDK before re
       return { version: 1, from: options.from, ref: revised.ref, effects: noConsumptionWrites() };
     };
     const started = h.f.calls.length, read = await h.read(path, undefined, from), calls = h.f.calls.slice(started);
-    expect(calls.map(call => call.operation)).toEqual(["resolve", "consume"]);
-    expect(calls[1]!.input!.purpose).toBe("inspect");
-    expect(calls[1]!.input!.targets.map(parseNativeReference)).toEqual([expect.objectContaining({ selector: target.id, snapshot: target.snapshotId })]);
+    expect(calls.map(call => call.operation)).toEqual(["resolve", "local-reserve", "local-commit", "consume"]);
+    expect(calls.find(call => call.operation === "consume")!.input!.purpose).toBe("inspect");
+    expect(calls.find(call => call.operation === "consume")!.input!.targets.map(parseNativeReference)).toEqual([expect.objectContaining({ selector: target.id, snapshot: target.snapshotId })]);
     expect(sourceMessageText(read.content)).toStartWith(target.body!);
     expect(sourceMessageText(read.content)).not.toContain(revised.body!);
     expect(read.details).toMatchObject({ contextBrokerRead: { binding: { record: { id: target.id } }, snapshotId: target.snapshotId,
@@ -103,7 +103,7 @@ test("production index resolves a relative read through the scoped SDK before re
   } finally { await h.close(); }
 });
 
-test("metadata refresh discovers a newly created Skill before TTL without replacing active pins or fixed refs", async () => {
+test("explicit metadata discovers a newly created Skill through the service without replacing active pins or fixed refs", async () => {
   const h = await activeNotionSession();
   try {
     const old = await h.seed(), root = old.records.find(record => record.name === "root")!, ref = h.fixedRef(root);
@@ -114,15 +114,15 @@ test("metadata refresh discovers a newly created Skill before TTL without replac
       .execute("discovery-after-write", input, undefined, undefined, h.ctx)).content));
     const before = await list({ limit: 1 });
     addShopping(h);
-    expect((await list({ query: "shopping" })).count).toBe(0);
+    expect((await list({ query: "shopping" })).count).toBe(1);
     const start = h.f.calls.length;
     const refreshed = await list({ query: "shopping", refresh: true });
-    expect(refreshed).toMatchObject({ count: 1, coverage: { exhaustive: true }, records: [{ name: "shopping", in_default_view: false }] });
+    expect(refreshed).toMatchObject({ count: 1, coverage: { exhaustive: true }, records: [{ name: "shopping", default_context: false }] });
     expect(refreshed.freshness.sources).toEqual([expect.objectContaining({ source: "notion",
       validated_at: h.f.state.catalog.freshness.validated_at, max_age_ms: h.f.state.catalog.freshness.max_age_ms, stale: false })]);
     const calls = h.f.calls.slice(start);
-    expect(calls.map(call => call.operation)).toEqual(["list", "candidates"]);
-    expect(calls[0]?.options).toMatchObject({ library: h.f.source.library, refresh: true, directory: {} });
+    expect(calls.map(call => call.operation)).toEqual(["list"]);
+    expect(calls[0]?.options).toMatchObject({ library: h.f.source.library, refresh: true });
     expect(h.selected().scopes.get(root.sourceScope!)!.bindings).toEqual(selected);
     expect(h.active().selection.scopes.get(root.sourceScope!)!.bindings).toEqual(active);
     expect(h.branch.filter(entry => entry.customType === "context-broker-selected-graph")).toHaveLength(selections);
@@ -130,7 +130,7 @@ test("metadata refresh discovers a newly created Skill before TTL without replac
     await expect(list({ limit: 1, cursor: before.next_cursor })).rejects.toMatchObject({ code: "CATALOG_CURSOR_INVALID" });
     const page = await list({ limit: 1 });
     await list({ source: "notion", refresh: true });
-    await expect(list({ limit: 1, cursor: page.next_cursor })).rejects.toMatchObject({ code: "CATALOG_CURSOR_INVALID" });
+    expect((await list({ limit: 1, cursor: page.next_cursor })).count).toBe(1);
     const after = h.f.calls.length;
     await expect(list({ refresh: true, cursor: page.next_cursor })).rejects.toMatchObject({ code: "INVALID_ARGUMENT" });
     await expect(list({ source: "foreign", refresh: true })).rejects.toMatchObject({ code: "SOURCE_UNAVAILABLE" });
@@ -143,7 +143,7 @@ test("metadata refresh discovers a newly created Skill before TTL without replac
   } finally { await h.close(); }
 });
 
-test("a named metadata refresh discovers a just-enabled Skill outside the View before TTL and preserves the selected closure", async () => {
+test("a named metadata refresh discovers a just-enabled non-Default Skill and preserves the selected closure", async () => {
   const start = Date.now(); setSystemTime(start);
   const h = await activeNotionSession({ catalogMaxAgeMs: 300_000 });
   try {
@@ -162,17 +162,16 @@ test("a named metadata refresh discovers a just-enabled Skill outside the View b
       records: h.f.state.catalog.records.map(record => record.id === target.id ? { ...record, enabled: true } : record),
       freshness: { ...h.f.state.catalog.freshness, validated_at: new Date().toISOString() } };
     const before = h.f.calls.length;
-    const cached = await list({ query: target.name });
-    expect(cached.count).toBe(0);
-    expect(cached.freshness.sources[0]).toMatchObject({ validated_at: initial.freshness.sources[0].validated_at,
-      age_ms: 1000, max_age_ms: 300_000, stale: false });
-    expect(h.f.calls).toHaveLength(before);
+    const observed = await list({ query: target.name });
+    expect(observed.count).toBe(1);
+    expect(observed.freshness.sources[0]).toMatchObject({ validated_at: h.f.state.catalog.freshness.validated_at,
+      age_ms: 0, max_age_ms: 300_000, stale: false });
     const current = await list({ query: target.name, refresh: true });
     expect(current).toMatchObject({ count: 1, coverage: { exhaustive: true }, failures: [],
-      records: [{ name: target.name, source: "notion", in_default_view: false, availability: "available" }] });
+      records: [{ name: target.name, source: "notion", default_context: false, availability: "available" }] });
     expect(current.freshness.sources[0]).toMatchObject({ validated_at: h.f.state.catalog.freshness.validated_at, age_ms: 0, stale: false });
-    expect(h.f.calls.slice(before).map(call => call.operation)).toEqual(["list", "candidates"]);
-    expect(h.f.calls.findLast(call => call.operation === "list")?.options).toMatchObject({ refresh: true, library: h.f.source.library, directory: {} });
+    expect(h.f.calls.slice(before).map(call => call.operation)).toEqual(["list", "list"]);
+    expect(h.f.calls.findLast(call => call.operation === "list")?.options).toMatchObject({ refresh: true, library: h.f.source.library });
     expect(h.selected()).toEqual(selected); expect(h.active()).toEqual(active);
     expect(h.branch.filter(entry => entry.customType === "context-broker-selected-graph")).toEqual(entries);
     expect(h.fixedRef(root)).toBe(ref);
@@ -182,7 +181,7 @@ test("a named metadata refresh discovers a just-enabled Skill outside the View b
   } finally { setSystemTime(); await h.close(); }
 });
 
-test("a verified native create during a pending catalog read makes its first ordinary list follow the newer directory", async () => {
+test("a verified native create synchronizes the service while existing explicit readers retain their own observation", async () => {
   const h = await activeNotionSession();
   const entered = Promise.withResolvers<void>(), release = Promise.withResolvers<void>();
   try {
@@ -211,9 +210,11 @@ test("a verified native create during a pending catalog read makes its first ord
         library_id: locator.library_id, database_id: locator.database_id, data_source_id: locator.data_source_id } }) });
     const ordinary = list({ query: "shopping", source: "notion" });
     release.resolve();
-    for (const result of await Promise.all([pending, ordinary])) expect(result).toMatchObject({ count: 1, records: [{ name: "shopping" }] });
-    expect(h.f.calls.filter(call => call.operation === "list" && call.options.refresh)).toHaveLength(2);
-    expect(h.f.calls.every(call => ["library-selection", "library", "list", "candidates"].includes(call.operation))).toBe(true);
+    const [earlier, newer] = await Promise.all([pending, ordinary]);
+    expect(earlier).toMatchObject({ count: 0 });
+    expect(newer).toMatchObject({ count: 1, records: [{ name: "shopping" }] });
+    expect(h.f.calls.filter(call => call.operation === "service-sync")).toHaveLength(1);
+    expect(h.f.calls.every(call => ["library-selection", "library", "list", "candidates", "local-view", "local-reserve", "local-commit", "local-release", "service-sync"].includes(call.operation))).toBe(true);
   } finally { release.resolve(); await h.close(); }
 });
 
@@ -222,20 +223,20 @@ test("failed or partial metadata refresh cannot report a fresh complete empty di
   try {
     const list = async () => JSON.parse(sourceMessageText((await h.tool("notion_list")
       .execute("failed-refresh", { query: "shopping", refresh: true }, undefined, undefined, h.ctx)).content));
-    h.f.state.paired = { version: 1, catalog: { ok: false, error: { code: "ACCESS_DENIED" } },
-      directory: { ok: false, error: { code: "ACCESS_DENIED" } } };
+    const listCatalog = h.f.state.list;
+    h.f.state.list = async () => { throw { code: "ACCESS_DENIED" }; };
     const failed = await list();
     expect(failed).toMatchObject({ count: 0, coverage: { exhaustive: false },
       freshness: { sources: [{ source: "notion", validated_at: null, age_ms: null, stale: null }] } });
     expect(failed.failures).toContainEqual({ source: "notion", code: "ACCESS_DENIED" });
-    h.f.state.paired = undefined;
+    h.f.state.list = listCatalog;
     addShopping(h);
     Object.assign(h.f.state.catalog.coverage, { exhaustive: false, failed_sources: [{ id: "unavailable-source", code: "ACCESS_DENIED" }] });
     const partial = await list();
     expect(partial).toMatchObject({ count: 1, coverage: { exhaustive: false }, records: [{ name: "shopping" }] });
     expect(partial.failures).toContainEqual({ source: "notion", code: "CATALOG_INCOMPLETE" });
     expect(partial.freshness.sources[0].validated_at).toBe(h.f.state.catalog.freshness.validated_at);
-    expect(h.f.calls.every(call => ["library-selection", "library", "list", "candidates"].includes(call.operation))).toBe(true);
+    expect(h.f.calls.every(call => ["library-selection", "library", "list", "candidates", "local-view", "local-reserve", "local-commit", "local-release", "service-sync"].includes(call.operation))).toBe(true);
   } finally { await h.close(); }
 });
 
@@ -899,10 +900,8 @@ test("a fresh reference lookup cannot hide changed scope behind an unexpired ear
   try {
     const freshness = { policy: "max_age", validated_at: new Date().toISOString(), age_ms: 0, max_age_ms: 1_000_000, stale: false };
     h.f.state.catalog = { ...h.f.state.catalog, freshness };
-    h.f.state.directory = { ...h.f.state.directory, freshness };
     await h.command("context-broker").handler("refresh", h.ctx);
     h.f.state.catalog = { ...h.f.state.catalog, scope: "b".repeat(64) };
-    h.f.state.directory = { ...h.f.state.directory, scope: "b".repeat(64) };
     const before = h.f.calls.length;
     await expect(h.read(requiredRef)).rejects.toThrow("SOURCE_IDENTITY_MISMATCH");
     expect(h.f.calls.slice(before).filter(call => call.operation === "consume")).toHaveLength(0);
@@ -945,7 +944,6 @@ test("a fresh lookup authentication refusal withholds loaded and restored fixed 
   try {
     const freshness = { policy: "max_age", validated_at: new Date().toISOString(), age_ms: 0, max_age_ms: 1_000_000, stale: false };
     h.f.state.catalog = { ...h.f.state.catalog, freshness };
-    h.f.state.directory = { ...h.f.state.directory, freshness };
     await h.command("context-broker").handler("refresh", h.ctx);
     const list = h.f.state.list;
     h.f.state.list = () => { throw Object.assign(new Error("Controlled SDK authentication refusal"), { code: "AUTH_REQUIRED" }); };
@@ -974,7 +972,6 @@ test("a late older lookup authentication refusal cannot replace a newer exact de
   try {
     const freshness = { policy: "max_age", validated_at: new Date().toISOString(), age_ms: 0, max_age_ms: 1_000_000, stale: false };
     h.f.state.catalog = { ...h.f.state.catalog, freshness };
-    h.f.state.directory = { ...h.f.state.directory, freshness };
     await h.command("context-broker").handler("refresh", h.ctx);
     const list = h.f.state.list, entered = Promise.withResolvers<void>(), pending = Promise.withResolvers<unknown>();
     let requests = 0;

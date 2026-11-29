@@ -7,18 +7,16 @@ import { channel } from "node:diagnostics_channel";
 
 // These fixtures exercise the loading/observation boundary only. Actual SDK
 // runtime, package and Pi proofs use independently installed ntn-skills builds.
-async function fixture(options: { sourceMembers?: boolean; materializationVersion?: number; materializationManifestVersion?: number; candidates?: boolean; candidateVersion?: number; candidateManifestVersion?: number; sdk?: boolean; sdkVersion?: number; sdkManifestVersion?: number; packageVersion?: string; manifestVersion?: string; resourceVersion?: number; resourceManifestVersion?: number; resourceEffectsVersion?: number | null; resourceEffectsManifestVersion?: number; readProofVersion?: number; readProofManifestVersion?: number; directoryVersion?: number; directoryManifestVersion?: number; effectsVersion?: number | null; effectsManifestVersion?: number; catalog?: boolean; catalogFailure?: "typed" | "returned" | "untyped" | "unsafe"; resolver?: boolean; relativeResolver?: boolean; files?: boolean; contentSearch?: boolean; contentVersion?: number; contentManifestVersion?: number } = {}) {
+async function fixture(options: { omitLocal?: string; sourceMembers?: boolean; materializationVersion?: number; materializationManifestVersion?: number; candidates?: boolean; candidateVersion?: number; candidateManifestVersion?: number; sdk?: boolean; sdkVersion?: number; sdkManifestVersion?: number; packageVersion?: string; manifestVersion?: string; resourceVersion?: number; resourceManifestVersion?: number; resourceEffectsVersion?: number | null; resourceEffectsManifestVersion?: number; effectsVersion?: number | null; effectsManifestVersion?: number; catalog?: boolean; catalogFailure?: "typed" | "returned" | "untyped" | "unsafe"; resolver?: boolean; relativeResolver?: boolean; files?: boolean; contentSearch?: boolean; contentVersion?: number; contentManifestVersion?: number } = {}) {
   const root = await mkdtemp(join(tmpdir(), "broker-sdk-boundary-"));
   await mkdir(join(root, "src")); await mkdir(join(root, "dist"));
   await copyFile(new URL("../src/notion-sdk.ts", import.meta.url), join(root, "src/notion-sdk.ts"));
   const module = join(root, "dist/ntn-skills-sdk.mjs");
   if (options.sdk !== false) await writeFile(module, `
 export const SKILL_REF_VERSION = 2;
-export const SDK_VERSION = ${options.sdkVersion ?? 3};
-export const CONSUMER_CONTRACT_VERSION = 1;
+export const SDK_VERSION = ${options.sdkVersion ?? 4};
+export const CONSUMER_CONTRACT_VERSION = 2;
 export const PACKAGE_VERSION = ${JSON.stringify(options.packageVersion ?? "fixture-1")};
-${options.readProofVersion === undefined ? "" : `export const READ_OUTPUT_PROOF_VERSION = ${options.readProofVersion};`}
-${options.directoryVersion === undefined ? "" : `export const CATALOG_DIRECTORY_CONTRACT_VERSION = ${options.directoryVersion};`}
 ${options.effectsVersion === null ? "" : `export const CONSUMPTION_EFFECTS_VERSION = ${options.effectsVersion ?? 1};`}
 ${options.resourceEffectsVersion === null ? "" : `export const RESOURCE_READ_EFFECTS_VERSION = ${options.resourceEffectsVersion ?? 1};`}
 ${options.contentSearch ? `export const CONTENT_SEARCH_CONTRACT_VERSION = ${options.contentVersion ?? 1};
@@ -40,6 +38,13 @@ export async function discoverSourceMembers(input, options) {
   return { version: 1, library_id: input.library, candidates: [], coverage: 'complete', effects: { remote_writes: 'none' } };
 }` : ""}
 export const calls = [];
+export async function readLocalView(options) { calls.push({ operation: 'local-view', options }); return {}; }
+export async function readInstalled(input, options) { calls.push({ operation: 'local-read', input, options }); return {}; }
+export async function consumeInstalled(input, options) { calls.push({ operation: 'local-consume', input, options }); return {}; }
+export async function serviceSync(input, options) { calls.push({ operation: 'service-sync', input, options }); return {}; }
+export async function reserveLocalSelection(input, options) { calls.push({ operation: 'local-reserve', input, options }); return {}; }
+export async function commitLocalSelection(input, options) { calls.push({ operation: 'local-commit', input, options }); return {}; }
+export async function releaseLocalSelection(input, options) { calls.push({ operation: 'local-release', input, options }); return {}; }
 export async function selectLibrary(options) { calls.push({operation: 'library-selection', options}); return options.library ?? '00000000-0000-4000-8000-000000000099'; }
 export async function resolveLibrary(options) { calls.push({operation: 'library', options}); return {}; }
 export function parseDuration(value) { return value === '1s' ? 1000 : 0; }
@@ -53,7 +58,7 @@ export async function consume(input, options) {
 export async function readSkill(target, options) {
   calls.push({ target, options });
   options.onRequestMetrics?.({ total_requests: 0, trace: [] });
-  return { target, output: options.output };
+  return { target, local: options.local };
 }
 ${options.catalog ? `
 export const catalogError = Object.assign(new Error('PRIVATE_ERROR_MESSAGE_SENTINEL'), {
@@ -65,7 +70,7 @@ export async function listCatalog(options) {
   options.onRequestMetrics?.({ total_requests: 0, trace: [] });
   ${options.catalogFailure === "returned" ? "return { status: 'failed', error: catalogError };" : options.catalogFailure ? "throw catalogError;" : ""}
   const value = { records: [], count: 0, view: options.view, scope: options.env?.SDK_TEST_ID };
-  return options.directory === undefined ? value : { version: 1, catalog: { ok: true, value }, directory: { ok: true, value: { ...value, view: options.directory.view } } };
+  return value;
 }
 ` : ""}
 ${options.resolver ? `
@@ -93,20 +98,21 @@ export function decodeResourceReadResult() { throw new Error('resource read alre
 export async function readResources(input, options) {
   calls.push({ operation: 'read-resources', input, options });
   options.onRequestMetrics?.({ total_requests: 0, trace: [] });
-  return { version: 1, status: 'ready', input };
+  return { version: 2, status: 'ready', input };
 }
 `}
 `);
+  if (options.omitLocal) await writeFile(module, (await readFile(module, "utf8"))
+    .replace("export async function " + options.omitLocal + "(", "async function " + options.omitLocal + "("));
   await writeFile(join(root, "dist/ntn-skills-runtime.json"), JSON.stringify({ version: 1, skill_ref_version: 2, package: "ntn-skills",
-    package_version: options.manifestVersion ?? options.packageVersion ?? "fixture-1", sdk_version: options.sdkManifestVersion ?? options.sdkVersion ?? 3, consumer_contract_version: 1,
+    package_version: options.manifestVersion ?? options.packageVersion ?? "fixture-1", sdk_version: options.sdkManifestVersion ?? options.sdkVersion ?? 4, consumer_contract_version: 2,
     ...(options.sourceMembers || options.materializationManifestVersion !== undefined ? { source_materialization_version: options.materializationManifestVersion ?? options.materializationVersion ?? 1 } : {}),
     ...(options.candidates || options.candidateManifestVersion !== undefined ? { candidate_snapshot_contract_version: options.candidateManifestVersion ?? options.candidateVersion ?? 1 } : {}),
     ...(options.contentSearch ? { content_search_contract_version: options.contentManifestVersion ?? options.contentVersion ?? 1 } : {}),
     ...(options.resourceVersion === undefined ? {} : { resource_read_contract_version: options.resourceManifestVersion ?? options.resourceVersion }),
-    ...(options.readProofVersion === undefined && options.readProofManifestVersion === undefined ? {} : { read_output_proof_version: options.readProofManifestVersion ?? options.readProofVersion }),
     ...(options.effectsVersion === null && options.effectsManifestVersion === undefined ? {} : { consumption_effects_version: options.effectsManifestVersion ?? options.effectsVersion ?? 1 }),
     ...(options.resourceEffectsVersion === null && options.resourceEffectsManifestVersion === undefined ? {} : { resource_read_effects_version: options.resourceEffectsManifestVersion ?? options.resourceEffectsVersion ?? 1 }),
-    ...(options.directoryVersion === undefined && options.directoryManifestVersion === undefined ? {} : { catalog_directory_contract_version: options.directoryManifestVersion ?? options.directoryVersion }) }));
+ }));
   const boundary = await import(pathToFileURL(join(root, "src/notion-sdk.ts")).href);
   return { root, boundary, module };
 }
@@ -145,43 +151,19 @@ test("all consumption requires matching effects capability without a readOnly op
   for (const call of sdk.calls) expect(call.options).not.toHaveProperty("readOnly");
 });
 
-test("paired catalog discovery stays one SDK call", async () => {
-  const { boundary, module } = await fixture({ catalog: true, directoryVersion: 1, candidates: true });
-  const sdk = await import(pathToFileURL(module).href);
-  const onCatalogSettled = () => {};
-  expect(sdk.calls).toHaveLength(0);
-  const result = await boundary.listNotionCatalogSdk({ sourceId: "source", library: "8b354352-3917-5c97-bfae-0fba48bfb0d0", directory: { view: "selected" }, env: { SDK_TEST_ID: "scope" }, onCatalogSettled });
-  expect(result).toMatchObject({ version: 1, catalog: { ok: true, value: { scope: "scope" } }, directory: { ok: true, value: { view: "selected", scope: "scope" } } });
-  expect(sdk.calls).toHaveLength(1);
-  expect(sdk.calls[0].options.directory).toEqual({ view: "selected" });
-  expect(sdk.calls[0].options.onCatalogSettled).toBe(onCatalogSettled);
-  expect(sdk.calls[0].options.sourceId).toBeUndefined();
-});
-
 test("strict resource batches require their own SDK and manifest capability before dispatch", async () => {
   for (const options of [{ resourceEffectsVersion: null }, { resourceEffectsVersion: 1, resourceEffectsManifestVersion: 2 }, { resourceEffectsVersion: 2, resourceEffectsManifestVersion: 1 }]) {
-    const { boundary, module } = await fixture({ resourceVersion: 1, effectsVersion: 1, ...options });
+    const { boundary, module } = await fixture({ resourceVersion: 2, effectsVersion: 1, ...options });
     const sdk = await import(pathToFileURL(module).href);
-    await expect(boundary.readNotionResourcesSdk({ version: 1, refs: ["resource"] }, {})).rejects.toMatchObject({ code: "SOURCE_SDK_INCOMPATIBLE" });
+    await expect(boundary.readNotionResourcesSdk({ version: 2, refs: ["resource"] }, {})).rejects.toMatchObject({ code: "SOURCE_SDK_INCOMPATIBLE" });
     expect(sdk.calls).toHaveLength(0);
   }
-  const { boundary, module } = await fixture({ resourceVersion: 1, effectsVersion: 1, resourceEffectsVersion: 1 });
-  await boundary.readNotionResourcesSdk({ version: 1, refs: ["resource"] }, {});
+  const { boundary, module } = await fixture({ resourceVersion: 2, effectsVersion: 1, resourceEffectsVersion: 1 });
+  await boundary.readNotionResourcesSdk({ version: 2, refs: ["resource"] }, {});
   const sdk = await import(pathToFileURL(module).href);
   expect(sdk.calls).toHaveLength(1);
   expect(sdk.calls[0]).toMatchObject({ operation: "read-resources" });
   expect(sdk.calls[0].options).not.toHaveProperty("readOnly");
-});
-
-test("missing, mixed or unknown paired contracts fail before an operation", async () => {
-  const old = await fixture({ catalog: true });
-  await expect(old.boundary.listNotionCatalogSdk({ directory: {} })).rejects.toMatchObject({ code: "SOURCE_SDK_INCOMPATIBLE" });
-  expect((await import(pathToFileURL(old.module).href)).calls).toHaveLength(0);
-  for (const versions of [{ directoryVersion: 2 }, { directoryVersion: 1, directoryManifestVersion: 2 }, { directoryManifestVersion: 1 }]) {
-    const value = await fixture({ catalog: true, ...versions });
-    await expect(value.boundary.listNotionCatalogSdk({ directory: {} })).rejects.toMatchObject({ code: "SOURCE_SDK_INCOMPATIBLE" });
-    expect((await import(pathToFileURL(value.module).href)).calls).toHaveLength(0);
-  }
 });
 
 test("unsupported SDK protocol stops before its consume function", async () => {
@@ -190,7 +172,7 @@ test("unsupported SDK protocol stops before its consume function", async () => {
   expect((await import(pathToFileURL(module).href)).calls).toHaveLength(0);
 });
 
-test("current SDK v3 requires the same adjacent manifest version", async () => {
+test("current SDK v4 requires the same adjacent manifest version", async () => {
   const { boundary, module } = await fixture({ sdkManifestVersion: 1 });
   await expect(boundary.consumeNotionSdk({}, {})).rejects.toMatchObject({ code: "SOURCE_SDK_INCOMPATIBLE" });
   expect((await import(pathToFileURL(module).href)).calls).toHaveLength(0);
@@ -215,7 +197,7 @@ test("concurrent calls keep caller cwd, captured environment and cancellation se
 });
 
 test("passive metrics distinguish unobserved initialization from a measured zero", async () => {
-  const { boundary } = await fixture({ readProofVersion: 1 });
+  const { boundary } = await fixture();
   const observations: unknown[] = [];
   const topic = channel("context-broker.notion-sdk");
   const collect = (value: unknown) => observations.push(value);
@@ -372,46 +354,26 @@ test("resource capability is additive and checked before entering an older SDK r
   const events: unknown[] = [], topic = channel("context-broker.notion-sdk");
   const observe = (event: unknown) => events.push(event);
   topic.subscribe(observe);
-  try { await expect(boundary.readNotionResourcesSdk({ version: 1, refs: ["resource"] }, {})).rejects.toMatchObject({ code: "SOURCE_SDK_INCOMPATIBLE" }); }
+  try { await expect(boundary.readNotionResourcesSdk({ version: 2, refs: ["resource"] }, {})).rejects.toMatchObject({ code: "SOURCE_SDK_INCOMPATIBLE" }); }
   finally { topic.unsubscribe(observe); }
   expect((await import(pathToFileURL(module).href)).calls).toHaveLength(2);
   expect(events.at(-1)).toMatchObject({ operation: "read-resources", status: "failed", sdk_started: false, metrics_observed: false });
 });
 
 test("one resource set enters one SDK operation and does not decode or loop scalar reads", async () => {
-  const { boundary, module } = await fixture({ resourceVersion: 1 });
-  const request = { version: 1, refs: ["first", "second"], budget: { maxFiles: 16, maxBytes: 1048576, timeBudgetMs: 30000 } };
-  expect(await boundary.readNotionResourcesSdk(request, { cwd: "/selected", env: { PRIVATE_TOKEN: "hidden" } })).toEqual({ version: 1, status: "ready", input: request });
+  const { boundary, module } = await fixture({ resourceVersion: 2 });
+  const request = { version: 2, refs: ["first", "second"], budget: { maxFiles: 16, maxBytes: 1048576, timeBudgetMs: 30000 } };
+  expect(await boundary.readNotionResourcesSdk(request, { cwd: "/selected", env: { PRIVATE_TOKEN: "hidden" } })).toEqual({ version: 2, status: "ready", input: request });
   expect((await import(pathToFileURL(module).href)).calls).toHaveLength(1);
   expect((await import(pathToFileURL(module).href)).calls[0]).toMatchObject({ operation: "read-resources", input: request, options: { cwd: "/selected" } });
 });
 
 test("the resource version must match the adjacent manifest without changing the current consume contract", async () => {
-  const { boundary, module } = await fixture({ resourceVersion: 1, resourceManifestVersion: 2 });
+  const { boundary, module } = await fixture({ resourceVersion: 2, resourceManifestVersion: 3 });
   await expect(boundary.readNotionResourcesSdk({}, {})).rejects.toMatchObject({ code: "SOURCE_SDK_INCOMPATIBLE" });
   expect((await import(pathToFileURL(module).href)).calls).toHaveLength(0);
   expect(await boundary.consumeNotionSdk({}, {})).toMatchObject({ status: "ready" });
 });
-
-test("scalar output requires the current proof contract before entering the SDK runtime", async () => {
-  const older = await fixture();
-  await expect(older.boundary.readNotionSdk("fixed-resource", { output: "/selected/output" })).rejects.toMatchObject({ code: "SOURCE_SDK_INCOMPATIBLE" });
-  expect((await import(pathToFileURL(older.module).href)).calls).toHaveLength(0);
-  const current = await fixture({ readProofVersion: 1 });
-  expect((await import(pathToFileURL(current.module).href)).calls).toHaveLength(0);
-  await current.boundary.readNotionSdk("fixed-resource", { output: "/selected/output" });
-  expect((await import(pathToFileURL(current.module).href)).calls).toHaveLength(1);
-});
-
-test("advertised scalar output proof must agree with its bundled manifest", async () => {
-  for (const options of [{ readProofVersion: 2 }, { readProofVersion: 1, readProofManifestVersion: 2 }, { readProofManifestVersion: 1 }]) {
-    const { boundary, module } = await fixture(options);
-    await expect(boundary.readNotionSdk("fixed-resource", { output: "/selected/output" })).rejects.toMatchObject({ code: "SOURCE_SDK_INCOMPATIBLE" });
-    expect((await import(pathToFileURL(module).href)).calls).toHaveLength(0);
-    expect(await boundary.consumeNotionSdk({}, {})).toMatchObject({ status: "ready" });
-  }
-});
-
 
 test("content search requires the paired capability and preserves its scoped request and authorization callback", async () => {
   const input = { query: " Case-sensitive 中文 query ", limit: 7 };
@@ -434,9 +396,8 @@ test("content search requires the paired capability and preserves its scoped req
 
 test("candidate discovery requires the same paired capability and calls only the pure snapshot operation", async () => {
   for (const options of [{}, { candidates: true, candidateVersion: 2 }, { candidates: true, candidateManifestVersion: 2 }, { candidateManifestVersion: 1 }]) {
-    const { boundary, module } = await fixture({ catalog: true, directoryVersion: 1, ...options });
+    const { boundary, module } = await fixture({ catalog: true, ...options });
     await expect(boundary.readNotionCandidateSnapshotSdk({ library: "8b354352-3917-5c97-bfae-0fba48bfb0d0" })).rejects.toMatchObject({ code: "SOURCE_SDK_INCOMPATIBLE" });
-    await expect(boundary.listNotionCatalogSdk({ directory: {}, onCatalogSettled: () => {} })).rejects.toMatchObject({ code: "SOURCE_SDK_INCOMPATIBLE" });
     expect((await import(pathToFileURL(module).href)).calls).toHaveLength(0);
   }
   const { boundary, module } = await fixture({ candidates: true });
@@ -475,4 +436,37 @@ test("Required-member discovery preserves the exact root as a readonly typed req
   expect(calls).toHaveLength(1);
   expect(calls[0].input).toEqual(input);
   expect(calls[0].input).not.toHaveProperty("query");
+});
+
+
+test("SDK 4 requires every local consumption, service and reference capability before dispatch", async () => {
+  for (const omitLocal of ["readLocalView", "readInstalled", "consumeInstalled", "serviceSync", "reserveLocalSelection", "commitLocalSelection", "releaseLocalSelection"]) {
+    const { boundary, module } = await fixture({ omitLocal });
+    await expect(boundary.consumeNotionSdk({}, {})).rejects.toMatchObject({ code: "SOURCE_SDK_INCOMPATIBLE" });
+    expect((await import(pathToFileURL(module).href)).calls).toHaveLength(0);
+  }
+});
+
+test("local view, installed files and installed consumption preserve the captured runtime without remote dispatch", async () => {
+  const { boundary, module } = await fixture(), options = { sourceId: "notion", library: "selected", cwd: "/owned", env: { SDK_TEST_ID: "captured" } };
+  await boundary.readNotionLocalViewSdk(options);
+  await boundary.readNotionInstalledSdk({ library: "selected", scope: "scope", artifact_id: "artifact" }, options);
+  await boundary.consumeNotionInstalledSdk({ artifact_ids: ["artifact"], purpose: "use" }, options);
+  const sdk = await import(pathToFileURL(module).href);
+  expect(sdk.calls.map((call: { operation: string }) => call.operation)).toEqual(["local-view", "local-read", "local-consume"]);
+  for (const call of sdk.calls) {
+    expect(call.options.env).toBe(options.env);
+    expect(call.options.cwd).toBe("/owned");
+    expect(call.options).not.toHaveProperty("sourceId");
+    expect(call.options).not.toHaveProperty("output");
+  }
+});
+
+test("scalar local requests preserve exact refs and never request a Broker output file", async () => {
+  const { boundary, module } = await fixture();
+  await boundary.readNotionSdk("fixed-resource", { local: true, offline: true });
+  const sdk = await import(pathToFileURL(module).href);
+  expect(sdk.calls).toHaveLength(1);
+  expect(sdk.calls[0]).toMatchObject({ target: "fixed-resource", options: { local: true, offline: true } });
+  expect(sdk.calls[0].options).not.toHaveProperty("output");
 });

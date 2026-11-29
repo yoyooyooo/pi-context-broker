@@ -101,6 +101,8 @@ export function assertActiveContextDelivery(ctx: ExtensionContext, prepared: Age
  * selection, clears a pin, or confirms delivery. */
 export function createActiveSourceRestorer(options: {
   assertAvailable(record: SkillRecord): void;
+  /** Existing delivery proof saves body work, not this process's file references. */
+  retain?(sources: readonly ActiveSource[], ctx: ExtensionContext, signal: AbortSignal): Promise<void>;
   load(sources: readonly ActiveSource[], missing: readonly ActiveSource[], ctx: ExtensionContext, signal: AbortSignal): Promise<SkillRecord[]>;
   render(records: readonly SkillRecord[], ctx: ExtensionContext, selection: SessionSelection): Message | undefined;
   now?: () => number;
@@ -140,7 +142,7 @@ export function createActiveSourceRestorer(options: {
       const denied = members.map(unavailable).find(value => value !== undefined);
       const groupKey = key(group);
       if (denied) { failures.set(groupKey, denied); continue; }
-      if (!missing.length) { deferred.delete(groupKey); continue; }
+      if (!missing.length && !options.retain) { deferred.delete(groupKey); continue; }
       const prior = deferred.get(groupKey);
       if (prior && prior.retryAt > now() && prior.failure.code !== "ACCESS_DENIED" && prior.failure.code !== "AUTH_REQUIRED") {
         failures.set(groupKey, prior.failure); continue;
@@ -151,7 +153,9 @@ export function createActiveSourceRestorer(options: {
         continue;
       }
       try {
-        const loaded = await waitForRecovery(() => options.load(members, missing, ctx, recoverySignal), recoverySignal);
+        if (options.retain) await waitForRecovery(() => options.retain!(members, ctx, recoverySignal), recoverySignal);
+        checkPreparationSignal(signal);
+        const loaded = missing.length ? await waitForRecovery(() => options.load(members, missing, ctx, recoverySignal), recoverySignal) : [];
         checkPreparationSignal(signal);
         for (const expected of missing) {
           const record = loaded.find(value => sourceContentIdentity(value) === expected.contentIdentity);
@@ -173,7 +177,7 @@ export function createActiveSourceRestorer(options: {
     for (const group of groups) for (const root of group.roots) {
       const missing = [...root.closure].filter(identity => {
         const source = sources.get(identity);
-        return !source || unavailable(source) !== undefined || !sourceDeliveryLoaded(completeMessages, source);
+        return failures.has(key(group)) || !source || unavailable(source) !== undefined || !sourceDeliveryLoaded(completeMessages, source);
       });
       if (missing.length) incomplete.push({ root, missing, code: failures.get(key(group))?.code ?? "SOURCE_CONTEXT_INCOMPLETE" });
       else for (const identity of root.closure) available.add(identity);

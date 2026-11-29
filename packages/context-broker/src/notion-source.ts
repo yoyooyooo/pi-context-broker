@@ -1,38 +1,34 @@
 import { Schema } from "effect";
 import { spawn } from "node:child_process";
-import { createHash, randomUUID } from "node:crypto";
+import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { isDeepStrictEqual } from "node:util";
-import { lstat, mkdir, readFile, realpath, writeFile } from "node:fs/promises";
-import { homedir } from "node:os";
-import { dirname, isAbsolute, join, resolve } from "node:path";
+import { isAbsolute, join } from "node:path";
 import { normalizeKey } from "./skill-records";
 import { parseNativeReference, parseNotionReference, notionPageId, nativeFileRef, nativeFileBinding, withNativeSnapshot, hasExactNativeOwner, nativeReferenceLibrary, bindNativeReference, type NativeFileBinding } from "./native-reference";
 import { currentEvidence } from "./consumer-observation";
 import { consumptionEffects, errorConsumptionEffects, noConsumptionWrites, type ConsumptionPolicy } from "./consumption-effects";
 import { decodePreparedGraph, preparationFailureDetails, type PreparationPurpose, type PreparationBinding, type PreparedHostGraph } from "./prepare-protocol";
 import { sharedSkillId, validSharedRecordId } from "./shared-skill-identity";
-import type { PrefetchBudget, PrefetchOutcome, PrefetchPlan } from "./prefetch-policy";
-import { publishNotionEntry, materializeNotionEntryFile, materializeNotionResourceBatch, publishNotionResourceFile } from "./notion-entry";
-import { consumeNotionSdk, readNotionSdk, readNotionResourcesSdk, listNotionCatalogSdk, readNotionCandidateSnapshotSdk, discoverNotionSourceMembersSdk, resolveNotionCatalogReferenceSdk, resolveNotionReferenceSdk, listNotionFilesSdk, parseNotionSdkDuration, NotionSdkError } from "./notion-sdk";
+import { adoptInstalledEntry, localArtifact, verifyInstalledFile } from "./installed-entry";
+import { consumeNotionSdk, consumeNotionInstalledSdk, reserveNotionArtifactsSdk, readNotionLocalViewSdk, reserveNotionLocalViewSdk, notionConsumer, localReservationLease, syncNotionServiceSdk, readNotionSdk, readNotionResourcesSdk, listNotionCatalogSdk, readNotionCandidateSnapshotSdk, discoverNotionSourceMembersSdk, resolveNotionCatalogReferenceSdk, resolveNotionReferenceSdk, listNotionFilesSdk, parseNotionSdkDuration, NotionSdkError, type LocalCatalogLease } from "./notion-sdk";
 import { decodeSourceMemberCandidate, materializationAuthorization, type SourceMemberCandidate, type SourceMaterializationAuthorization } from "./source-materialization-contract";
 import { notionCompletionCandidates, sourceMemberCompletionCandidates, type CompletionCandidate } from "./completion-candidates";
 import type { ResourceReadBudget, FixedResourceRead, ResourceReadBatch, ResourceReadFileIdentity, ResourceReadWireFile } from "./resource-read-types";
-import type { ContentRecord, NotionDirectory, NotionDirectorySelection, NotionDirectoryOutcome, NotionListObservation, NotionView, SkillRecord, SourceConfig, SourcePolicy, SourceFailure } from "./types";
+import type { ContentRecord, DiscoveryResult, NotionDirectory, NotionListObservation, SkillRecord, SourceConfig, SourcePolicy, SourceFailure } from "./types";
 import { searchNotionContentSdk } from "./notion-sdk";
 import { decodeContentSearchResult, type ContentSearchRequest, type ContentSearchOptions, type ContentSearchResult } from "./content-search";
 
 type NotionSource = Extract<SourceConfig, { type: "notion" }>;
-type Options = ConsumptionPolicy & { signal?: AbortSignal; refresh?: boolean; stale?: boolean; view?: string; defaultView?: boolean; snapshotId?: string;
-  onCatalogSettled?: (source: NotionSource) => void };
+type Options = ConsumptionPolicy & { signal?: AbortSignal; refresh?: boolean; stale?: boolean; snapshotId?: string };
 type Json = Record<string, unknown>;
 const SharedLocator = Schema.Struct({ type: Schema.Literal("shared_skill"), page_id: Schema.String, database_id: Schema.String, data_source_id: Schema.String, library_id: Schema.String, skill_id: Schema.String });
 const ContentSchema = Schema.Struct({ id: Schema.String, kind: Schema.Literals(["skill", "router", "prompt"]), locator: SharedLocator, name: Schema.String, alias: Schema.String, description: Schema.String, default_context: Schema.Boolean, enabled: Schema.Boolean, entrypoint: Schema.String, ref: Schema.String });
 const UUID = /^[0-9a-f]{8}-?[0-9a-f]{4}-?[0-9a-f]{4}-?[0-9a-f]{4}-?[0-9a-f]{12}$/i;
 const HASH = /^[0-9a-f]{64}$/;
 const SNAPSHOT = /^s_[0-9a-f]{64}$/;
-const CLI_CODES: Record<string, true | undefined> = Object.fromEntries("LIBRARY_CONTEXT_REQUIRED LIBRARY_NOT_FOUND LIBRARY_AMBIGUOUS LIBRARY_SCHEMA_CONFLICT LIBRARY_INIT_INCOMPLETE LIBRARY_BINDING_CHANGED LIBRARY_SCOPE_MISMATCH SKILL_NOT_FOUND SKILL_AMBIGUOUS INVALID_SKILL_NAME CATALOG_INCOMPLETE AUTH_REQUIRED ACCESS_DENIED NOTION_UNAVAILABLE NOTION_REQUEST_FAILED NOTION_QUEUE_FULL NOTION_SCHEDULER_UNAVAILABLE RATE_LIMITED CONFIG_ERROR SNAPSHOT_MISSING SNAPSHOT_CONFLICT DATABASE_NOT_FOUND DATABASE_AMBIGUOUS OUTPUT_CONFLICT MARKDOWN_INCOMPLETE INVALID_REFERENCES REFERENCE_PATH_CONFLICT REFERENCE_NOT_FOUND UNSUPPORTED_FILE INPUT_FAILED INVALID_INPUT FILE_TOO_LARGE FILE_NOT_FOUND BINARY_FILE INVALID_REF INVALID_PATH INVALID_RANGE INVALID_ARGUMENT INVALID_ARCHIVE INVALID_SKILL ARCHIVE_TOO_LARGE STATE_CORRUPT STORAGE_ERROR OUTPUT_FAILED CACHE_MISSING CACHE_SCOPE_UNAVAILABLE CACHE_INCOMPLETE INVALID_SNAPSHOT INVALID_RESPONSE NOT_SKILLS_DATABASE DOWNLOAD_FAILED CRYPTO_ERROR INVALID_SOURCE SOURCE_AMBIGUOUS INTERNAL_ERROR INVALID_VIEW VIEW_SCOPE_MISMATCH VIEW_INCOMPLETE VIEW_QUERY_EXPIRED VIEW_MEMBER_UNAVAILABLE NOT_FOUND CONTENT_DISABLED SHARED_PROFILE_INVALID SHARED_PROFILE_SCOPE SHARED_PROFILE_NOT_FOUND SHARED_PROFILE_BASELINE_MISSING SHARED_PROFILE_CONFLICT SHARED_PROFILE_PENDING SHARED_PROFILE_PENDING_CONFLICT SHARED_PROFILE_UNRESOLVED SHARED_PROFILE_STALE SHARED_PROFILE_DISABLED".split(" ").map((code) => [code, true as const]));
+const CLI_CODES: Record<string, true | undefined> = Object.fromEntries("LIBRARY_CONTEXT_REQUIRED LIBRARY_NOT_FOUND LIBRARY_AMBIGUOUS LIBRARY_SCHEMA_CONFLICT LIBRARY_INIT_INCOMPLETE LIBRARY_BINDING_CHANGED LIBRARY_SCOPE_MISMATCH SKILL_NOT_FOUND SKILL_AMBIGUOUS INVALID_SKILL_NAME CATALOG_INCOMPLETE AUTH_REQUIRED ACCESS_DENIED NOTION_UNAVAILABLE NOTION_REQUEST_FAILED NOTION_QUEUE_FULL NOTION_SCHEDULER_UNAVAILABLE RATE_LIMITED CONFIG_ERROR SNAPSHOT_MISSING SNAPSHOT_CONFLICT DATABASE_NOT_FOUND DATABASE_AMBIGUOUS OUTPUT_CONFLICT MARKDOWN_INCOMPLETE INVALID_REFERENCES REFERENCE_PATH_CONFLICT REFERENCE_NOT_FOUND UNSUPPORTED_FILE INPUT_FAILED INVALID_INPUT FILE_TOO_LARGE FILE_NOT_FOUND BINARY_FILE INVALID_REF INVALID_PATH INVALID_RANGE INVALID_ARGUMENT INVALID_ARCHIVE INVALID_SKILL ARCHIVE_TOO_LARGE STATE_CORRUPT STORAGE_ERROR OUTPUT_FAILED CACHE_MISSING CACHE_SCOPE_UNAVAILABLE CACHE_INCOMPLETE INVALID_SNAPSHOT INVALID_RESPONSE NOT_SKILLS_DATABASE DOWNLOAD_FAILED CRYPTO_ERROR INVALID_SOURCE SOURCE_AMBIGUOUS INTERNAL_ERROR NOT_FOUND CONTENT_DISABLED SERVICE_UNAVAILABLE SERVICE_PROTOCOL_MISMATCH SERVICE_SCOPE_MISMATCH LOCAL_ARTIFACT_UNAVAILABLE INSTANCE_ID_CONFLICT INSTANCE_NOT_RUNNING RESERVATION_EXPIRED RESERVATION_MISSING RESERVATION_LIMIT".split(" ").map((code) => [code, true as const]));
 
 export class SourceError extends Error {
   readonly code: string;
@@ -151,18 +147,13 @@ export async function readNotionCandidateSnapshot(source: NotionSource, cwd: str
       ...sourceMemberCompletionCandidates(members.filter(member => member.readiness !== "ready" || !member.record || !stable.has(member.record.id)), source)] };
 }
 
-/** Only an accepted input needs a host file projection. This grants no current/body proof. */
+/** Accepted discovery metadata grants no local-file or body proof. */
 export async function materializeCompletionCandidate(candidate: CompletionCandidate, cwd: string, signal?: AbortSignal): Promise<SkillRecord> {
   signal?.throwIfAborted();
   if (candidate.origin === "local") return candidate.record;
   if (candidate.origin === "source_member") throw new SourceError("SOURCE_MATERIALIZATION_REQUIRED", candidate.source.id);
   const { record: item, source, scope, token } = candidate;
-  const dir = join(await cacheRoot(source, cwd), "scopes", scope, "indexes", randomUUID(), createHash("sha256").update(item.id).digest("hex"));
-  await privateDirectory(dir, source);
-  const path = join(dir, item.entrypoint);
-  await writeFile(path, `---\nname: ${JSON.stringify(item.alias.replace(/[^a-z0-9-]/g, "-"))}\ndescription: ${JSON.stringify(item.description)}\n---\n`, { flag: "wx", mode: 0o600 });
-  signal?.throwIfAborted();
-  return { ...item, source: "notion", path, metadataIndexPath: path, aliases: [], autoloadEnabled: item.kind !== "prompt",
+  return { ...item, source: "notion", path: item.ref, aliases: [], autoloadEnabled: item.kind !== "prompt",
     normalizedName: item.alias, normalizedAliases: [], normalizedDescription: normalizeKey(item.description),
     sourceId: source.id, sourceScope: scope, token: `${source.namespace ?? source.id}/${item.alias}`, selectionToken: token };
 }
@@ -198,7 +189,7 @@ function sdkFailure(error: unknown, source: NotionSource, operation: "prepare" |
   const receivedCode = error.code === "SKILL_DISABLED" ? "CONTENT_DISABLED" : error.code;
   const code = typeof receivedCode === "string" && (CLI_CODES[receivedCode] === true
     || /^(?:CURRENT|RESOURCE)_[A-Z_]+$/.test(receivedCode) || receivedCode === "SNAPSHOT_NOT_MATERIALIZED"
-    || operation === "prepare" && /^(?:PREPARE_[A-Z_]+|CONSUME_[A-Z_]+|SHARED_[A-Z_]+|NOTION_PREFETCH_(?:DEFERRED|WRITE_FORBIDDEN))$/.test(receivedCode)) ? receivedCode : "SOURCE_SDK_FAILED";
+    || operation === "prepare" && /^(?:PREPARE_[A-Z_]+|CONSUME_[A-Z_]+|SHARED_[A-Z_]+)$/.test(receivedCode)) ? receivedCode : "SOURCE_SDK_FAILED";
   return new SourceError(code, source.id, undefined, { ...preparationFailureDetails(details), effects: errorConsumptionEffects(error) }, { cause: error });
 }
 
@@ -221,6 +212,12 @@ export function sourceFailureDiagnostic(code: string, details?: SourceError["det
 
 export function sourceFailureMessage(code: string, details?: SourceError["details"]): string {
   switch (code) {
+    case "SERVICE_UNAVAILABLE": return "The user consumption service is unavailable. Start the paired ntn-skills service before requesting remote content; complete installed Skills remain available locally.";
+    case "SERVICE_PROTOCOL_MISMATCH": return "The consumption service and bundled SDK use different contracts. Install the paired next artifacts and restart the user service.";
+    case "RESERVATION_EXPIRED":
+    case "RESERVATION_MISSING": return "This candidate selection expired before acceptance. Submit the request again to select and protect the current local catalog.";
+    case "LOCAL_ARTIFACT_UNAVAILABLE": return "The selected complete local artifact is unavailable. Ask the consumption service to sync this Library, then select it again.";
+    case "CACHE_SCOPE_UNAVAILABLE": return "The local Skill catalog is not ready for this Library and credential. Let the consumption service synchronize it; the next independent request will adopt its installed Skills.";
     case "SOURCE_COMMAND_UNAVAILABLE": return "Cannot start the bundled management CLI. Reinstall the complete paired pi-context-broker package and check Node.js ^24.22.3 or ^26.13.1.";
     case "SOURCE_COMMAND_UNSUPPORTED": return "Notion source.command is no longer supported. Remove that override and upgrade the complete paired CLI/SDK and pi-context-broker package; keep the source Library root and access configuration.";
     case "SOURCE_LIBRARY_REQUIRED": return "Notion source.database is retired. Replace it with source.library set to the verified Library root page ID or URL, then reload the paired Broker and SDK.";
@@ -345,7 +342,7 @@ async function run(source: NotionSource, cwd: string, args: string[], signal?: A
           reject(new ReferenceMiss(source.id, selectedRecord)); return;
         }
         const externalCode = typeof value.error.code === "string" && (CLI_CODES[value.error.code] === true
-          || args[0] === "prepare" && /^(?:PREPARE_[A-Z_]+|SHARED_[A-Z_]+|NOTION_PREFETCH_(?:DEFERRED|WRITE_FORBIDDEN))$/.test(value.error.code)) ? value.error.code : "SOURCE_COMMAND_FAILED";
+          || args[0] === "prepare" && /^(?:PREPARE_[A-Z_]+|SHARED_[A-Z_]+)$/.test(value.error.code)) ? value.error.code : "SOURCE_COMMAND_FAILED";
         reject(new SourceError(externalCode, source.id, code ?? undefined, preparationFailureDetails(details))); return;
       }
       if (code !== 0 || value.ok !== true) { reject(new SourceError("SOURCE_COMMAND_FAILED", source.id, code ?? undefined)); return; }
@@ -354,32 +351,10 @@ async function run(source: NotionSource, cwd: string, args: string[], signal?: A
   return promise;
 }
 
-async function cacheRoot(source: NotionSource, cwd: string): Promise<string> {
-  const configured = source.cacheDir ?? join(homedir(), ".cache", "context-broker", "notion");
-  const expanded = configured === "~" ? homedir() : configured.startsWith("~/") ? join(homedir(), configured.slice(2)) : configured;
-  const selected = resolve(cwd, expanded);
-  await mkdir(selected, { recursive: true, mode: 0o700 });
-  if ((await lstat(selected)).isSymbolicLink()) throw new SourceError("SOURCE_CACHE_UNSAFE", source.id);
-  return await realpath(selected);
-}
-async function privateDirectory(path: string, source: NotionSource): Promise<void> {
-  // Refuse symlinked ancestors before creating a directory under a user-selected cache root.
-  let cursor = resolve(path);
-  while (true) {
-    try { if ((await lstat(cursor)).isSymbolicLink()) throw new SourceError("SOURCE_CACHE_UNSAFE", source.id); }
-    catch (error) { if (!object(error) || error.code !== "ENOENT") throw error; }
-    const parent = dirname(cursor);
-    if (parent === cursor) break;
-    cursor = parent;
-  }
-  await mkdir(path, { recursive: true, mode: 0o700 });
-  if (!(await lstat(path)).isDirectory() || await realpath(path) !== resolve(path)) throw new SourceError("SOURCE_CACHE_UNSAFE", source.id);
-}
-
 CLI_CODES.LIST_CURSOR_STALE = true;
 CLI_CODES.NOTION_READ_ONLY = true;
 CLI_CODES.SHARED_OBSERVATION_REQUIRED = true;
-for (const code of ["LIBRARY_CONTEXT_REQUIRED", "LIBRARY_SCOPE_MISMATCH", "LIBRARY_INVALID", "LIBRARY_ROOT_INVALID", "LIBRARY_NOT_FOUND", "LIBRARY_DESCRIPTOR_INVALID", "LIBRARY_BINDING_INVALID", "LIBRARY_SOURCE_UNAVAILABLE", "LIBRARY_SOURCE_AMBIGUOUS", "CURRENT_SOURCE_REQUIRED", "CACHE_REFRESH_REQUIRED", "CACHE_INVALIDATED", "STATE_BUSY", "STATE_UNAVAILABLE", "STATE_RUNTIME_UNSUPPORTED", "STATE_CUTOVER_REQUIRED", "UPSTREAM_GIT_RUNTIME_UNSUPPORTED", "SHARED_ACQUISITION_SCOPE", "SHARED_SOURCE_MISSING", "SHARED_SOURCE_CONFLICT", "SOURCE_MATERIALIZATION_INCOMPLETE", "SHARED_RESOURCE_CONTENT_INVALID"])
+for (const code of ["SERVICE_UNAVAILABLE", "SERVICE_PROTOCOL_MISMATCH", "SERVICE_SCOPE_MISMATCH", "LOCAL_ARTIFACT_MISSING", "LOCAL_ARTIFACT_INVALID", "INSTANCE_ID_CONFLICT", "RESERVATION_EXPIRED", "RESERVATION_MISSING", "LIBRARY_CONTEXT_REQUIRED", "LIBRARY_SCOPE_MISMATCH", "LIBRARY_INVALID", "LIBRARY_ROOT_INVALID", "LIBRARY_NOT_FOUND", "LIBRARY_DESCRIPTOR_INVALID", "LIBRARY_BINDING_INVALID", "LIBRARY_SOURCE_UNAVAILABLE", "LIBRARY_SOURCE_AMBIGUOUS", "CURRENT_SOURCE_REQUIRED", "CACHE_REFRESH_REQUIRED", "CACHE_INVALIDATED", "STATE_BUSY", "STATE_UNAVAILABLE", "STATE_RUNTIME_UNSUPPORTED", "STATE_CUTOVER_REQUIRED", "UPSTREAM_GIT_RUNTIME_UNSUPPORTED", "SHARED_ACQUISITION_SCOPE", "SHARED_SOURCE_MISSING", "SHARED_SOURCE_CONFLICT", "SOURCE_MATERIALIZATION_INCOMPLETE", "SHARED_RESOURCE_CONTENT_INVALID"])
   CLI_CODES[code] = true;
 
 async function catalogPolicy(source: NotionSource, refresh?: boolean) {
@@ -388,19 +363,12 @@ async function catalogPolicy(source: NotionSource, refresh?: boolean) {
 }
 
 async function discoverNotionDirectory(source: NotionSource, cwd: string, options: Options, observed?: Json): Promise<{ catalog: Json; directory: NotionDirectory }> {
-  if (source.profile_id !== undefined && (!validSharedRecordId(source.profile_id) || !source.library)) throw new SourceError("SOURCE_CONFIG_INVALID", source.id);
-  if (options.view !== undefined && options.defaultView) throw new SourceError("SOURCE_CONFIG_INVALID", source.id);
-  const selectedView = options.view !== undefined || options.defaultView === true;
-  const selectedProfile = options.defaultView === true && options.view === undefined ? source.profile_id : undefined;
   const result = observed ?? await (async () => {
     let value: unknown;
     try {
       const policy = await catalogPolicy(source, options.refresh);
-      value = await listNotionCatalogSdk({ ...sdkOptions(source, cwd, options.signal), ...policy,
-        ...(options.view !== undefined ? { view: options.view } : options.defaultView ? { defaultView: true } : {}),
-        ...(selectedProfile === undefined ? {} : { profile: selectedProfile }) });
+      value = await listNotionCatalogSdk({ ...sdkOptions(source, cwd, options.signal), ...policy });
     } catch (error) { throw sdkFailure(error, source, "list", options.signal); }
-    finally { if (!selectedView && !options.signal?.aborted) options.onCatalogSettled?.(source); }
     if (options.signal?.aborted) throw new SourceError("SOURCE_CANCELLED", source.id);
     if (!object(value)) return decodeError(source);
     return value;
@@ -417,31 +385,9 @@ async function discoverNotionDirectory(source: NotionSource, cwd: string, option
   for (const failed of coverage.failed_sources) if (!object(failed) || typeof failed.id !== "string" || typeof failed.code !== "string") decodeError(source);
   if (coverage.failed_sources.length && coverage.exhaustive) decodeError(source);
   const failures: SourceFailure[] = coverage.failed_sources.length ? [{ sourceId: source.id, namespace: source.namespace ?? source.id, type: "notion", code: "CATALOG_INCOMPLETE", blocking: false, message: `${coverage.failed_sources.length} records or sources could not be discovered; exact returned records remain available.` }] : [];
-  const selected = selectedView ? parseViewSelection(result, source) : undefined;
   const libraryId = typeof result.library_id === "string" ? notionPageId(result.library_id) : undefined;
   if (!libraryId || result.library_id !== libraryId || source.library !== undefined && notionPageId(source.library) !== libraryId) decodeError(source);
-  // An exact complete empty View query performs no row hydration, so Core
-  // correctly reports zero queried data sources. Keep the allocated query
-  // proof and bound View identity; an arbitrary missing coverage is not empty.
-  const verifiedEmptyView = result.records.length === 0 && coverage.exhaustive && coverage.failed_sources.length === 0
-    && coverage.queried_data_sources.length === 0 && object(result.view_query)
-    && typeof result.view_query.id === "string" && UUID.test(result.view_query.id)
-    && typeof result.view_query.expires_at === "string" && Number.isFinite(Date.parse(result.view_query.expires_at))
-    && result.view_query.total_count === 0;
-  if (selected && (coverage.method !== "explicit_view" ||
-    !databases.some(database => database.role === "content" && database.id === selected.database_id && database.sources.includes(selected.data_source_id)) ||
-    !coverage.queried_data_sources.includes(selected.data_source_id) && !verifiedEmptyView)) decodeError(source);
-  if (!selectedView && (result.profile !== undefined || result.capability_directory === true || result.view !== undefined || coverage.method === "explicit_view")) decodeError(source);
-  if (selectedProfile !== undefined || result.profile !== undefined) {
-    const profile = result.profile;
-    if (!options.defaultView || !object(profile) || profile.library_id !== libraryId || !validSharedRecordId(profile.profile_id) ||
-      selectedProfile !== undefined && profile.profile_id !== selectedProfile ||
-      typeof profile.fingerprint !== "string" || !/^[a-f0-9]{64}$/u.test(profile.fingerprint) ||
-      profile.revision_id !== undefined ||
-      !["profile", "first"].includes(String(profile.selection)) || !["notion", "local_cache"].includes(String(profile.source)) ||
-      result.capability_directory !== true) decodeError(source);
-    freshness(profile.freshness, source);
-  }
+  if (result.profile !== undefined || result.capability_directory === true || result.view !== undefined || coverage.method === "explicit_view") decodeError(source);
   const skills = result.records.map((value) => contentRecord(value, source));
   const seen = new Set<string>();
   const sharedPages = new Set<string>();
@@ -452,79 +398,28 @@ async function discoverNotionDirectory(source: NotionSource, cwd: string, option
     if (sharedPages.has(locator.page_id)) decodeError(source);
     sharedPages.add(locator.page_id);
     if (locator.library_id !== libraryId) decodeError(source);
-    if (selected && (locator.database_id !== selected.database_id || locator.data_source_id !== selected.data_source_id)) decodeError(source);
     if (seen.has(page) || !coverage.queried_data_sources.includes(locator.data_source_id) || !databases.some(database => database.id === locator.database_id && database.sources.includes(locator.data_source_id))) decodeError(source);
     seen.add(page);
     counts.set(item.alias, (counts.get(item.alias) ?? 0) + 1);
   }
-  const indexId = randomUUID();
-  const index = join(await cacheRoot(source, cwd), "scopes", scope, "indexes", indexId);
-  await privateDirectory(index, source);
   const records: SkillRecord[] = [];
   for (const item of skills) {
     if (item.enabled === false) continue;
-    const page = createHash("sha256").update(item.id).digest("hex");
-    const dir = join(index, page);
-    await privateDirectory(dir, source);
-    const path = join(dir, item.entrypoint);
     const namespace = source.namespace ?? source.id;
     const selector = item.locator.page_id;
     const name = `${item.alias}${counts.get(item.alias)! > 1 || !coverage.exhaustive ? `@${selector.replaceAll("-", "")}` : ""}`;
     const token = `${namespace}/${name}`;
-    const hostName = name.replace(/[^a-z0-9-]/g, "-");
-    const stub = `---\nname: ${JSON.stringify(hostName)}\ndescription: ${JSON.stringify(item.description)}\n---\n`;
-    await writeFile(path, stub, { flag: "wx", mode: 0o600 });
-    records.push({ ...item, source: "notion", aliases: [], autoloadEnabled: item.kind !== "prompt", normalizedName: item.alias, normalizedAliases: [], normalizedDescription: normalizeKey(item.description), path, metadataIndexPath: path, sourceId: source.id, token, selectionToken: `${name}@${namespace}`, sourceScope: scope, freshness: observedFreshness,
+    records.push({ ...item, source: "notion", aliases: [], autoloadEnabled: item.kind !== "prompt", normalizedName: item.alias, normalizedAliases: [], normalizedDescription: normalizeKey(item.description), path: item.ref, sourceId: source.id, token, selectionToken: `${name}@${namespace}`, sourceScope: scope, freshness: observedFreshness,
       currentObservation: currentEvidence(observedFreshness, result.source), coverage });
   }
   if (options.signal?.aborted) throw new SourceError("SOURCE_CANCELLED", source.id);
   const directory = attachList(records, source, observedFreshness, coverage.exhaustive);
   directory.list.scope = scope;
-  return { catalog: result, directory: Object.assign(directory, { failures, ...(selectedView ? { view: selected ?? null } : {}), ...(object(result.profile) ? { profileId: String(result.profile.profile_id) } : {}) }) };
+  return { catalog: result, directory: Object.assign(directory, { failures }) };
 }
 
 export async function discoverNotionSource(source: NotionSource, cwd: string, options: Options = {}): Promise<NotionDirectory> {
   return (await discoverNotionDirectory(source, cwd, options)).directory;
-}
-
-/** Both projections use one SDK runtime; raw metadata stays inside that runtime. */
-export async function discoverNotionCatalogAndDirectory(source: NotionSource, cwd: string, selection: NotionDirectorySelection, options: Options = {}): Promise<{ catalog: NotionDirectoryOutcome; directory: NotionDirectoryOutcome }> {
-  let value: unknown;
-  let notified = false;
-  const onCatalogSettled = () => {
-    if (notified || options.signal?.aborted) return;
-    notified = true;
-    try { void Promise.resolve(options.onCatalogSettled?.(source)).catch(() => {}); } catch {}
-  };
-  try {
-    value = await listNotionCatalogSdk({ ...sdkOptions(source, cwd, options.signal), ...await catalogPolicy(source, options.refresh), directory: selection,
-      ...(options.onCatalogSettled ? { onCatalogSettled } : {}) });
-  } catch (error) { throw sdkFailure(error, source, "list", options.signal); }
-  finally { onCatalogSettled(); }
-  if (options.signal?.aborted) throw new SourceError("SOURCE_CANCELLED", source.id);
-  if (!object(value) || value.version !== 1) decodeError(source);
-  const project = async (outcome: unknown, selected: Options): Promise<NotionDirectoryOutcome> => {
-    if (!object(outcome) || typeof outcome.ok !== "boolean") return decodeError(source);
-    if (!outcome.ok) {
-      if (!object(outcome.error) || typeof outcome.error.code !== "string") return decodeError(source);
-      const error = sdkFailure(outcome.error, source, "list", options.signal);
-      if (!(error instanceof SourceError) || error.code === "SOURCE_CANCELLED") throw error;
-      return { ok: false, code: error.code };
-    }
-    if (!object(outcome.value)) return decodeError(source);
-    try { return { ok: true, value: (await discoverNotionDirectory(source, cwd, selected, outcome.value)).directory }; }
-    catch (error) {
-      if (options.signal?.aborted || error instanceof SourceError && error.code === "SOURCE_CANCELLED") throw error;
-      return { ok: false, code: error instanceof SourceError ? error.code : "SOURCE_STORAGE_ERROR" };
-    }
-  };
-  const catalog = await project(value.catalog, options);
-  const directory = await project(value.directory, { ...options, ...(selection.view === undefined ? { defaultView: true } : { view: selection.view }) });
-  if (options.signal?.aborted) throw new SourceError("SOURCE_CANCELLED", source.id);
-  const scopeOf = (outcome: unknown) => object(outcome) && object(outcome.value) ? outcome.value.scope : undefined;
-  if (catalog.ok && directory.ok && scopeOf(value.catalog) !== scopeOf(value.directory))
-    return { catalog, directory: { ok: false, code: "SOURCE_IDENTITY_MISMATCH" } };
-  return { catalog, directory };
 }
 
 /** Qualify exact logical or physical inputs before preparation. Names are discovery only. */
@@ -604,16 +499,10 @@ export async function resolveNotionReferenceInSource(input: string, source: Noti
     throw new SourceError("FILE_NOT_FOUND", source.id);
   const canonical = parseNativeReference(file.ref);
   if (canonical.selector !== owner.selector || canonical.snapshot !== requested.snapshot || canonical.path !== selectedPath) throw new SourceError("SOURCE_IDENTITY_MISMATCH", source.id);
-  // Use the same metadata-stub layout as discovery; it is not a name index or body cache.
-  const index = join(await cacheRoot(source, cwd), "scopes", String(value.scope), "indexes", randomUUID(), createHash("sha256").update(record.id).digest("hex"));
-  await privateDirectory(index, source);
-  const path = join(index, record.entrypoint), namespace = source.namespace ?? source.id;
-  await writeFile(path, `---\nname: ${JSON.stringify(record.alias)}\ndescription: ${JSON.stringify(record.description)}\n---\n`, { flag: "wx", mode: 0o600 });
-  if (options.signal?.aborted) throw new SourceError("SOURCE_CANCELLED", source.id);
   return { ref: file.ref, record: { ...record, source: "notion", sourceId: source.id, sourceScope: String(value.scope),
-    path, metadataIndexPath: path, snapshotId: requested.snapshot, versionId: value.version_id, defaultDiscovery: false,
+    path: record.ref, snapshotId: requested.snapshot, versionId: value.version_id, defaultDiscovery: false,
     aliases: [], normalizedAliases: [], normalizedName: record.alias, normalizedDescription: normalizeKey(record.description),
-    autoloadEnabled: record.kind !== "prompt", token: `${namespace}/${record.alias}`, selectionToken: `${record.alias}@${namespace}` } };
+    autoloadEnabled: record.kind !== "prompt", token: `${source.namespace ?? source.id}/${record.alias}`, selectionToken: `${record.alias}@${source.namespace ?? source.id}` } };
 }
 
 /** Each configured source is an independent authority, even for the same logical ID. */
@@ -646,24 +535,6 @@ export async function resolveNotionReference(input: string, sources: readonly No
   if (matches.length > 1) throw new SourceReferenceAmbiguity("notion", matches);
   if (!matches.length) throw new SourceError("SKILL_NOT_FOUND", "notion");
   return matches[0]!;
-}
-
-const ViewMetadataSchema = Schema.Struct({ id: Schema.String, name: Schema.String, type: Schema.String, database_id: Schema.String, data_source_id: Schema.String, url: Schema.String });
-function parseView(value: unknown, source: NotionSource): NotionView {
-  let view: NotionView;
-  try { view = Schema.decodeUnknownSync(ViewMetadataSchema)(value); } catch { return decodeError(source); }
-  if (![view.id, view.database_id, view.data_source_id].every(id => UUID.test(id))) decodeError(source);
-  return view;
-}
-function parseViewSelection(result: Json, source: NotionSource): NotionView | null {
-  if (result.view === null && result.view_selection === "none" && result.count === 0) return null;
-  if (!["first", "explicit"].includes(String(result.view_selection))) decodeError(source);
-  return parseView(result.view, source);
-}
-export async function listNotionViews(source: NotionSource, cwd: string, signal?: AbortSignal): Promise<NotionView[]> {
-  const result = await run(source, cwd, ["ctl", "views", ...(source.library ? ["--library", source.library] : []), ...policyArgs(source.discovery)], signal);
-  if (!Array.isArray(result.views) || result.count !== result.views.length) decodeError(source);
-  return result.views.map(view => parseView(view, source));
 }
 
 function attachList(records: SkillRecord[], source: NotionSource, value: Json, exhaustive: boolean): SkillRecord[] & { list: NotionListObservation } {
@@ -702,7 +573,7 @@ export async function resolveNotionRelativeReference(record: SkillRecord, from: 
   const base = parseNativeReference(from);
   if (base.selector !== record.id || !base.snapshot || !base.path) throw new SourceError("SOURCE_REFERENCE_INVALID", source.id);
   let value: unknown;
-  try { value = await resolveNotionReferenceSdk(path, { ...sdkOptions(source, cwd, signal), from, ...(source.activation?.offline ? { offline: true } : {}) }); }
+  try { value = await resolveNotionReferenceSdk(path, { ...sdkOptions(source, cwd, signal), from, ...(source.activation?.offline || record.entryManifest?.local_files_ready ? { offline: true } : {}) }); }
   catch (error) { throw sdkFailure(error, source, "read", signal, record); }
   if (signal?.aborted) throw new SourceError("SOURCE_CANCELLED", source.id);
   if (!object(value) || value.version !== 1 || value.from !== from || typeof value.ref !== "string") decodeError(source);
@@ -736,7 +607,6 @@ export async function loadNotionSkill(record: SkillRecord, source: NotionSource,
 
 type GraphRequest = ConsumptionPolicy & {
   purpose: PreparationPurpose; sessionBindings?: readonly PreparationBinding[]; signal?: AbortSignal; rootPins?: ReadonlyMap<string, string>; refresh?: boolean;
-  prefetch?: PrefetchBudget;
 };
 type PreparedNode = ReturnType<typeof decodePreparedGraph>["nodes"][number];
 /** consume already proves complete source bytes and File bindings; no second CLI read is needed. */
@@ -759,13 +629,22 @@ async function loadConsumedEntry(metadata: SkillRecord, node: PreparedNode, entr
     preparationBinding: node.binding, preparationDirectory: { files: node.files, required: node.required, candidates: node.candidates, references: node.references },
     ...(fileBindings === undefined ? {} : { fileBindings }),
   };
-  return publishNotionEntry(record, node.files, await cacheRoot(source, cwd), path => privateDirectory(path, source), signal);
+  return adoptInstalledEntry(record, entry.local, node.files, signal);
 }
 
 function fixedOwnerBinding(record: ContentRecord, scope: string, snapshot: string, version: string, mainHash: string, bindings: readonly NativeFileBinding[] | undefined): PreparationBinding {
   nativeFileBinding({ fileBindings: bindings }, record.entrypoint);
   return { record, scope, snapshot_id: snapshot, version_id: version, body_sha256: mainHash,
     ref: nativeFileRef(record.id, record.entrypoint, snapshot) };
+}
+
+function fixedFilesAreLocal(record: SkillRecord, refs: readonly string[], source: NotionSource): boolean {
+  if (source.activation?.offline) return true;
+  if (!record.local) return false;
+  return refs.every(value => {
+    const ref = parseNativeReference(value);
+    return ref.snapshot === record.local!.artifact_id && existsSync(join(record.local!.directory, portablePath(ref.path, source)));
+  });
 }
 
 /** A single scalar SDK operation materializes the exact resource for native read.
@@ -778,12 +657,11 @@ export async function readFixedNotionResource(record: SkillRecord, fixedRef: str
   if (!requested.path || !requested.snapshot || requested.selector !== parseNativeReference(record.ref).selector)
     throw new SourceError("SOURCE_REFERENCE_INVALID", source.id);
   if (signal?.aborted) throw new SourceError("SOURCE_CANCELLED", source.id);
-  const cache = await cacheRoot(source, cwd), stage = join(cache, ".resource-stage-" + randomUUID());
-  await privateDirectory(stage, source);
-  const output = join(stage, "file");
   let value: unknown;
-  try { value = await readNotionSdk(fixedRef, { ...sdkOptions(source, cwd, signal), output, ...(source.activation?.offline ? { offline: true } : {}) }); }
+  try { value = await readNotionSdk(fixedRef, { ...sdkOptions(source, cwd, signal), local: true, consumer: notionConsumer(sdkOptions(source, cwd, signal), record.sourceScope), ...(fixedFilesAreLocal(record, [fixedRef], source) ? { offline: true } : {}) }); }
   catch (error) { throw sdkFailure(error, source, "read", signal, record); }
+  const lease = object(value) && value.local_reservation !== undefined ? localReservationLease(value.local_reservation, sdkOptions(source, cwd)) : undefined;
+  try {
   policy?.observeEffects?.(consumptionEffects(object(value) ? value.effects : undefined));
   if (signal?.aborted) throw new SourceError("SOURCE_CANCELLED", source.id);
   if (!object(value) || typeof value.sha256 !== "string" || !HASH.test(value.sha256)
@@ -797,7 +675,7 @@ export async function readFixedNotionResource(record: SkillRecord, fixedRef: str
     || value.snapshot_id !== snapshotId || value.entrypoint !== current.entrypoint || canonicalOwner.selector !== requested.selector
     || ref.selector !== canonicalOwner.selector || ref.snapshot !== snapshotId || ref.path !== value.path || requested.path !== ref.path)
     throw new SourceError("SOURCE_IDENTITY_MISMATCH", source.id);
-  if (value.output !== output || typeof value.reused !== "boolean" || freshness(value.freshness, source).policy !== "pinned"
+  if (freshness(value.freshness, source).policy !== "pinned"
     || value.materialization !== undefined && (!object(value.materialization) || value.materialization.manifest_complete !== true))
     throw new SourceError("SOURCE_PREPARATION_INVALID", source.id);
   if (value.path === current.entrypoint) {
@@ -806,31 +684,38 @@ export async function readFixedNotionResource(record: SkillRecord, fixedRef: str
   }
   const file: ResourceReadFileIdentity = { requested_ref: fixedRef, ref: value.ref, path: value.path, bytes: Number(value.bytes), sha256: value.sha256,
     ...(bound === undefined ? {} : { file_id: bound.file_id }) };
-  const resourceRecord: SkillRecord = { ...record, snapshotId, versionId: value.version_id, entrypoint: current.entrypoint, fileBindings: bindings };
-  const materialized = await publishNotionResourceFile(resourceRecord, file, output, cache, target => privateDirectory(target, source), signal);
+  const local = localArtifact(value.local, current.entrypoint);
+  if (local.artifact_id !== snapshotId) throw new SourceError("SOURCE_IDENTITY_MISMATCH", source.id);
+  const output = join(local.directory, portablePath(file.path, source));
+  await verifyInstalledFile(output, file, signal);
+  signal?.throwIfAborted();
+  await lease?.commit();
+  const materialized = { ...file, output };
   return { selection: { scope: record.sourceScope, owner: current.id, snapshot_id: snapshotId, version_id: value.version_id },
     ownerBinding: fixedOwnerBinding(current, record.sourceScope, snapshotId, value.version_id, value.entrypoint_sha256, bindings),
     entrypoint: current.entrypoint, file: materialized };
+  } finally { await lease?.release(); }
 }
 
 export async function loadNotionResource(record: SkillRecord, path: string, source: NotionSource, cwd: string, signal?: AbortSignal, policy?: ConsumptionPolicy): Promise<string> {
   if (record.sourceId !== source.id || !record.entryManifest || !record.snapshotId || !record.sourceScope || !record.preparationBinding)
     throw new SourceError("SOURCE_IDENTITY_MISMATCH", source.id);
-  return materializeNotionEntryFile(record, path, target => privateDirectory(target, source), async (file, output) => {
-    let response: unknown;
-    try { response = await readNotionSdk(file.ref, { ...sdkOptions(source, cwd, signal), output }); }
-    catch (error) { throw sdkFailure(error, source, "read", signal); }
-    if (!object(response)) throw new SourceError("SOURCE_PREPARATION_INVALID", source.id);
-    policy?.observeEffects?.(consumptionEffects(response.effects));
-    const current = contentRecord(response.record, source);
-    if (!isDeepStrictEqual(current, record.preparationBinding!.record) || response.scope !== record.sourceScope ||
-      response.snapshot_id !== record.snapshotId || response.version_id !== record.versionId ||
-      response.entrypoint !== record.entrypoint || response.path !== file.path || response.ref !== file.ref ||
-      response.output !== output || response.bytes !== file.bytes || typeof response.reused !== "boolean" ||
-      !isDeepStrictEqual(nativeBindings(response.file_bindings, source), record.fileBindings) ||
-      response.materialization !== undefined && (!object(response.materialization) || response.materialization.manifest_complete !== true) ||
-      freshness(response.freshness, source).policy !== "pinned") throw new SourceError("SOURCE_PREPARATION_INVALID", source.id);
-  }, signal);
+  const file = record.entryManifest.files.find(file => file.path === path);
+  if (!file) throw new SourceError("FILE_NOT_FOUND", source.id);
+  const output = join(record.entryManifest.root, portablePath(path, source));
+  // Installed Default resources are already complete. Ordinary reads remain
+  // offline, including when no consumption service is running.
+  if (record.entryManifest.local_files_ready || record.entryManifest.materialized_paths.includes(path)) {
+    await verifyInstalledFile(output, file, signal);
+    return output;
+  }
+  const resource = await readFixedNotionResource(record, file.ref, source, cwd, signal, policy);
+  if (!resource || resource.file.output !== output || resource.file.bytes !== file.bytes || resource.file.sha256 !== file.sha256)
+    throw new SourceError("SOURCE_PREPARATION_INVALID", source.id);
+  const paths = [...new Set([...record.entryManifest.materialized_paths, path])];
+  record.entryManifest = { ...record.entryManifest, materialized_paths: paths,
+    local_files_ready: record.entryManifest.files.every(file => paths.includes(file.path)) };
+  return output;
 }
 
 /** One SDK operation verifies the owner manifest and reads only the selected
@@ -838,16 +723,18 @@ export async function loadNotionResource(record: SkillRecord, path: string, sour
 export async function readNotionResources(record: SkillRecord, refs: readonly string[], budget: ResourceReadBudget, source: NotionSource, cwd: string, signal?: AbortSignal, policy?: ConsumptionPolicy): Promise<ResourceReadBatch> {
   if (record.source !== "notion" || record.sourceId !== source.id || !record.id || !record.ref || !record.sourceScope) throw new SourceError("SOURCE_IDENTITY_MISMATCH", source.id);
   if (signal?.aborted) throw new SourceError("SOURCE_CANCELLED", source.id);
-  const request = { version: 1, refs: [...refs], budget };
+  const request = { version: 2, refs: [...refs], budget };
   let value: unknown;
-  try { value = await readNotionResourcesSdk(request, { ...sdkOptions(source, cwd, signal), ...(source.activation?.offline ? { offline: true } : {}) }); }
+  try { value = await readNotionResourcesSdk(request, { ...sdkOptions(source, cwd, signal), consumer: notionConsumer(sdkOptions(source, cwd, signal), record.sourceScope), ...(fixedFilesAreLocal(record, refs, source) ? { offline: true } : {}) }); }
   catch (error) { throw sdkFailure(error, source, "read", signal, record); }
+  const lease = object(value) && value.local_reservation !== undefined ? localReservationLease(value.local_reservation, sdkOptions(source, cwd)) : undefined;
+  try {
   const effects = consumptionEffects(object(value) ? value.effects : undefined);
   policy?.observeEffects?.(effects);
   if (signal?.aborted || object(value) && value.status === "cancelled") throw new SourceError("SOURCE_CANCELLED", source.id, undefined, { effects });
   if (object(value) && value.status === "failed") throw sdkFailure(object(value.error) ? { ...value.error,
     details: { ...(object(value.error.details) ? value.error.details : {}), effects } } : value.error, source, "read", signal, record);
-  if (!object(value) || value.version !== 1 || value.status !== "ready" || !object(value.manifest) || !object(value.selection)
+  if (!object(value) || value.version !== 2 || value.status !== "ready" || !object(value.manifest) || !object(value.selection)
     || !Array.isArray(value.files) || value.files.length !== refs.length || !object(value.budget)
     || !isDeepStrictEqual(value.budget, budget) || typeof value.manifest_sha256 !== "string" || !HASH.test(value.manifest_sha256)) decodeError(source);
   const manifest = value.manifest, selection = value.selection, current = contentRecord(manifest.record, source);
@@ -879,29 +766,52 @@ export async function readNotionResources(record: SkillRecord, refs: readonly st
     return { requested_ref: refs[index]!, ref: raw.ref, path: raw.path, bytes: Number(raw.bytes), sha256: raw.sha256,
       ...(bound === undefined ? {} : { file_id: bound.file_id }), encoding: raw.encoding as "utf8" | "base64", content: raw.content };
   });
-  const resourceRecord: SkillRecord = { ...record, snapshotId, versionId: manifest.version_id, entrypoint: current.entrypoint, fileBindings: bindings };
-  const files = await materializeNotionResourceBatch(resourceRecord, selected, await cacheRoot(source, cwd), target => privateDirectory(target, source), signal);
+  const local = localArtifact(value.local, current.entrypoint);
+  if (local.artifact_id !== snapshotId) throw new SourceError("SOURCE_IDENTITY_MISMATCH", source.id);
+  const files = await Promise.all(selected.map(async file => {
+    const output = join(local.directory, portablePath(file.path, source));
+    await verifyInstalledFile(output, file, signal);
+    return file.encoding === "base64" ? { ...file, encoding: "base64" as const, output } : { ...file, encoding: "utf8" as const };
+  }));
+  signal?.throwIfAborted();
+  await lease?.commit();
   if (signal?.aborted) throw new SourceError("SOURCE_CANCELLED", source.id);
   return { selection: { scope: record.sourceScope, owner: current.id, snapshot_id: snapshotId, version_id: manifest.version_id },
     ownerBinding, manifest, manifest_sha256: value.manifest_sha256, files, budget: { ...budget }, machine: value, effects };
+  } finally { await lease?.release(); }
 }
 async function requestPreparedGraph(records: readonly SkillRecord[], source: NotionSource, cwd: string, input: GraphRequest) {
   if (!records.length || records.some(record => record.sourceId !== source.id || !record.id || !record.ref || !record.sourceScope)) throw new SourceError("SOURCE_IDENTITY_MISMATCH", source.id);
   const targets = records.map(record => input.rootPins?.has(record.id!) ? withNativeSnapshot(record.ref!, input.rootPins.get(record.id!)!) : record.ref!);
   if (input.signal?.aborted) throw new SourceError("SOURCE_CANCELLED", source.id);
-  const request = { version: 1, targets, purpose: input.purpose, freshness: await sdkFreshness(source, input.refresh),
+  const request = { version: 2, targets, purpose: input.purpose, freshness: !input.refresh && records.every(record => input.rootPins?.has(record.id!)) ? { policy: "offline" } : await sdkFreshness(source, input.refresh),
     ...(input.sessionBindings?.length ? { sessionBindings: input.sessionBindings } : {}),
     ...(source.preparation ? { budget: source.preparation } : {}) };
   let response: unknown;
-  try { response = await consumeNotionSdk(request, { ...sdkOptions(source, cwd, input.signal), ...(input.prefetch ? { execution: { priority: "prefetch",
-    timeBudgetMs: input.prefetch.maxTimeMs, queueBudgetMs: Math.min(1000, input.prefetch.maxTimeMs), rateShare: input.prefetch.rateShare } } : {}) }); }
+  const runtime = { ...sdkOptions(source, cwd, input.signal), consumer: notionConsumer(sdkOptions(source, cwd, input.signal), records[0]!.sourceScope!) };
+  const local = !input.refresh && records.every(record => record.local
+    && (!input.rootPins?.has(record.id!) || input.rootPins.get(record.id!) === record.local.artifact_id));
+  // Existing session bindings are already accepted references. Reacquire their
+  // protection before an offline restore; these pins are not a new activation.
+  const historical = [...new Set([...(input.rootPins?.values() ?? []), ...(input.sessionBindings ?? []).filter(binding => binding.scope === records[0]!.sourceScope).map(binding => binding.snapshot_id)])];
+  if (historical.length) {
+    const retained = await reserveNotionArtifactsSdk(runtime, records[0]!.sourceScope!, historical);
+    try { input.signal?.throwIfAborted(); await retained.commit(); } finally { await retained.release(); }
+  }
+  try { response = local
+    ? await consumeNotionInstalledSdk({ library: source.library, artifact_ids: records.map(record => record.local!.artifact_id),
+      requires: [...new Set(records.flatMap(record => record.localRequires?.map(item => item.artifact_id) ?? []))], purpose: input.purpose,
+      sessionBindings: input.sessionBindings }, runtime)
+    : await consumeNotionSdk(request, runtime); }
   catch (error) { throw sdkFailure(error, source, "prepare", input.signal, records.length === 1 ? records[0] : undefined); }
+  const lease = object(response) && response.local_reservation !== undefined ? localReservationLease(response.local_reservation, runtime) : undefined;
+  try {
   const effects = consumptionEffects(object(response) ? response.effects : undefined);
   input.observeEffects?.(effects);
   if (input.signal?.aborted || object(response) && response.status === "cancelled") throw new SourceError("SOURCE_CANCELLED", source.id, undefined, { effects });
   if (object(response) && response.status === "failed") throw sdkFailure(object(response.error) ? { ...response.error,
     details: { ...(object(response.error.details) ? response.error.details : {}), effects } } : response.error, source, "prepare", input.signal, records.length === 1 ? records[0] : undefined);
-  if (!object(response) || response.version !== 1 || response.status !== "ready" || !object(response.preparation) || !Array.isArray(response.entries)) throw new SourceError("SOURCE_PREPARATION_INVALID", source.id);
+  if (!object(response) || response.version !== 2 || response.status !== "ready" || !object(response.preparation) || !Array.isArray(response.entries)) throw new SourceError("SOURCE_PREPARATION_INVALID", source.id);
   let ready: ReturnType<typeof decodePreparedGraph>;
   try { ready = decodePreparedGraph({ ...response.preparation, ok: true, effects }, { purpose: input.purpose, roots: records }, value => contentRecord(value, source)); }
   catch (error) { if (error instanceof SourceError) throw error; throw new SourceError("SOURCE_PREPARATION_INVALID", source.id); }
@@ -911,25 +821,14 @@ async function requestPreparedGraph(records: readonly SkillRecord[], source: Not
     entries.set(entry.id, entry);
   }
   if (entries.size !== ready.nodes.length || ready.nodes.some(node => !entries.has(node.id))) throw new SourceError("SOURCE_PREPARATION_INVALID", source.id);
-  return { ready, entries };
-}
-
-/** Warm the SDK's verified cache only. No host directory, session lock or delivery is published. */
-export async function prefetchNotionSkills(plan: PrefetchPlan, cwd: string, signal: AbortSignal): Promise<PrefetchOutcome> {
-  const { ready } = await requestPreparedGraph(plan.records, {
-    ...plan.source,
-    preparation: { maxNodes: plan.budget.maxNodes, maxDepth: plan.budget.maxDepth,
-      maxInstructionBytes: plan.budget.maxBytes, maxContextBytes: plan.budget.maxBytes },
-  }, cwd, { purpose: "inspect", signal, prefetch: plan.budget });
-  return {
-    preparedNodes: ready.usage.prepared_nodes, instructionBytes: ready.usage.instruction_bytes, contextBytes: ready.usage.context_bytes,
-    records: ready.nodes.map(node => ({ id: node.id, scope: ready.scope, snapshotId: node.binding.snapshot_id, bodySha256: node.body_sha256, bytes: node.bytes })),
-  };
+  return { ready, entries, lease };
+  } catch (error) { await lease?.release(); throw error; }
 }
 
 /** One SDK result owns preparation, source bodies and the complete file directory. */
-export async function prepareNotionSkills(records: readonly SkillRecord[], source: NotionSource, cwd: string, input: Omit<GraphRequest, "prefetch">): Promise<PreparedHostGraph> {
-  const { ready, entries } = await requestPreparedGraph(records, source, cwd, input);
+export async function prepareNotionSkills(records: readonly SkillRecord[], source: NotionSource, cwd: string, input: GraphRequest): Promise<PreparedHostGraph> {
+  const { ready, entries, lease } = await requestPreparedGraph(records, source, cwd, input);
+  try {
   const prepared: SkillRecord[] = [];
   for (const node of ready.nodes) {
     if (input.signal?.aborted) throw new SourceError("SOURCE_CANCELLED", source.id);
@@ -958,10 +857,13 @@ export async function prepareNotionSkills(records: readonly SkillRecord[], sourc
     prepared.push({ ...loaded, preparationBinding: node.binding,
       preparationDirectory: { files: node.files, required: node.required, candidates: node.candidates, references: node.references } });
   }
+  input.signal?.throwIfAborted();
+  await lease?.commit();
   return {
     purpose: ready.purpose, scope: ready.scope, sourceId: source.id, roots: ready.roots.map(root => root.id),
     records: prepared, bindings: ready.session_bindings, lock: ready.graph_lock, budget: ready.budget, usage: ready.usage, effects: ready.effects,
   };
+  } finally { await lease?.release(); }
 }
 
 type SourceMemberDiscovery = { scope: string; candidates: SourceMemberCandidate[]; coverage: "complete" | "partial" };
@@ -1020,4 +922,63 @@ export async function discoverNotionRequiredSourceMembers(source: NotionSource, 
 /** Management receipts reuse the same strict physical ContentRecord boundary. */
 export function decodeNotionContentRecord(value: unknown, source: NotionSource): ContentRecord {
   return contentRecord(value, source);
+}
+
+/** A restored delivery proof does not protect files in a new process. Retain
+ * only the saved exact bindings; no current lookup or remote operation occurs. */
+export async function retainNotionSkills(records: readonly SkillRecord[], source: NotionSource, cwd: string, signal: AbortSignal): Promise<void> {
+  if (!records.length) return;
+  const scope = records[0]!.sourceScope;
+  if (!scope || records.some(record => record.sourceId !== source.id || record.sourceScope !== scope || !record.preparationBinding
+    || record.preparationBinding.scope !== scope || record.preparationBinding.snapshot_id !== record.snapshotId
+    || record.locator?.type !== "shared_skill" || record.locator.library_id !== source.library))
+    throw new SourceError("SOURCE_IDENTITY_MISMATCH", source.id);
+  try {
+    const lease = await reserveNotionArtifactsSdk(sdkOptions(source, cwd, signal), scope,
+      [...new Set(records.map(record => record.preparationBinding!.snapshot_id))]);
+    try { signal.throwIfAborted(); await lease.commit(); signal.throwIfAborted(); }
+    finally { await lease.release(); }
+  } catch (error) { throw sdkFailure(error, source, "read", signal); }
+}
+
+/** The service has already selected, acquired and completely installed V. This
+ * local reservation returns one atomic observation and protects its real paths. */
+export async function readLocalNotionSource(source: NotionSource, cwd: string, signal?: AbortSignal, reserve = false): Promise<DiscoveryResult<SkillRecord>> {
+  const options = sdkOptions(source, cwd, signal);
+  let acquired: { view: unknown; lease?: LocalCatalogLease };
+  try { acquired = reserve ? await reserveNotionLocalViewSdk(options) : { view: await readNotionLocalViewSdk(options) }; }
+  catch (error) { throw sdkFailure(error, source, "list", signal); }
+  const { view: value, lease } = acquired;
+  try {
+    if (!object(value) || value.version !== 1 || typeof value.scope !== "string" || !HASH.test(value.scope) || typeof value.library_id !== "string"
+      || source.library !== undefined && source.library !== value.library_id || typeof value.revision !== "string"
+      || !Array.isArray(value.entries) || typeof value.projection_root !== "string" || !isAbsolute(value.projection_root)) return decodeError(source);
+    const seen = new Set<string>();
+    const records = value.entries.map((raw): SkillRecord => {
+      if (!object(raw) || !Array.isArray(raw.requires)) return decodeError(source);
+      const item = contentRecord(raw.record, source);
+      if (item.id !== raw.id || item.locator.library_id !== value.library_id || item.enabled === false
+        || item.default_context !== true || item.kind === "prompt" || seen.has(item.id)) return decodeError(source);
+      seen.add(item.id);
+      const local = localArtifact(raw.local, item.entrypoint);
+      const requires = raw.requires.map(child => {
+        if (!object(child) || typeof child.id !== "string" || !object(child.local)
+          || typeof child.local.entry_path !== "string" || typeof child.local.directory !== "string") return decodeError(source);
+        return localArtifact(child.local, child.local.entry_path.slice(child.local.directory.length + 1));
+      });
+      return { ...item, source: "notion", sourceId: source.id, sourceScope: String(value.scope),
+        local, localRequires: requires, path: local.entry_path, snapshotId: local.artifact_id,
+        aliases: [], normalizedAliases: [], normalizedName: item.alias, normalizedDescription: normalizeKey(item.description),
+        autoloadEnabled: true, token: `${source.namespace ?? source.id}/${item.alias}`,
+        selectionToken: `${item.alias}@${source.namespace ?? source.id}`, defaultDiscovery: true,
+        freshness: { policy: "pinned" } };
+    });
+    signal?.throwIfAborted();
+    return { records, failures: [], lists: [{ sourceId: source.id, scope: value.scope as string, policy: "pinned", exhaustive: false }],
+      projectionRoots: [value.projection_root], revision: value.revision, localLeases: lease ? [lease] : [] };
+  } catch (error) { await lease?.release(); throw error; }
+}
+export async function syncNotionSource(source: NotionSource, cwd: string, signal?: AbortSignal): Promise<void> {
+  if (!source.library) throw new SourceError("LIBRARY_CONTEXT_REQUIRED", source.id);
+  await syncNotionServiceSdk(source.library, sdkOptions(source, cwd, signal));
 }

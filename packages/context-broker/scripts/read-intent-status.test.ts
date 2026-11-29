@@ -5,7 +5,6 @@ import { deduplicateSourceReads, sourceMessageText } from "../src/session-source
 import type { AgentMessage, SkillRecord } from "../src/types";
 import { recordIdentity } from "../src/discovery-records";
 import { samePreparationBinding } from "../src/session-graph";
-import { projectCatalogDescriptions } from "../src/skill-catalog-projection";
 
 type Session = Awaited<ReturnType<typeof activeNotionSession>>;
 type Role = "root" | "required";
@@ -110,40 +109,13 @@ test("directory deduplication keeps this read's public operation status and effe
   } finally { await h.close(); }
 });
 
-const requiredCardProjection = (h: Session, message: AgentMessage) => {
-  const root = h.record("root"), required = h.record("required");
-  const card = { ref: required.ref!, kind: "skill", name: required.name, description: required.description!,
-    availability: "available", source: "notion", scope: required.sourceScope! };
-  return projectCatalogDescriptions({ messages: [message], defaults: [card],
-    identify: (candidate, canonical) => {
-      if (canonical && canonical.id !== required.id) return undefined;
-      return JSON.stringify([candidate.source, candidate.scope, candidate.kind, candidate.name, candidate.description, candidate.availability]);
-    },
-    matchesRead: (ref, binding, identity) => ref === h.fixedRef(root) && samePreparationBinding(binding, root.preparationBinding!)
-      && identity === recordIdentity(root),
-  });
-};
-
-test("a qualified read still supplies the exact Requires description to catalog deduplication", async () => {
-  const h = await activeNotionSession();
-  try {
-    const read = await h.read(h.record("root").ref!), original = JSON.stringify(read);
-    expect(readStatus(read)).toEqual(expectedStatus());
-    const projected = requiredCardProjection(h, read);
-    expect(projected.omittedDefaults.size).toBe(1);
-    expect(readStatus(projected.messages[0]!)).toEqual(expectedStatus());
-    expect(JSON.stringify(read)).toBe(original);
-  } finally { await h.close(); }
-});
-
-test("a mismatched read status cannot establish a reusable directory or catalog description", async () => {
+test("a mismatched read status cannot establish a reusable directory", async () => {
   const h = await activeNotionSession();
   try {
     const graph = await h.seed(), root = graph.records.find(item => item.name === "root")!;
     const toolCallId = "use-before-status-tamper";
     const use = await h.tool("notion_use").execute(toolCallId, { ref: h.fixedRef(root) }, undefined, undefined, h.ctx);
     const read = await h.read(h.fixedRef(root));
-    expect(requiredCardProjection(h, read).omittedDefaults.size).toBe(1);
     const privateMismatch = structuredClone(read), publicMismatch = structuredClone(read);
     const privateProof = (privateMismatch.details as Record<string, unknown>).contextBrokerRead as Record<string, unknown>;
     privateProof.readStatus = expectedStatus();
@@ -157,7 +129,6 @@ test("a mismatched read status cannot establish a reusable directory or catalog 
     publicProof.rendered = { sha256: createHash("sha256").update(publicText).digest("hex"), bytes: Buffer.byteLength(publicText) };
     for (const damaged of [privateMismatch, publicMismatch]) {
       originalBody(damaged, root);
-      expect(requiredCardProjection(h, damaged).omittedDefaults.size).toBe(0);
       const projected = deduplicateSourceReads([asUseResult(toolCallId, use), damaged]);
       expect(sourceMessageText(projected[1]!.content)).toContain("<skill-directory>");
       expect(sourceMessageText(projected[1]!.content)).toContain("<notion-read-status>");

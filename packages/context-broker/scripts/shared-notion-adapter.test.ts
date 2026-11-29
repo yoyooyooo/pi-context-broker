@@ -28,34 +28,6 @@ function directory(f: Awaited<ReturnType<typeof currentNotionFixture>>) {
     data_source_id: dataSource, url: "https://notion.so/selected" }, coverage: { ...f.state.catalog.coverage, method: "explicit_view" } };
 }
 
-test("one paired SDK operation produces independent metadata projections without body loading or another cache authority", async () => {
-  const f = await currentNotionFixture(); f.state.directory = directory(f);
-  const result = await f.boundary.discoverNotionCatalogAndDirectory(f.source, f.root, {});
-  expect(result.catalog.ok).toBe(true); expect(result.directory.ok).toBe(true);
-  if (!result.catalog.ok || !result.directory.ok) throw Error("Expected both current directories");
-  for (const records of [result.catalog.value, result.directory.value]) {
-    expect(records).toHaveLength(1); expect(records[0]?.body).toBeUndefined();
-    expect(records[0]?.sourceScope).toBe(f.selected.sourceScope);
-    expect(await readFile(records[0]!.path, "utf8")).not.toContain(f.body);
-  }
-  expect(f.calls).toHaveLength(1); expect(f.calls[0]?.operation).toBe("list");
-  expect(f.calls[0]?.options.directory).toEqual({});
-  expect(Object.hasOwn(f.calls[0]!.options, "readOnly")).toBe(false);
-  expect(await exists(join(f.source.cacheDir!, "catalogs-v4"))).toBe(false);
-});
-
-test("an empty full catalog cannot authorize a directory from a different credential scope", async () => {
-  const f = await currentNotionFixture();
-  f.state.directory = { ...directory(f), scope: "f".repeat(64) };
-  f.state.catalog = { ...f.state.catalog, records: [], count: 0 };
-  const result = await f.boundary.discoverNotionCatalogAndDirectory(f.source, f.root, {});
-  expect(result.catalog.ok).toBe(true);
-  if (!result.catalog.ok) throw Error("Expected a successful empty catalog");
-  expect(result.catalog.value).toHaveLength(0);
-  expect(result.directory).toEqual({ ok: false, code: "SOURCE_IDENTITY_MISMATCH" });
-  expect(f.calls).toHaveLength(1);
-});
-
 test("content matches retain the selected root instead of publishing a valid foreign Library", async () => {
   const f = await currentNotionFixture();
   f.state.contentSearch = async () => ({ kind: "results", records: [{ ...f.record, match: {
@@ -68,77 +40,6 @@ test("content matches retain the selected root instead of publishing a valid for
   await expect(f.boundary.searchNotionContent(input, { ...f.source, library: uuid(98) }, f.root, options))
     .rejects.toMatchObject({ code: "SOURCE_IDENTITY_MISMATCH" });
   expect(f.calls.map(call => call.operation)).toEqual(["content-search", "content-search"]);
-});
-
-test("a failed full catalog and successful View remain independent without any fallback request", async () => {
-  const f = await currentNotionFixture();
-  f.state.paired = { version: 1, catalog: { ok: false, error: { code: "ACCESS_DENIED" } }, directory: { ok: true, value: directory(f) } };
-  const result = await f.sources.discoverSourceCatalog({ sources: [f.source] }, f.root, { directorySelections: new Map([[f.source.id, {}]]) });
-  const view = await f.views.resolveViewDiscovery({ sources: [f.source] }, result, { cwd: f.root }, undefined, result.directories);
-  expect(view.views?.[0]).toMatchObject({ status: "ready", count: 1 });
-  expect(view.failures).toEqual([expect.objectContaining({ code: "ACCESS_DENIED", blocking: false })]);
-  expect(f.calls).toHaveLength(1);
-});
-
-test("Profile and explicit View preserve their chosen authority and never contaminate full discovery", async () => {
-  const f = await currentNotionFixture(), source = { ...f.source, profile_id: "work" };
-  const profile = { ...directory(f), capability_directory: true, profile: { library_id: "00000000-0000-4000-8000-000000000099",
-    profile_id: "work", fingerprint: "c".repeat(64), selection: "profile", source: "notion", freshness: f.state.catalog.freshness } };
-  f.state.directory = profile;
-  expect((await f.boundary.discoverNotionSource(source, f.root, { defaultView: true })).profileId).toBe("work");
-  expect(f.calls[0]?.options).toMatchObject({ defaultView: true, profile: "work" });
-  for (const fingerprint of ["profile-" + "c".repeat(64), "C".repeat(64), "c".repeat(63)]) {
-    f.state.directory = { ...profile, profile: { ...profile.profile, fingerprint } };
-    await expect(f.boundary.discoverNotionSource(source, f.root, { defaultView: true })).rejects.toMatchObject({ code: "SOURCE_RESPONSE_INVALID" });
-  }
-  f.state.directory = { ...profile, profile: { ...profile.profile, revision_id: "profile-" + "c".repeat(64) } };
-  await expect(f.boundary.discoverNotionSource(source, f.root, { defaultView: true })).rejects.toMatchObject({ code: "SOURCE_RESPONSE_INVALID" });
-  f.state.directory = profile;
-  f.calls.length = 0;
-  expect((await f.boundary.discoverNotionSource(source, f.root)).list.exhaustive).toBe(true);
-  expect(f.calls[0]?.options).not.toHaveProperty("profile");
-  f.state.directory = directory(f);
-  await f.boundary.discoverNotionSource(source, f.root, { view: uuid(20) });
-  expect(f.calls[1]?.options).toMatchObject({ view: uuid(20) }); expect(f.calls[1]?.options).not.toHaveProperty("profile");
-  f.state.catalog = profile;
-  await expect(f.boundary.discoverNotionSource(source, f.root)).rejects.toMatchObject({ code: "SOURCE_RESPONSE_INVALID" });
-});
-
-test("same-named Profiles in an implicit Source stay bound to each admitted Library", async () => {
-  const first = await currentNotionFixture("skill", { name: "same-name" });
-  const second = await currentNotionFixture("skill", { identity: 1, name: "same-name" });
-  let defaultRoot = first.descriptor.library_id, denied: string | undefined;
-  const profile = (fixture: typeof first, viewId: string) => ({ ...fixture.state.catalog,
-    capability_directory: true, view_selection: "explicit", view: { id: viewId, name: "Work", type: "table",
-      database_id: fixture.descriptor.skills.database_id, data_source_id: fixture.descriptor.skills.data_source_id,
-      url: "https://notion.so/" + fixture.descriptor.skills.database_id + "?v=" + viewId },
-    coverage: { ...fixture.state.catalog.coverage, method: "explicit_view" },
-    profile: { library_id: fixture.descriptor.library_id, profile_id: "work", fingerprint: "c".repeat(64),
-      selection: "profile", source: "notion", freshness: fixture.state.catalog.freshness } });
-  first.state.list = options => {
-    if (options.library === second.descriptor.library_id && denied) throw Object.assign(new Error(denied), { code: denied });
-    return options.library === first.descriptor.library_id ? profile(first, uuid(1000)) : profile(second, uuid(1001));
-  };
-  const owner = createLibrarySelection({ sources: [{ ...first.source, library: undefined, profile_id: "work" }] },
-    async options => options.library === first.descriptor.library_id ? first.descriptor : second.descriptor,
-    async options => options.library ?? defaultRoot);
-  const a = owner.accept({ cwd: first.root }), selectedA = (await owner.selected(a))!;
-  const directoryA = await first.boundary.discoverNotionSource(selectedA.source, first.root, { defaultView: true });
-  defaultRoot = second.descriptor.library_id;
-  const b = owner.accept({ cwd: first.root }), selectedB = (await owner.selected(b))!;
-  const directoryB = await first.boundary.discoverNotionSource(selectedB.source, first.root, { defaultView: true });
-  expect(directoryA[0]?.locator).toMatchObject({ library_id: first.descriptor.library_id, skill_id: "entry" });
-  expect(directoryB[0]?.locator).toMatchObject({ library_id: second.descriptor.library_id, skill_id: "entry" });
-  expect(directoryA[0]?.id).not.toBe(directoryB[0]?.id);
-  expect(owner.key(a)).not.toBe(owner.key(b));
-  expect((await owner.selected(a))?.source.library).toBe(first.descriptor.library_id);
-  for (const code of ["SHARED_PROFILE_NOT_FOUND", "SHARED_PROFILE_DISABLED"]) {
-    denied = code;
-    await expect(first.boundary.discoverNotionSource(selectedB.source, first.root, { defaultView: true })).rejects.toMatchObject({ code });
-  }
-  expect(first.calls.map(call => call.options.library)).toEqual([
-    first.descriptor.library_id, second.descriptor.library_id, second.descriptor.library_id, second.descriptor.library_id]);
-  expect(first.calls.every(call => call.operation === "list" && call.options.profile === "work")).toBe(true);
 });
 
 test("disabled records are hidden while duplicate logical or physical identities reject the entire source", async () => {
@@ -162,7 +63,7 @@ test("directory metadata must prove its physical database, queried source and co
     else if (defect === "count") catalog.count++;
     else Object.assign(catalog, { view: directory(f).view });
     await expect(f.boundary.discoverNotionSource(f.source, f.root)).rejects.toMatchObject({ code: "SOURCE_RESPONSE_INVALID" });
-    expect(await exists(f.source.cacheDir!)).toBe(false);
+    expect(await exists(f.obsoleteBrokerCache)).toBe(false);
   }
 });
 
@@ -184,7 +85,7 @@ test("contextual stable IDs bind to an explicit source and fixed IDs use one fil
   const fixed = await f.boundary.resolveNotionReference("skill://entry/references/guide.md?snapshot=" + f.snapshot, [f.source], f.root);
   expect(fixed.record.id).toBe(f.record.id); expect(fixed.ref).toBe(f.files[1]!.ref);
   expect(f.calls.map(call => call.operation)).toEqual(["list", "files"]);
-  expect(fixed.record.body).toBeUndefined(); expect(await readFile(fixed.record.path, "utf8")).not.toContain(f.body);
+  expect(fixed.record.body).toBeUndefined(); expect(fixed.record.path).toBe(f.record.ref);
   await expect(f.boundary.resolveNotionReference("skill://entry/SKILL.md?snapshot=" + f.snapshot, [{ ...f.source, library: uuid(90) }], f.root))
     .rejects.toMatchObject({ code: "SOURCE_IDENTITY_MISMATCH" });
 });
@@ -211,10 +112,8 @@ test("shared identity encoding and exact selectors preserve the logical and phys
   expect(validSharedSkillId("skill:one")).toBe(false);
   const record = hostRecord(), precise = preciseRecordToken(record);
   expect(precise).toContain(page.replaceAll("-", "")); expect(matchesPreciseRecordToken(precise, record)).toBe(true);
-  expect(normalizeSources([{ type: "notion", id: "shared", library: uuid(99), profile_id: "work" }])?.[0]).toMatchObject({ profile_id: "work" });
-  expect(normalizeSources([{ type: "notion", id: "shared", profile_id: "work" }])?.[0]).toMatchObject({ profile_id: "work", library: undefined });
-  for (const raw of [{ type: "notion", id: "shared", profile_id: "../unsafe" }, { type: "notion", id: "shared", library: uuid(99), profile_id: "../unsafe" }])
-    expect(() => normalizeSources([raw])).toThrow();
+  for (const removed of [{ profile_id: "work" }, { default_view_id: "view" }, { cacheDir: "/old-cache" }, { prefetch: false }])
+    expect(() => normalizeSources([{ type: "notion", id: "shared", library: uuid(99), ...removed }])).toThrow();
 });
 
 const importOperation = "current-import:adapter";

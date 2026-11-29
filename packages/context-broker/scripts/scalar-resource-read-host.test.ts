@@ -5,7 +5,7 @@ import { mkdir, mkdtemp, readFile, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { installHostSkills } from "../src/host-skills";
-import { createPiHostAdapter } from "../src/pi-host-adapter";
+import { createPiHostAdapter } from "./fixtures/pi-host";
 import { createSessionShortRefHost } from "../src/session-short-ref-host";
 import { parseNativeReference } from "../src/native-reference";
 import { recordIdentity } from "../src/discovery-records";
@@ -47,7 +47,7 @@ async function fixture(protectMain = true, withSessionBinding = false, currentIn
     preparationDirectory: { files: manifestFiles, required: [], candidates: [], references: [] },
     fileBindings: [{ path: "SKILL.md", file_id: "main", page_id: "00000000-0000-4000-8000-000000000001" },
       ...files.map((file, index) => ({ path: file.path, file_id: file.file_id, page_id: "00000000-0000-4000-8000-" + String(index + 2).padStart(12, "0") }))],
-    entryManifest: { version: 1, root: entryRoot, receipt: join(root, "manifest"), manifest_id: hash("fixture"), files: manifestFiles,
+    entryManifest: { version: 1, root: entryRoot, manifest_id: hash("fixture"), files: manifestFiles,
       manifest_complete: true, local_files_ready: true, materialized_paths: manifestFiles.map(file => file.path) } };
   const state = {
     id: "session-one", file: join(root, "session-one.jsonl"), entries: [] as SessionEntry[], messages: [] as AgentMessage[], failures: [] as SourceFailure[],
@@ -77,7 +77,7 @@ async function fixture(protectMain = true, withSessionBinding = false, currentIn
     buildSessionContext: () => ({ messages: state.messages }),
   } };
   const host = await installHostSkills(api, {
-    config: { sources: [{ id: "notion", type: "notion", prefetch: false }] }, getRecords: async () => ({ records: outsideCatalog ? [] : [metadata], failures: state.failures }),
+    config: { sources: [{ id: "notion", type: "notion" }] }, getRecords: async () => ({ records: outsideCatalog ? [] : [metadata], failures: state.failures }),
     ...(outsideCatalog ? { lookupReference: async () => ({ records: [metadata], failures: [] }) } : {}),
     sessionSnapshot: () => { state.snapshotReads++; return state.snapshot; },
     ...(withSessionBinding ? { sessionBinding: () => { state.bindingReads++; return state.binding; } } : {}),
@@ -219,7 +219,7 @@ test("inspection resource batches keep exact B proofs without selecting B and re
   expect(JSON.stringify(continued)).not.toContain(JSON.stringify(f.text).slice(1, -1));
   await f.emit("after_provider_response", { status: 200, headers: {} });
   expect(f.state.persisted).toBe(0); expect(f.state.binding.snapshot_id).toBe(old);
-  await f.emit("agent_end");
+  await f.emit("agent_settled");
   const next = new AbortController(); f.ctx.signal = next.signal; f.ctx.abort = () => next.abort();
   await f.emit("before_agent_start", { prompt: "Continue without the denied content.", systemPrompt: "Current." }); await f.emit("agent_start");
   messages = [{ role: "system", content: "Current." }, { role: "user", content: "Continue without the denied content." }, message];

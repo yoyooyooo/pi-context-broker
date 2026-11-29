@@ -22,9 +22,10 @@ const rawPathRef = (id: string, path: string) => nativeFileRef(id, "invalid-mark
     await mkdir(dirname(path), { recursive: true });
     await writeFile(path, "metadata only");
     const logicalId = nativeSkillId("eef21c18-0acd-5dbe-b769-8c014bacd38b", String(id));
-    return { id: logicalId, kind, enabled: true, locator: { type: "shared_skill", library_id: "eef21c18-0acd-5dbe-b769-8c014bacd38b", skill_id: id, page_id: id, database_id: "66666666-6666-4666-8666-666666666666", data_source_id: "77777777-7777-4777-8777-777777777777" }, name, description: "member fixture", aliases: [], normalizedName: name, normalizedDescription: "member fixture", normalizedAliases: [], autoloadEnabled: true, defaultDiscovery: kind === "router", source: "notion", sourceId, sourceScope: sourceId === "selected" ? "a".repeat(64) : "b".repeat(64), token: `${sourceId}/${name}`, path, metadataIndexPath: path, entrypoint, ref: nativeFileRef(logicalId, String(entrypoint)) };
+    return { id: logicalId, kind, enabled: true, locator: { type: "shared_skill", library_id: "eef21c18-0acd-5dbe-b769-8c014bacd38b", skill_id: id, page_id: id, database_id: "66666666-6666-4666-8666-666666666666", data_source_id: "77777777-7777-4777-8777-777777777777" }, name, description: "member fixture", aliases: [], normalizedName: name, normalizedDescription: "member fixture", normalizedAliases: [], autoloadEnabled: true, defaultDiscovery: kind === "router", source: "notion", sourceId, sourceScope: sourceId === "selected" ? "a".repeat(64) : "b".repeat(64), token: `${sourceId}/${name}`, path, entrypoint, ref: nativeFileRef(logicalId, String(entrypoint)) };
   };
   const first = await record(firstId, "selected", "first");
+  first.default_context = true; first.defaultDiscovery = true;
   const second = await record(secondId, "selected", "shared-name", "nested/SKILL.md");
   const wrongSource = await record(secondId, "other", "shared-name", "nested/SKILL.md");
   const nameTrap = await record("55555555-5555-4555-8555-555555555555", "other", removedId);
@@ -75,6 +76,7 @@ const rawPathRef = (id: string, path: string) => nativeFileRef(id, "invalid-mark
     return result as { block?: boolean; input?: { path: string; [key: string]: unknown } } | undefined;
   };
   const read = (path: string) => emit("tool_call", { toolName: "read", input: { path, limit: 8 } });
+  await emit("session_start", {});
   await emit("before_agent_start", { prompt: "Discover routers", systemPrompt: "base" });
   assert.deepEqual(calls, [], "Router discovery must not load any member body or invoke AK");
   assert.equal((await read(nativeFileRef(second.id!, "references/deep/selected.md")))?.block, true, "Duplicate logical identity without invocation scope fails closed");

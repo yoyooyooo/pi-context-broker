@@ -2,12 +2,12 @@ import { nativeFileRef, nativeSkillId, withNativeSnapshot, parseNativeReference,
 import { copyReferenceProtocol } from "./skill-ref-fixture";
 import { createHash } from "node:crypto";
 import { createRequire } from "node:module";
-import { cp, mkdtemp, realpath, symlink, writeFile } from "node:fs/promises";
+import { cp, mkdir, mkdtemp, realpath, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { noConsumptionWrites } from "../../src/consumption-effects";
-import type { SourceMemberDiscoveryInput } from "../../src/notion-sdk";
+import type { LocalArtifact, SourceMemberDiscoveryInput } from "../../src/notion-sdk";
 import type { ContentSearchOptions, ContentSearchRequest } from "../../src/content-search";
 import type { ContentKind, ContentRecord, SkillRecord, SourceConfig } from "../../src/types";
 
@@ -16,9 +16,12 @@ const canonical = (value: unknown): string => value === null || typeof value !==
   : Array.isArray(value) ? "[" + value.map(canonical).join(",") + "]"
   : "{" + Object.entries(value).sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0).map(([key, item]) => JSON.stringify(key) + ":" + canonical(item)).join(",") + "}";
 const uuid = (n: number) => "00000000-0000-4000-8000-" + n.toString().padStart(12, "0");
-type Input = { version: 1; targets: string[]; purpose: "use" | "inspect"; freshness: { policy: string }; budget?: Record<string, number> };
-type Runtime = { library?: string; directory?: { view?: string; profile?: string }; defaultView?: boolean; view?: string; profile?: string; maxAge?: number; refresh?: boolean; offline?: boolean; output?: string; from?: string; signal?: AbortSignal; deadline?: number; onCatalogSettled?: () => void; onAuthorize?: ContentSearchOptions["onAuthorize"]; execution?: Record<string, unknown> };
+type Input = { version: 2; targets: string[]; purpose: "use" | "inspect"; freshness: { policy: string }; budget?: Record<string, number> };
+type Runtime = { library?: string; maxAge?: number; refresh?: boolean; offline?: boolean; local?: boolean; output?: string; from?: string; signal?: AbortSignal; deadline?: number; onAuthorize?: ContentSearchOptions["onAuthorize"]; execution?: Record<string, unknown> };
 type Call = { operation: string; input?: Input; contentInput?: ContentSearchRequest; sourceMembersInput?: SourceMemberDiscoveryInput; target?: string; options: Runtime };
+type LocalView = { version: 1; scope: string; library_id: string; generation: number; revision: string;
+  entries: Array<{ id: string; record: ContentRecord; local: LocalArtifact; requires: Array<{ id: string; local: LocalArtifact }> }>;
+  projection_root: string; pending: unknown[]; failed: unknown[] };
 
 // Only the external SDK operation is controlled. The source adapter, graph
 // decoder, entry/file manifest checks and materialization run unchanged.
@@ -29,8 +32,8 @@ export async function currentNotionFixture(kind: ContentKind = "skill", fixture:
   await writeFile(join(root, "src/ntn-skills.mjs"), "throw new Error('Unexpected management command in SDK source fixture');\n");
   const module = join(root, "src/ntn-skills-sdk.mjs");
   await writeFile(module, [
-    "export const SKILL_REF_VERSION=2, SDK_VERSION=3, CONSUMER_CONTRACT_VERSION=1, PACKAGE_VERSION='current-source-fixture';",
-    "export const CONSUMPTION_EFFECTS_VERSION=1, READ_OUTPUT_PROOF_VERSION=1, CATALOG_DIRECTORY_CONTRACT_VERSION=1;",
+    "export const SKILL_REF_VERSION=2, SDK_VERSION=4, CONSUMER_CONTRACT_VERSION=2, PACKAGE_VERSION='current-source-fixture';",
+    "export const CONSUMPTION_EFFECTS_VERSION=1;",
     "export const CONTENT_SEARCH_CONTRACT_VERSION=1, CANDIDATE_SNAPSHOT_CONTRACT_VERSION=1, SOURCE_MATERIALIZATION_VERSION=1;",
     "export const calls=[]; let state; export function configure(value){state=value;}",
     "export async function selectLibrary(options){calls.push({operation:'library-selection',options});return state.selectLibrary(options);}",
@@ -38,6 +41,13 @@ export async function currentNotionFixture(kind: ContentKind = "skill", fixture:
     "export function parseDuration(value){return value==='1s'?1000:0;}",
     "export function decodeConsumeResult(){throw Error('SDK results must not be decoded twice');}",
     "export async function consume(input,options){calls.push({operation:'consume',input,options}); return state.consume(input,options);}",
+    "export async function consumeInstalled(input,options){calls.push({operation:'local-consume',input,options});return state.consumeInstalled(input,options);}",
+    "export async function readLocalView(options){calls.push({operation:'local-view',options});return state.localView;}",
+    "export async function readInstalled(input,options){calls.push({operation:'local-read',input,options});return state.readInstalled(input,options);}",
+    "export async function serviceSync(input,options){calls.push({operation:'service-sync',input,options});return state.serviceSync(input,options);}",
+    "export async function reserveLocalSelection(input,options){calls.push({operation:'local-reserve',input,options});return state.reserve(input,options);}",
+    "export async function commitLocalSelection(input,options){calls.push({operation:'local-commit',input,options});return {committed:true};}",
+    "export async function releaseLocalSelection(input,options){calls.push({operation:'local-release',input,options});return {released:true};}",
     "export async function readSkill(target,options){calls.push({operation:'read',target,options}); return state.read(target,options);}",
     "export async function listSkill(target,options){calls.push({operation:'files',target,options}); return state.listFiles(target,options);}",
     "export function resolveCatalogReference(target,value){return state.resolve(target,value);}",
@@ -48,7 +58,7 @@ export async function currentNotionFixture(kind: ContentKind = "skill", fixture:
     "export async function contentSearch(input,options){calls.push({operation:'content-search',contentInput:input,options}); return state.contentSearch(input,options);}",
   ].join("\n"));
   await writeFile(join(root, "src/ntn-skills-runtime.json"), JSON.stringify({ ...(await copyReferenceProtocol(join(root, "src"))), version: 1, package: "ntn-skills", package_version: "current-source-fixture",
-    sdk_version: 3, consumer_contract_version: 1, consumption_effects_version: 1, read_output_proof_version: 1, catalog_directory_contract_version: 1, content_search_contract_version: 1, candidate_snapshot_contract_version: 1, source_materialization_version: 1 }));
+    sdk_version: 4, consumer_contract_version: 2, consumption_effects_version: 1, content_search_contract_version: 1, candidate_snapshot_contract_version: 1, source_materialization_version: 1 }));
   const sdk = await import(pathToFileURL(module).href);
   const boundary: typeof import("../../src/notion-source") = await import(pathToFileURL(join(root, "src/notion-source.ts")).href);
   const offset = (fixture.identity ?? 0) * 100, library = uuid(offset + 99);
@@ -65,6 +75,10 @@ export async function currentNotionFixture(kind: ContentKind = "skill", fixture:
     : core ? (await import(pathToFileURL(join(core, "snapshot-identity.ts")).href)).selectionSnapshotIdentityInput(selection)
       : canonical(selection);
   const snapshot = "s_" + hash(snapshotInput);
+  // The external core fixture is the only producer. Broker receives this real
+  // Store path and must never create a second content tree in its cache.
+  const directory = join(root, "core-store", "packages", snapshot);
+  const local = { artifact_id: snapshot, directory, entry_path: join(directory, main) };
   const bytes = new Map([[main, Buffer.from(body)], ["references/guide.md", Buffer.from("完整参考正文。\r\n")], ["assets/data.bin", Buffer.from([0, 255, 13, 10])]]);
   const bindings = [...bytes.keys()].map((path, index) => ({ path, file_id: "file-" + index, page_id: uuid(offset + index + 1) }))
     .filter(binding => fixture.boundPaths === undefined || fixture.boundPaths.includes(binding.path));
@@ -74,7 +88,7 @@ export async function currentNotionFixture(kind: ContentKind = "skill", fixture:
       ref: nativeFileRef(id, String(path), String(snapshot)) };
   });
   const binding = { record, scope, snapshot_id: snapshot, version_id: version, body_sha256: hash(body), ref: files[0]!.ref };
-  const source: Extract<SourceConfig, { type: "notion" }> = { type: "notion", id: "notion", library, cacheDir: join(root, "cache"), activation: { maxAge: "1s" }, prefetch: false };
+  const source: Extract<SourceConfig, { type: "notion" }> = { type: "notion", id: "notion", library, activation: { maxAge: "1s" } };
   const selected: SkillRecord = { ...record, source: "notion", sourceId: source.id, sourceScope: scope, path: join(root, "metadata", main),
     aliases: [], normalizedAliases: [], normalizedName: record.alias, normalizedDescription: record.description, autoloadEnabled: kind !== "prompt" };
   function result(input: Input) {
@@ -90,7 +104,7 @@ export async function currentNotionFixture(kind: ContentKind = "skill", fixture:
       required_closure: input.purpose === "use" ? [id] : [], session_bindings: [binding], graph_lock: { ...vector, sha256: hash(canonical(vector)) },
       budget: { maxNodes: 64, maxDepth: 16, maxInstructionBytes: 1048576, maxContextBytes: 262144, ...input.budget },
       usage: { prepared_nodes: 1, instruction_bytes: node.bytes, context_bytes: node.bytes, max_depth: 0 } };
-    return { version: 1, status: "ready", effects: noConsumptionWrites(), preparation, entries: [{ id, manifest, manifest_sha256: hash(canonical(manifest)),
+    return { version: 2, status: "ready", effects: noConsumptionWrites(), preparation, entries: [{ id, local, manifest, manifest_sha256: hash(canonical(manifest)),
       source_body: { kind: "verified_snapshot_entry", ref: binding.ref, path: main, bytes: node.bytes, sha256: node.body_sha256,
         range: { start: 1, end: body.split("\n").length, total_lines: body.split("\n").length }, has_more: false },
       materialization: { status: "entry_ready", paths: [main] },
@@ -108,12 +122,20 @@ export async function currentNotionFixture(kind: ContentKind = "skill", fixture:
   }
   const table = (n: number) => ({ database_id: uuid(offset + n), data_source_id: uuid(offset + n + 1), property_ids: {} });
   const descriptor = { version: 2 as const, library_id: library, operation_id: "fixture-init", skills: table(10), files: table(20), records: table(30), sources: table(40) };
+  const initialView: LocalView = { version: 1, scope, library_id: library, generation: 1, revision: hash("fixture-view"), entries: [], projection_root: join(root, "core-projection"), pending: [], failed: [] };
   const state = {
+    localView: initialView,
+    async serviceSync(_input: unknown, _options: Runtime): Promise<unknown> { return state.localView; },
+    async reserve(input: { artifacts?: readonly string[] }, _options: Runtime) {
+      return { reservation_id: "fixture-reservation", expires_at: Date.now() + 600_000, view: state.localView, artifacts: input.artifacts ?? [] };
+    },
+    async readInstalled(_input: unknown, _options: Runtime): Promise<unknown> { throw new Error("Unexpected installed artifact read in source fixture"); },
+    async consumeInstalled(_input: unknown, _options: Runtime): Promise<unknown> { throw new Error("Unexpected installed consumption in remote source fixture"); },
     catalogFailure: undefined as string | undefined,
     candidates(_options: Runtime): unknown {
       if (state.catalogFailure === "ACCESS_DENIED" || state.catalogFailure === "AUTH_REQUIRED")
-        return { kind: "blocked", libraryId: library, scope, denials: [{ kind: "scope", code: state.catalogFailure }] };
-      return { kind: "snapshot", libraryId: library, scope, verifiedAt: state.catalog.fetched_at,
+        return { kind: "blocked", libraryId: library, scope: state.catalog.scope, denials: [{ kind: "scope", code: state.catalogFailure }] };
+      return { kind: "snapshot", libraryId: library, scope: state.catalog.scope, verifiedAt: state.catalog.fetched_at,
         fetched_at: state.catalog.fetched_at, stale: state.catalog.freshness.stale,
         coverage: state.catalog.coverage.exhaustive ? "complete" : "partial", records: state.catalog.records, denials: [], generation: 1 };
     },
@@ -126,8 +148,6 @@ export async function currentNotionFixture(kind: ContentKind = "skill", fixture:
     sourceMembers: async (input: SourceMemberDiscoveryInput, _options: Runtime): Promise<unknown> => ({ version: 1,
       library_id: input.library, scope, coverage: "complete", candidates: [], failures: [], effects: { remote_writes: "none" } }),
     contentSearch: async (_input: ContentSearchRequest, _options: Runtime): Promise<unknown> => { throw new Error("Unexpected content search in source fixture"); },
-    directory: undefined as unknown,
-    paired: undefined as unknown,
     filesResponse: undefined as unknown,
     resolve: (target: string, _catalog: unknown): unknown => {
       const ref = bindNativeReference(parseNativeReference(target), library);
@@ -135,10 +155,7 @@ export async function currentNotionFixture(kind: ContentKind = "skill", fixture:
       return { record, scope, ref: nativeFileRef(id, ref.path || main, ref.snapshot) };
     },
     resolveRelative: (_target: string, _options: Runtime): unknown => { throw new Error("Unexpected Source-relative reference"); },
-    list(options: Runtime): unknown {
-      if (options.directory) return state.paired ?? { version: 1, catalog: { ok: true, value: state.catalog }, directory: { ok: true, value: state.directory ?? state.catalog } };
-      return options.defaultView || options.view ? state.directory ?? state.catalog : state.catalog;
-    },
+    list(_options: Runtime): unknown { return state.catalog; },
     listFiles(_target: string, _options: Runtime): unknown { return state.filesResponse ?? { record, scope, snapshot_id: snapshot, version_id: version, entrypoint: main, ref: binding.ref, freshness: { policy: "pinned" }, files }; },
     afterConsume: undefined as (() => void) | undefined,
     transform: (value: ReturnType<typeof result>): unknown => value,
@@ -151,23 +168,26 @@ export async function currentNotionFixture(kind: ContentKind = "skill", fixture:
       const value = state.transform(result(input));
       const verified = decoder ? await decoder(value, input) : value;
       if (decoder) state.decoded++;
+      await mkdir(directory, { recursive: true });
+      await writeFile(local.entry_path, body);
       state.afterConsume?.();
       return verified;
     },
     async read(target: string, options: Runtime) {
       const file = files.find(file => file.ref === target);
-      if (!file || !options.output) throw Error("Unexpected resource request");
+      if (!file || options.local !== true || options.output !== undefined) throw Error("Expected an exact local resource request");
       const value = bytes.get(file.path);
       if (!value) throw Error("Missing fixture resource");
-      await writeFile(options.output, value);
+      const path = join(directory, file.path);
+      await mkdir(dirname(path), { recursive: true });
+      await writeFile(path, value);
       return { record, scope, snapshot_id: snapshot, version_id: version, entrypoint: main, path: file.path, ref: file.ref,
-        output: options.output, bytes: file.bytes, sha256: file.sha256, reused: false, file_bindings: bindings,
+        local, bytes: file.bytes, sha256: file.sha256, entrypoint_sha256: hash(body), reused: false, file_bindings: bindings,
         freshness: { policy: "pinned" }, effects: noConsumptionWrites() };
     },
   };
   sdk.configure(state);
   const sources: typeof import("../../src/sources") = await import(pathToFileURL(join(root, "src/sources.ts")).href);
-  const views: typeof import("../../src/view-discovery") = await import(pathToFileURL(join(root, "src/view-discovery.ts")).href);
-  return { root, descriptor, source, selected, record, body, files, bytes, snapshot, state, boundary, sources, views, calls: sdk.calls as Call[], result,
+  return { root, obsoleteBrokerCache: join(root, "cache"), descriptor, source, selected, record, body, files, bytes, snapshot, local, state, boundary, sources, calls: sdk.calls as Call[], result,
     manifestHash: (value: unknown) => hash(canonical(value)) };
 }

@@ -44,7 +44,7 @@ function fixture(options: { version?: string; library?: string; skill?: string; 
     snapshotId: snapshot_id, versionId: version_id, preparationBinding: binding,
     fileBindings: [{ path: "SKILL.md", file_id: "main", page_id: page("1") },
       ...(options.fileId === false ? [] : [{ path: resource, file_id: "guide", page_id: page("2") }])],
-    entryManifest: { version: 1, root: "/machine-private/tree", receipt: "/machine-private/receipt", manifest_id: hash("verified fixture manifest"),
+    entryManifest: { version: 1, root: "/machine-private/tree", manifest_id: hash("verified fixture manifest"),
       files, manifest_complete: true, local_files_ready: false, materialized_paths: ["SKILL.md"] } };
   return { record, binding, snapshot, files, resourcePath: resource, bytes };
 }

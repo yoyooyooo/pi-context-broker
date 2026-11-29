@@ -3,14 +3,13 @@ import { readFile, realpath, stat } from "node:fs/promises";
 import { homedir } from "node:os";
 import { resolve } from "node:path";
 import { buildRegistryFromRoots, normalizeKey } from "./skill-records";
-import { discoverNotionSource, discoverNotionCatalogAndDirectory, loadNotionSkill, SourceError, ReferenceMiss, sourceFailureMessage } from "./notion-source";
+import { discoverNotionSource, readLocalNotionSource, loadNotionSkill, SourceError, ReferenceMiss, sourceFailureMessage } from "./notion-source";
 import { validSharedRecordId } from "./shared-skill-identity";
 import type { ConsumptionPolicy } from "./consumption-effects";
-import type { ConfigFile, NotionDirectorySelection, NotionDirectoryObservation, NotionListObservation, SkillRecord, SourceConfig, SourcePolicy, ScanConfig, DiscoveryResult, SourceFailure } from "./types";
+import type { ConfigFile, NotionListObservation, SkillRecord, SourceConfig, SourcePolicy, ScanConfig, DiscoveryResult, SourceFailure } from "./types";
 
 export { SourceError } from "./notion-source";
-export type SourceOptions = ConsumptionPolicy & { signal?: AbortSignal; stale?: boolean; refreshSourceIds?: readonly string[]; snapshotId?: string; directorySelections?: ReadonlyMap<string, NotionDirectorySelection>;
-  onCatalogSettled?: (source: Extract<SourceConfig, { type: "notion" }>) => void };
+export type SourceOptions = ConsumptionPolicy & { local?: boolean; reserveLocalView?: boolean; signal?: AbortSignal; stale?: boolean; refreshSourceIds?: readonly string[]; snapshotId?: string };
 
 export function hasEnabledNotionSource(config: Pick<ConfigFile, "sources">): boolean {
   return config.sources?.some(source => source.type === "notion" && source.enabled !== false) === true;
@@ -45,22 +44,6 @@ function preparation(value: unknown): Extract<SourceConfig, { type: "notion" }>[
     if (number === undefined) continue;
     if (typeof number !== "number" || !Number.isSafeInteger(number) || number < (key === "maxDepth" ? 0 : 1)) invalid();
     result[key] = number;
-  }
-  return result;
-}
-function prefetch(value: unknown): Extract<SourceConfig, { type: "notion" }>["prefetch"] {
-  if (value === undefined || typeof value === "boolean") return value;
-  if (!object(value) || Object.keys(value).some(key => !["maxNodes", "maxBytes", "maxDepth", "maxTimeMs", "rateShare"].includes(key))) invalid();
-  const result = { maxNodes: 0, maxBytes: 0, maxDepth: 0, maxTimeMs: 0, rateShare: 0 };
-  for (const key of ["maxNodes", "maxBytes", "maxDepth", "maxTimeMs"] as const) {
-    const number = value[key];
-    if (number === undefined) continue;
-    if (typeof number !== "number" || !Number.isSafeInteger(number) || number < 0 || key === "maxTimeMs" && number > 2_147_483_647) invalid();
-    result[key] = number;
-  }
-  if (value.rateShare !== undefined) {
-    if (typeof value.rateShare !== "number" || !Number.isFinite(value.rateShare) || value.rateShare < 0 || value.rateShare > 1) invalid();
-    result.rateShare = value.rateShare;
   }
   return result;
 }
@@ -103,14 +86,12 @@ export function normalizeSources(value: unknown): SourceConfig[] | undefined {
     const libraryInput = optionalString(raw.library);
     const library = libraryInput === undefined ? undefined : notionPageId(libraryInput);
     if (libraryInput !== undefined && !library) invalid();
-    const profileId = optionalString(raw.profile_id);
-    if (profileId !== undefined && !validSharedRecordId(profileId)) invalid();
+    if (["prefetch", "cacheDir", "default_view_id", "profile_id"].some(key => Object.hasOwn(raw, key))) invalid();
     return {
       ...common, type: "notion",
-      library, default_view_id: optionalString(raw.default_view_id), ...(profileId === undefined ? {} : { profile_id: profileId }), cacheDir: optionalString(raw.cacheDir),
+      library,
       discovery: policy(raw.discovery), activation: policy(raw.activation), requestTimeoutMs: raw.requestTimeoutMs as number | undefined,
       preparation: preparation(raw.preparation),
-      prefetch: prefetch(raw.prefetch),
     };
   });
 }
@@ -174,20 +155,15 @@ export async function discoverSourceCatalog(config: ConfigFile, cwd = process.cw
   const records: SkillRecord[] = [];
   const failures: SourceFailure[] = [];
   const lists: NotionListObservation[] = [];
-  const directories = new Map<string, NotionDirectoryObservation>();
+  const projectionRoots: string[] = [], localLeases: NonNullable<DiscoveryResult["localLeases"]> = [], revisions: string[] = [];
   for (const source of normalizeSources(config.sources) ?? []) {
     if (source.enabled === false) continue;
     try {
-      const selection = options.directorySelections?.get(source.id);
-      if (source.type === "notion" && selection !== undefined) {
-        const paired = await discoverNotionCatalogAndDirectory(source, cwd, selection, { ...options,
-          refresh: options.refresh || !source.discovery?.offline && options.refreshSourceIds?.includes(source.id) });
-        // Keep the valid View even when unrelated full-library discovery failed.
-        directories.set(source.id, { selection, outcome: paired.directory });
-        if (!paired.catalog.ok) throw new SourceError(paired.catalog.code, source.id);
-        records.push(...paired.catalog.value);
-        lists.push(paired.catalog.value.list);
-        failures.push(...paired.catalog.value.failures);
+      if (source.type === "notion" && options.local) {
+        const local = await readLocalNotionSource(source, cwd, options.signal, options.reserveLocalView);
+        records.push(...local.records); failures.push(...local.failures); lists.push(...local.lists ?? []);
+        projectionRoots.push(...local.projectionRoots ?? []); localLeases.push(...local.localLeases ?? []);
+        if (local.revision) revisions.push(local.revision);
         continue;
       }
       const discovered = await discoverSources({ ...config, sources: [source] }, cwd, options);
@@ -196,12 +172,12 @@ export async function discoverSourceCatalog(config: ConfigFile, cwd = process.cw
       if (discovered.failures) failures.push(...discovered.failures);
     }
     catch (error) {
-      if (options.signal?.aborted) throw error;
+      if (options.signal?.aborted) { await Promise.all(localLeases.map(lease => lease.release())); throw error; }
       const code = error instanceof SourceError ? error.code : "SOURCE_STORAGE_ERROR";
       failures.push({ sourceId: source.id, namespace: source.namespace ?? source.id, type: source.type, code, message: sourceFailureMessage(code) });
     }
   }
-  return { records, failures, lists, ...(directories.size ? { directories } : {}) };
+  return { records, failures, lists, projectionRoots, localLeases, revision: revisions.join(":") };
 }
 
 export function assertSourceAvailable(query: string, failures: SourceFailure[], native = false): void {

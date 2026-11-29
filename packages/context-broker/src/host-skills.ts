@@ -1,38 +1,35 @@
 import { inheritLibraryContext, libraryContext, type LibrarySelectionOwner } from "./library-selection";
 import { resolveNotionLibrarySdk } from "./notion-sdk";
-import { createHash, randomUUID } from "node:crypto";
-import { cp, lstat, mkdir, mkdtemp, readFile, realpath, rename, symlink, writeFile } from "node:fs/promises";
-import { homedir, tmpdir } from "node:os";
+import { createHash } from "node:crypto";
+import { lstat, readFile, realpath } from "node:fs/promises";
+import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { isDeepStrictEqual } from "node:util";
-import { parse as parseYaml, stringify as stringifyYaml } from "yaml";
 import { InvocationError, recordIdentity } from "./discovery-records";
 import { assertSourceAvailable, formatSourceFailures, hasEnabledNotionSource } from "./sources";
 import { SourceError, SourceReferenceAmbiguity, ReferenceMiss, sourceFailureMessage, sourceFailureDiagnostic } from "./notion-source";
 import { createActivationFeedback, ACTIVATION_MESSAGE } from "./activation-feedback";
 import { checkPreparationSignal, createInputReceipt, createPreparationGate, preparationCancelled, withContextPreparationDeadline, withPreparationDeadline, type ContextPreparationBudget, type ActivePreparation, type InputReceipt } from "./skill-preparation";
 import { brokerToolResultDigest, continueWithoutBrokerPayload, withoutBrokerInstructions } from "./nonblocking-context";
-import type { AgentMessage, ConfigFile, ExtensionAPI, ExtensionContext, ImageContent, SkillRecord, DiscoveryResult, SourceConfig, SourceFailure, NotionListObservation, NotionViewState, ProjectedSessionEntry, ToolCallEvent, ToolCallResult } from "./types";
+import type { AgentMessage, ConfigFile, ExtensionAPI, ExtensionContext, ImageContent, SkillRecord, DiscoveryResult, SourceConfig, SourceFailure, NotionListObservation, ProjectedSessionEntry, ToolCallEvent, ToolCallResult } from "./types";
 import type { HostCapabilities } from "./host-adapter";
 import { invocationText } from "./invocation-text";
 import type { PreparationAuthority } from "./preparation-authority";
-import { viewSystemPrompt, withoutViewMetadata } from "./view-prompt";
 import { hostCliScope } from "./host-command";
 import { notifyUnavailableReferences, renderUnavailableReferences } from "./unavailable-references";
 import { deduplicateSourceReads, deferredSourceEntries, nativeReadReceipt, notionReadStatusFooter, type NotionReadStatus, sourceDeliveryReceipt, sourceMessageText, contextSourceIdentities, inspectedResource, projectSelectedSourceMessages, withSessionSourceReceipts } from "./session-source-snapshot";
 import { parseNativeReference, parseNotionReference, notionPageId, nativeResourcePath, nativeFileBinding, relativeReadInput, hasExactNativeOwner, nativeReferenceLibrary, bindNativeReference, formatNativeReference, withNativeSnapshot, type ExactNativeReference } from "./native-reference";
 import { preparationFailureDetails, type PreparedHostGraph, type PreparationPurpose, type PreparationBinding, type PreparationDirectory } from "./prepare-protocol";
 import { applySelectionGraphs, samePreparationBinding, sessionSelection, selectedTaskRole, type SelectionMode } from "./session-graph";
-import { publicEntryMaterialization } from "./notion-entry";
+import { publicEntryMaterialization } from "./installed-entry";
 import { createSessionShortRefHost, isSessionShortRefInput, matchesShortRefSource, assertShortRefSource, assertShortRefSnapshot, assertShortRefResource, type HostShortRefResolution } from "./session-short-ref-host";
 import { compileSkillPreparation, projectSkillDirectory } from "./skill-context-projection";
-import { projectCatalogDescriptions, type CatalogDescription } from "./skill-catalog-projection";
 import { reduceSessionShortRefs, resolveSessionShortRef } from "./session-short-ref";
 import { compileResourceRead } from "./resource-read-projection";
 import { notionReadDisplay, withReadDisplay, type ReadDisplaySnapshot } from "./read-display";
 import { normalizeResourceReadBudget, RESOURCE_READ_MAX_CONTEXT_BYTES, type ResourceReadBudget, type FixedResourceRead, type ResourceReadBatch, type ResourceReadFileIdentity } from "./resource-read-types";
 import { createConsumerObservations, type ObservationTicket } from "./consumer-observation";
-import { notionCatalogAction, notionCatalogRetryGapMs, notionListFreshness } from "./catalog-menu";
+import { notionListFreshness } from "./catalog-menu";
 import { combineConsumptionEffects, consumptionEffects, errorConsumptionEffects, noConsumptionWrites, type ConsumptionEffects, type ConsumptionPolicy } from "./consumption-effects";
 import { createFinalRequestLedger, type FinalRequestLedger } from "./final-request";
 import { RECOVERY_NOTICE, assertActiveContextDelivery, type ActiveContextRestoration } from "./session-recovery";
@@ -77,7 +74,6 @@ export type HostSkillOptions = {
 };
 export type PreparedReference = { status: "ready"; record: SkillRecord } | { status: "miss" };
 export type HostSkills = {
-  invalidate(): void;
   turnContext(ctx: ExtensionContext): ExtensionContext;
   refresh(ctx?: ExtensionContext, options?: { preserveTurn?: boolean }): Promise<void>;
   activate(record: SkillRecord, ctx?: ExtensionContext, signal?: AbortSignal): Promise<SkillRecord>;
@@ -87,7 +83,6 @@ export type HostSkills = {
   isNativeLoaded(messages: AgentMessage[], record: SkillRecord): boolean;
   selectedModelReference(record: SkillRecord, ctx: ExtensionContext): string | undefined;
   selectedModelFiles(record: SkillRecord, ctx: ExtensionContext): PreparationDirectory["files"] | undefined;
-  viewStatus(): readonly NotionViewState[];
   assertCanRestore(record: SkillRecord): void;
   withFixedRestoration<T>(records: readonly SkillRecord[], signal: AbortSignal, read: (signal: AbortSignal) => Promise<T>): Promise<T>;
 };
@@ -370,20 +365,17 @@ export async function installHostSkills(api: ExtensionAPI, options: HostSkillOpt
     return { record: next, reference, canonicalRef: selected.ref };
   }
   let records: SkillRecord[] = [];
-  let defaultRouters: SkillRecord[] = [];
-  let views: NotionViewState[] = [];
   let generation = 0;
   let metadataGeneration = 0;
   let metadataController = new AbortController();
   let metadataReadiness: Promise<void> = Promise.resolve();
+  let catalogLeases: NonNullable<DiscoveryResult["localLeases"]> = [];
   let metadataPending = false;
   let metadataRefreshSources: ReadonlySet<string> = new Set();
   let lifecycleController = new AbortController();
   let discoveryError: unknown;
   let sourceFailures: SourceFailure[] = [];
   let catalogCoverage = new Map<string, boolean>();
-  let metadataFallback = false;
-  let filesystemCache: string | undefined;
   const hostRecords = new Map<string, SkillRecord>();
   const observations = createConsumerObservations(() => generation);
   const available = (record: SkillRecord) => observations.state(record) === "available";
@@ -391,13 +383,11 @@ export async function installHostSkills(api: ExtensionAPI, options: HostSkillOpt
   let metadataLibraryKey: string | undefined;
   let metadataSourceLibraries = new Map<string, string | undefined>();
   const catalogScopes = new Map<string, string>();
-  let metadataRetryAt = 0;
   let catalogPublication: Promise<void> = Promise.resolve();
   const nativeNames = new Map<string, SkillRecord>();
   const readRecords = new Map<string, SkillRecord>();
   const loaded = new Map<string, { record: SkillRecord; owner?: ActivePreparation }>();
   const loading = new Map<string, { operation: Promise<ActivationOutcome<SkillRecord>>; signal?: AbortSignal }>();
-  const publishing = new Map<string, Promise<void>>();
   const registeredCommands = new Set<string>();
   const nativeInputs = new Map<string, SkillRecord>();
   const pendingNativeReads = new Map<string, { record: SkillRecord; generation: number; signal: AbortSignal; recoverResult: (result: Pick<AgentMessage, "content" | "details" | "isError">) => void; effects?: ConsumptionEffects; purpose?: "inspect"; display?: ReadDisplaySnapshot }>();
@@ -422,7 +412,8 @@ export async function installHostSkills(api: ExtensionAPI, options: HostSkillOpt
   let turnPrompts: { snapshots: Map<string, SkillRecord>; signal: AbortSignal } | undefined;
   const feedback = await createActivationFeedback(api, gate.repaint, deferredPiDiscovery ? "entry" : "message");
   let handoff: { entry: ActivePreparation; prompts: string[]; consumed: boolean; selectedNative?: SkillRecord; native?: { snapshot: SkillRecord; promptSha256: string } } | undefined;
-  type AcceptedHostInput = { receipt: InputReceipt; submitted: string; selectedNative?: SkillRecord };
+  type NativeSubmission = { snapshot: SkillRecord; promptSha256: string; receipted?: boolean };
+  type AcceptedHostInput = { receipt: InputReceipt; submitted: string; message?: AgentMessage; selectedNative?: SkillRecord; native?: NativeSubmission };
   type QueuedHostInput = AcceptedHostInput & { generation: number; queue: "steer" | "followUp" };
   const queuedInputs: QueuedHostInput[] = [];
   let queuedMessages = new WeakMap<AgentMessage, QueuedHostInput>();
@@ -520,7 +511,9 @@ export async function installHostSkills(api: ExtensionAPI, options: HostSkillOpt
     run.pendingPersistence = undefined;
   }
   const nativeCommands = new Map<string, (args: string, ctx: ExtensionContext, images?: ImageContent[], entry?: ActivePreparation) => Promise<void>>();
-  host.on("agent_end", (_event, ctx) => {
+  let activityActive = false;
+  host.on(piConsumption ? "agent_settled" : "agent_end", (_event, ctx) => {
+    activityActive = false;
     try { feedback.clearPending(ctx); } catch { /* A retired host context has no display authority. */ }
     acceptedContext = undefined;
     runningContext = undefined;
@@ -566,6 +559,9 @@ export async function installHostSkills(api: ExtensionAPI, options: HostSkillOpt
   }
 
   function revalidateMetadata(ctx: ExtensionContext, refreshSourceIds?: readonly string[]): Promise<void> {
+    // Pi adopts a local view only at independent input admission, never during
+    // provider retries, queued followups, compaction or tool preparation.
+    if (piConsumption) return metadataReadiness;
     if (options.librarySelection && !options.librarySelection.isCurrent(ctx)) return metadataReadiness;
     if (refreshSourceIds?.length) {
       if (metadataPending && refreshSourceIds.every(id => metadataRefreshSources.has(id))) return metadataReadiness;
@@ -574,17 +570,8 @@ export async function installHostSkills(api: ExtensionAPI, options: HostSkillOpt
       return metadataReadiness;
     }
     if (metadataPending) return metadataReadiness;
-    const currentLibrary = libraryContext(ctx)?.local();
-    const sourceIds = (options.librarySelection ? currentLibrary ? [currentLibrary.source] : [] : options.config.sources ?? []).filter(source => source.type === "notion" && source.enabled !== false
-      && !source.discovery?.offline).map(source => source.id);
-    const expired = notionCatalogAction({ offline: false, sourceIds, observations: metadataLists,
-      failedSourceIds: sourceFailures.map(failure => failure.sourceId), now: Date.now(), retryAt: metadataRetryAt });
-    // A legacy metadata producer without freshness cannot acquire freshness by
-    // being read again. Its explicit refresh route remains available.
-    if (options.librarySelection && options.librarySelection.key(ctx) !== metadataLibraryKey
-      || options.metadataInvalidated?.(ctx) || metadataLists.some(list => list.validatedAt !== undefined) && expired === "refresh") {
+    if (options.librarySelection && options.librarySelection.key(ctx) !== metadataLibraryKey || options.metadataInvalidated?.(ctx))
       metadataReadiness = refreshMetadata(ctx, false, true);
-    }
     return metadataReadiness;
   }
 
@@ -656,7 +643,7 @@ export async function installHostSkills(api: ExtensionAPI, options: HostSkillOpt
   if (sourceToolsEnabled) host.registerTool?.({
     ...notionRenderers?.list,
     name: listToolName, label: piConsumption ? "List Notion Skills" : "Skill search",
-    description: `Search the authorized Skill metadata directory, including items outside the default View. Returns ${piConsumption ? "Skill refs for read or notion_use" : "exact read references only"}; it does not load instructions or activate workflows.${piConsumption ? " For named Notion Skill existence or availability questions, set query to the name and refresh:true, even when already listed or previously absent. Answer existence and stated-purpose questions from metadata; read or use the Skill only when the user asks to inspect or apply its instructions. Also refresh after writes or to request the latest directory; selected Skill versions stay fixed. Report matching availability. Only fresh online results with exhaustive coverage and no failures establish that no available match was found in the searched scope; stale, offline, failed or partial results cannot establish current absence. Use search_in:content only when the user asks to search Skill content. Content mode requires a nonempty query and one configured source, performs an authorized remote Notion search, and may request foreground OAuth. Content results are always non-exhaustive and do not prove exact fixed Skill or supporting-file bytes match. Content mode has no cursor; limit is at most 50. It never adopts or changes task instructions." : ""}`,
+    description: `Search the authorized Skill metadata directory, including non-Default items. Returns ${piConsumption ? "Skill refs for read or notion_use" : "exact read references only"}; it does not load instructions or activate workflows.${piConsumption ? " For named Notion Skill existence or availability questions, set query to the name and refresh:true, even when already listed or previously absent. Answer existence and stated-purpose questions from metadata; read or use the Skill only when the user asks to inspect or apply its instructions. Also refresh after writes or to request the latest directory; selected Skill versions stay fixed. Report matching availability. Only fresh online results with exhaustive coverage and no failures establish that no available match was found in the searched scope; stale, offline, failed or partial results cannot establish current absence. Use search_in:content only when the user asks to search Skill content. Content mode requires a nonempty query and one configured source, performs an authorized remote Notion search, and may request foreground OAuth. Content results are always non-exhaustive and do not prove exact fixed Skill or supporting-file bytes match. Content mode has no cursor; limit is at most 50. It never adopts or changes task instructions." : ""}`,
     parameters: { type: "object", properties: {
       query: { type: "string", description: piConsumption ? "A short name or description keyword; empty lists the metadata directory. Content search requires a nonempty user-requested query." : "A short name or description keyword; empty lists the directory." },
       source: { type: "string", description: piConsumption ? "Configured source ID. Omission uses this accepted turn's selected Library for metadata and content search." : "Optional configured source ID to disambiguate directories." },
@@ -691,8 +678,9 @@ export async function installHostSkills(api: ExtensionAPI, options: HostSkillOpt
       checkPreparationSignal(readSignal);
       const selectedSources = input.source === undefined ? selectedLibrary ? [selectedLibrary.source.id] : sourceIds : [String(input.source)];
       const listGeneration = generation, listMetadataGeneration = metadataGeneration;
-      const explicitSource = input.source !== undefined && selectedLibrary && input.source !== selectedLibrary.source.id ? String(input.source) : undefined;
-      const isolated = explicitSource !== undefined || options.librarySelection && !options.librarySelection.isCurrent(ctx)
+      const listObservation = observations.begin(readSignal);
+      const explicitSource = piConsumption ? selectedSources[0] : input.source !== undefined && selectedLibrary && input.source !== selectedLibrary.source.id ? String(input.source) : undefined;
+      const isolated = piConsumption || explicitSource !== undefined || options.librarySelection && !options.librarySelection.isCurrent(ctx)
         ? await options.getRecords(ctx, readSignal, input.refresh === true ? selectedSources : undefined, explicitSource) : undefined;
       if (!isolated) { revalidateMetadata(ctx, input.refresh === true ? selectedSources : undefined); await ready(readSignal); }
       checkPreparationSignal(readSignal);
@@ -709,8 +697,12 @@ export async function installHostSkills(api: ExtensionAPI, options: HostSkillOpt
       const matches = listedRecords.filter(record => record.ref && record.source === "notion"
         && record.sourceId !== undefined && selectedSources.includes(record.sourceId)
         && (!query || [record.name, record.alias, record.description].some(value => value?.toLocaleLowerCase().includes(query))));
+      // An explicit service reply carries qualification evidence, not a new V.
+      // Its original ticket keeps older/cache/retired replies from clearing a
+      // newer read refusal; native paths and accepted bindings stay unchanged.
+      if (isolated) for (const record of matches) observations.observe(record, listObservation);
       const catalogKey = createHash("sha256").update(JSON.stringify([metadataGeneration, options.librarySelection?.key(ctx), query, selectedSources,
-        matches.map(record => [recordIdentity(record), record.ref, record.name, record.description, observations.state(record)]), views, coverage, failures])).digest("hex");
+        matches.map(record => [recordIdentity(record), record.ref, record.name, record.description, observations.state(record)]), coverage, failures])).digest("hex");
       let offset = 0;
       if (typeof input.cursor === "string") {
         const cursor = /^(0|[1-9][0-9]*)\.([a-f0-9]{64})$/.exec(input.cursor);
@@ -728,7 +720,7 @@ export async function installHostSkills(api: ExtensionAPI, options: HostSkillOpt
             : coverage.some(source => source.exhaustive === null) ? null : true, sources: coverage } } : {}),
         records: selected.map(record => ({
           id: record.id, ref: references.get(record) ?? record.ref, kind: record.kind, name: record.name, description: record.description,
-          source: record.sourceId, scope: record.sourceScope, in_default_view: record.defaultDiscovery === true,
+          source: record.sourceId, scope: record.sourceScope, default_context: record.default_context === true,
           availability: observations.state(record),
           ...(observations.denial(record) ? { error_code: observations.denial(record) } : {}),
         })),
@@ -756,80 +748,6 @@ export async function installHostSkills(api: ExtensionAPI, options: HostSkillOpt
     },
   });
 
-  async function publish(record: SkillRecord, snapshot: SkillRecord, signal?: AbortSignal): Promise<void> {
-    checkPreparationSignal(signal);
-    if (!record.metadataIndexPath || record.metadataIndexPath === snapshot.path) return;
-    const index = resolve(record.metadataIndexPath);
-    const directory = dirname(index);
-    if (basename(snapshot.path) !== basename(index)) throw hostError("SOURCE_ENTRY_CONFLICT");
-    const content = snapshot.body!;
-    const frontmatter = /^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/.exec(content);
-    let metadata: Record<string, unknown> = {};
-    let body = content;
-    if (frontmatter) {
-      try {
-        const parsed: unknown = parseYaml(frontmatter[1]!);
-        if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
-          metadata = parsed as Record<string, unknown>;
-          body = content.slice(frontmatter[0].length);
-        }
-      } catch { /* A portable plain-Markdown entry can begin with a thematic break. */ }
-    }
-    const aliasContent = `---\n${stringifyYaml({ ...metadata, name: hostSkillName(record), description: record.description })}---\n${body}`;
-    const previous = publishing.get(index);
-    let release!: () => void;
-    const pending = new Promise<void>((done) => { release = done; });
-    publishing.set(index, pending);
-    try {
-      await previous;
-      checkPreparationSignal(signal);
-      if (recordIdentity(snapshot) !== recordIdentity(record)) throw hostError("SOURCE_IDENTITY_MISMATCH");
-      const state = await lstat(directory);
-      if (state.isSymbolicLink()) {
-        if (await readFile(index, "utf8") === aliasContent && loaded.get(recordIdentity(record))?.record.path === snapshot.path) return;
-        const target = await realpath(directory);
-        const ownedRoot = join(await realpath(dirname(dirname(directory))), ".host-snapshots") + sep;
-        if (!target.startsWith(ownedRoot)) throw hostError("SOURCE_INDEX_CONFLICT");
-      }
-      if (!state.isDirectory() && !state.isSymbolicLink()) throw hostError("SOURCE_INDEX_CONFLICT");
-      const notion = options.config.sources?.some((source) => source.id === record.sourceId && source.type === "notion");
-      if (notion && !snapshot.entryManifest) throw hostError("SOURCE_CACHE_VERSION_UNSUPPORTED");
-      const snapshotRoot = snapshot.entryManifest?.root ?? dirname(resolve(snapshot.path));
-      // Notion indexes contain the main; resource reads use the complete verified
-      // file manifest. Local filesystem sources retain their own directory tree.
-      const indexRoot = dirname(dirname(directory));
-      const publishedRoot = join(indexRoot, ".host-snapshots", randomUUID());
-      await mkdir(dirname(publishedRoot), { recursive: true, mode: 0o700 });
-      if (!snapshot.entryManifest) await cp(snapshotRoot, publishedRoot, { recursive: true, errorOnExist: true, force: false });
-      const publishedEntry = join(publishedRoot, relative(snapshotRoot, resolve(snapshot.path)));
-      if (snapshot.entryManifest) await mkdir(dirname(publishedEntry), { recursive: true, mode: 0o700 });
-      await writeFile(publishedEntry, aliasContent, { mode: 0o600 });
-      if (snapshot.entryManifest) await writeFile(join(publishedRoot, ".broker-host-index.json"), JSON.stringify({
-        version: 1, projection: "host_index", loaded: false,
-        scope: snapshot.sourceScope, id: snapshot.id, snapshot_id: snapshot.snapshotId, version_id: snapshot.versionId,
-        ref: snapshot.preparationBinding?.ref, entrypoint: snapshot.entrypoint,
-        source: { bytes: Buffer.byteLength(content), sha256: createHash("sha256").update(content).digest("hex") },
-        published: { path: relative(publishedRoot, publishedEntry).split(sep).join("/"),
-          bytes: Buffer.byteLength(aliasContent), sha256: createHash("sha256").update(aliasContent).digest("hex") },
-        manifest_id: snapshot.entryManifest.manifest_id,
-      }), { mode: 0o600, flag: "wx" });
-      checkPreparationSignal(signal);
-      const retiredRoot = join(indexRoot, ".retired-host-indexes");
-      await mkdir(retiredRoot, { recursive: true, mode: 0o700 });
-      checkPreparationSignal(signal);
-      const retired = join(retiredRoot, randomUUID());
-      await rename(directory, retired);
-      try {
-        checkPreparationSignal(signal);
-        await symlink(dirname(publishedEntry), directory, "dir");
-      }
-      catch (error) { await rename(retired, directory); throw error; }
-    } finally {
-      release();
-      if (publishing.get(index) === pending) publishing.delete(index);
-    }
-  }
-
   function observeFailure(error: unknown, ticket: ObservationTicket, selected: readonly SkillRecord[], fixed: ReadonlySet<string> = new Set(), ctx?: ExtensionContext): void {
     if (!(error instanceof SourceError) || !observations.current(ticket)) return;
     const known = [...selected, ...(ctx ? contextRecords(ctx) : hostRecords.values())];
@@ -856,6 +774,10 @@ export async function installHostSkills(api: ExtensionAPI, options: HostSkillOpt
 
   async function graphPreparation(selected: readonly SkillRecord[], ctx: ExtensionContext | undefined, signal: AbortSignal, purpose: PreparationPurpose, pins?: ReadonlyMap<string, string>, mode: SelectionMode = "extend", commitNow = true, policy?: ConsumptionPolicy, authority?: PreparationAuthority): Promise<{ records: SkillRecord[]; graphs: PreparedHostGraph[]; commit(): void }> {
     const owner = gate.active, observedGeneration = generation;
+    if (piConsumption && mode !== "replace") selected = selected.map(record => {
+      const admitted = hostRecords.get(recordIdentity(record));
+      return admitted?.source === "notion" && admitted.defaultDiscovery && admitted.local ? admitted : record;
+    });
     const currentInspection = purpose === "inspect" && mode === "replace";
     const observedSession = ctx?.sessionManager?.getSessionId?.();
     const bindings = mode === "replace" ? [] : [...owner?.prepared.values() ?? []].flatMap(record => record.preparationBinding ? [record.preparationBinding] : []);
@@ -891,13 +813,6 @@ export async function installHostSkills(api: ExtensionAPI, options: HostSkillOpt
     }
     for (const record of values) if (!fixed.has(recordIdentity(record))) observations.observe(record, ticket);
     assertQualification();
-    for (const record of values) {
-      checkPreparationSignal(signal);
-      const key = recordIdentity(record), metadata = hostRecords.get(key) ?? record;
-      if (!currentInspection && record.kind === "skill") await publish(metadata, record, signal);
-      checkPreparationSignal(signal);
-      if (generation !== observedGeneration) throw preparationCancelled();
-    }
     let committed = false;
     function commit() {
       if (committed) return;
@@ -1080,7 +995,7 @@ export async function installHostSkills(api: ExtensionAPI, options: HostSkillOpt
     const direct = !options.prepareGraph || record.source !== "notion" || record.kind === "prompt";
     const preparationOwner = gate.active;
     const existing = reusableLoadedSnapshot(record, ctx, sessionSnapshot);
-    if (existing && !graphUse) { await publish(record, existing, signal); checkPreparationSignal(signal); policy?.observeEffects?.(noConsumptionWrites()); return existing; }
+    if (existing && !graphUse) { checkPreparationSignal(signal); policy?.observeEffects?.(noConsumptionWrites()); return existing; }
     // A preparation owns its signal. Unrelated consumers never inherit its cancellation.
     const pending = loading.get(key);
     const reusable = pending !== undefined && !pending.signal?.aborted && pending.signal === signal;
@@ -1112,19 +1027,8 @@ export async function installHostSkills(api: ExtensionAPI, options: HostSkillOpt
         if (denial && (denial !== "CONTENT_DISABLED" || !sessionSnapshot || !waitForTool)) throw new SourceError(denial, record.sourceId ?? "selection");
         if (!sessionSnapshot && !observations.canPublish(record, directObservation)) throw preparationCancelled();
       }
-      if (options.config.sources?.some((source) => source.id === record.sourceId && source.type === "filesystem")) {
-        filesystemCache ??= await mkdtemp(join(tmpdir(), "context-broker-host-"));
-        const root = join(filesystemCache, ".snapshots", randomUUID());
-        await mkdir(dirname(root), { recursive: true, mode: 0o700 });
-        await cp(dirname(result.path), root, { recursive: true, force: false, errorOnExist: true });
-        checkPreparationSignal(signal);
-        const entry = join(root, basename(result.path));
-        await writeFile(entry, result.body, { mode: 0o600 });
-        result = { ...result, path: entry };
-      }
       checkPreparationSignal(signal);
       if (generation !== selectedGeneration) throw preparationCancelled();
-      if (record.kind === undefined || record.kind === "skill") await publish(record, result, signal);
       checkPreparationSignal(signal);
       if (generation === selectedGeneration && !graphSelectionCommits.has(result)) {
         if (record.kind !== "prompt") loaded.set(key, { record: result, owner: preparationOwner });
@@ -1185,21 +1089,27 @@ export async function installHostSkills(api: ExtensionAPI, options: HostSkillOpt
     try { ctx.ui?.notify?.(failure(error), piConsumption ? "warning" : "error"); } catch { /* Display errors do not own the user's operation. */ }
   }
   function nativeRecord(text: string): SkillRecord | undefined {
+    if (piConsumption) {
+      if (!text.startsWith("/skill:")) return undefined;
+      const space = text.indexOf(" ");
+      return nativeNames.get(text.slice(7, space < 0 ? undefined : space));
+    }
     const match = /^\s*\/skill:([^\s]+)/.exec(invocationText(text));
     return match ? nativeNames.get(match[1]!) : undefined;
   }
   function needsPreparation(text: string): boolean {
-    return Boolean(/^\s*\/skill:[^\s]+/.test(text) || options.needsPreflightPrompt?.(text));
+    return Boolean((piConsumption ? text.startsWith("/skill:") : /^\s*\/skill:[^\s]+/.test(text)) || options.needsPreflightPrompt?.(text));
   }
   async function preflight(text: string, ctx: ExtensionContext, signal?: AbortSignal, selectedNative?: SkillRecord, receipt = gate.active?.receipt, budget?: ContextPreparationBudget): Promise<void> {
     checkPreparationSignal(signal);
+    const nativeText = text;
     text = invocationText(text);
-    const nativeSelection = /^\s*\/skill:[^\s]+/.test(text);
+    const nativeSelection = piConsumption ? nativeText.startsWith("/skill:") : /^\s*\/skill:[^\s]+/.test(text);
     // Dollar selections resolve through their receipt-aware callback. A bound
     // candidate still acquires current SDK proof; it need not wait for a View.
     if (!deferredPiDiscovery || nativeSelection) await ready(signal);
     if (discoveryError && (deferredPiDiscovery ? nativeSelection : /(?:^|\s)(?:\$[^\s]+|\/skill:[^\s]+)/.test(text))) throw discoveryError;
-    const candidate = selectedNative ?? nativeRecord(text);
+    const candidate = selectedNative ?? nativeRecord(piConsumption ? nativeText : text);
     const record = candidate && (selectedNative || visibleInLibrary(candidate, ctx)) ? candidate : undefined;
     if (record) await prepare(record, ctx, signal);
     await options.preflightPrompt?.(text, ctx, signal, receipt, budget);
@@ -1209,7 +1119,7 @@ export async function installHostSkills(api: ExtensionAPI, options: HostSkillOpt
   function registerNativeCommands(): void {
     if (adapter.submission.mode !== "command" || !host.registerCommand) return;
     for (const record of hostRecords.values()) {
-      if (record.kind !== undefined && record.kind !== "skill") continue;
+      if (record.kind === "prompt") continue;
       const name = hostSkillName(record);
       if (registeredCommands.has(name)) continue;
       registeredCommands.add(name);
@@ -1271,10 +1181,6 @@ export async function installHostSkills(api: ExtensionAPI, options: HostSkillOpt
     }
   }
 
-  async function updateDirectories(signal: AbortSignal): Promise<void> {
-    metadataFallback = !await adapter.registerCatalog(records, signal);
-  }
-
   async function refreshMetadata(ctx?: ExtensionContext, announce = true, preserveTurn = false, refreshSourceIds?: readonly string[]): Promise<void> {
     ctx = ctx && options.librarySelection ? options.librarySelection.capture(ctx) : ctx;
     const selectedGeneration = ++metadataGeneration;
@@ -1291,27 +1197,25 @@ export async function installHostSkills(api: ExtensionAPI, options: HostSkillOpt
       turnPrompts = undefined;
     }
     const observation = observations.begin(metadataSignal);
+    let acquired: DiscoveryResult<SkillRecord> | undefined;
+    let published = false;
     try {
-      const result = await options.getRecords(ctx, metadataSignal, refreshSourceIds);
+      const result = acquired = await options.getRecords(ctx, metadataSignal, refreshSourceIds);
       if (metadataGeneration !== selectedGeneration || ctx && options.librarySelection && !options.librarySelection.isCurrent(ctx)) return;
-      // Shared Notion metadata indexes stay immutable; published native views belong to this host process.
-      const next = result.records.filter(record => record.sourceId !== undefined).map(record => record.source === "notion" ? { ...record, metadataIndexPath: undefined } : record);
-      const missing = next.filter(record => (record.kind === undefined || record.kind === "skill") && !record.metadataIndexPath && (record.source !== "notion" || record.defaultDiscovery === true));
-      if (missing.length) {
-        filesystemCache ??= await mkdtemp(join(tmpdir(), "context-broker-host-"));
-        const index = join(filesystemCache, "indexes", randomUUID());
-        await mkdir(index, { recursive: true, mode: 0o700 });
-        for (const record of missing) {
-          const directory = join(index, randomUUID());
-          await mkdir(directory, { mode: 0o700 });
-          const metadataIndexPath = join(directory, "SKILL.md");
-          await writeFile(metadataIndexPath, `---\n${stringifyYaml({ name: hostSkillName(record), description: record.description })}---\n`, { mode: 0o600, flag: "wx" });
-          next[next.indexOf(record)] = { ...record, metadataIndexPath };
+      const next = result.records.filter(record => record.sourceId !== undefined);
+      // A selected task binding wins over a newly published version. Keep the
+      // native command and model path on that same real file before admission.
+      if (piConsumption && ctx) for (const [index, record] of next.entries()) {
+        const binding = options.sessionBinding?.(record, ctx);
+        if (record.source === "notion" && record.local && binding && binding.snapshot_id !== record.local.artifact_id) {
+          const fixed = await options.loadRecord(record, metadataSignal, binding.snapshot_id);
+          next[index] = { ...fixed, token: record.token, selectionToken: record.selectionToken, defaultDiscovery: record.defaultDiscovery };
         }
       }
+      const nextNative = next.filter(record => record.kind !== "prompt" && record.enabled !== false
+        && (record.source !== "notion" || record.defaultDiscovery === true));
       const names = new Map<string, SkillRecord>();
-      for (const record of next) {
-        if (record.kind !== undefined && record.kind !== "skill") continue;
+      for (const record of nextNative) {
         const name = hostSkillName(record);
         if (names.has(name) && recordIdentity(names.get(name)!) !== recordIdentity(record)) throw hostError("SOURCE_HOST_NAME_CONFLICT");
         names.set(name, record);
@@ -1322,6 +1226,7 @@ export async function installHostSkills(api: ExtensionAPI, options: HostSkillOpt
       await previous;
       try {
         if (metadataGeneration !== selectedGeneration || ctx && options.librarySelection && !options.librarySelection.isCurrent(ctx)) return;
+        await adapter.registerCatalog(nextNative, metadataSignal, ctx, result.projectionRoots);
         sourceFailures = result.failures;
         metadataLists = result.lists ?? [];
         metadataLibraryKey = ctx && options.librarySelection?.key(ctx);
@@ -1330,38 +1235,38 @@ export async function installHostSkills(api: ExtensionAPI, options: HostSkillOpt
         for (const list of metadataLists) if (list.scope) catalogScopes.set(JSON.stringify([list.sourceId, metadataSourceLibraries.get(list.sourceId)]), list.scope);
         for (const record of next) if (record.sourceId && record.sourceScope) catalogScopes.set(JSON.stringify([record.sourceId,
           record.locator?.type === "shared_skill" ? record.locator.library_id : undefined]), record.sourceScope);
-        metadataRetryAt = sourceFailures.length ? Date.now() + notionCatalogRetryGapMs : 0;
         catalogCoverage = new Map((result.lists ?? []).flatMap(list => typeof list.exhaustive === "boolean" ? [[list.sourceId, list.exhaustive]] : []));
-        views = result.views ?? [];
-        defaultRouters = next.filter(record => record.kind === "router" && record.defaultDiscovery === true);
-        records = next.filter(record => (record.kind === undefined || record.kind === "skill") && (!options.config.sources?.some(source => source.id === record.sourceId && source.type === "notion") || record.defaultDiscovery === true));
+        records = nextNative;
         nativeNames.clear();
         hostRecords.clear();
         for (const [name, record] of names) nativeNames.set(name, record);
         for (const record of next) {
           observations.observe(record, observation);
           hostRecords.set(recordIdentity(record), record);
-          readRecords.set(resolve(record.metadataIndexPath ?? record.path), record);
-          readRecords.set(resolve(record.path), record);
+          if (record.source !== "notion" || record.local) readRecords.set(resolve(record.path), record);
         }
         nativeInputs.clear();
         loading.clear();
         discoveryError = undefined;
-        await updateDirectories(metadataSignal);
+        const previousLeases = catalogLeases; catalogLeases = result.localLeases ?? []; published = true;
+        await Promise.all(previousLeases.map(lease => lease.release()));
         if (metadataGeneration !== selectedGeneration || ctx && options.librarySelection && !options.librarySelection.isCurrent(ctx)) return;
         for (const record of records) for (const path of adapter.catalogPaths?.(record) ?? []) readRecords.set(resolve(path), record);
         registerNativeCommands();
         options.onMetadata?.(next);
         if (ctx) {
           for (const message of formatSourceFailures(sourceFailures)) ctx.ui?.notify?.(message, "warning");
-          if (announce) ctx.ui?.notify?.(sourceFailures.length || views.some(view => view.status === "error")
+          if (announce) ctx.ui?.notify?.(sourceFailures.length
             ? "context-broker: source metadata update incomplete; inspect the reported failures"
             : "context-broker: source metadata refreshed", sourceFailures.length ? "warning" : "info");
         }
-        // Pi projects this observation at each provider boundary; View switches do not reload the session.
+        // Pi's native registry owns the same admitted catalog for this activity.
       } finally { release(); }
-    } catch (error) { if (metadataGeneration === selectedGeneration && (!ctx || !options.librarySelection || options.librarySelection.isCurrent(ctx))) { discoveryError = error; metadataRetryAt = Date.now() + notionCatalogRetryGapMs; if (ctx) notify(ctx, error); } }
-    finally { if (metadataGeneration === selectedGeneration) { metadataPending = false; metadataRefreshSources = new Set(); } }
+    } catch (error) { if (metadataGeneration === selectedGeneration && (!ctx || !options.librarySelection || options.librarySelection.isCurrent(ctx))) { discoveryError = error; if (ctx) notify(ctx, error); } }
+    finally {
+      if (!published) await Promise.all((acquired?.localLeases ?? []).map(lease => lease.release()));
+      if (metadataGeneration === selectedGeneration) { metadataPending = false; metadataRefreshSources = new Set(); }
+    }
   }
 
   function refresh(ctx?: ExtensionContext, announce = true, preserveTurn = false): Promise<void> {
@@ -1426,15 +1331,15 @@ export async function installHostSkills(api: ExtensionAPI, options: HostSkillOpt
     pendingNativeReads.clear();
     pendingResourceReads.clear();
     loaded.clear();
+    readRecords.clear();
     feedback.restore(ctx);
     await adapter.installEditor(ctx, gate.bindEditor);
-    const ready = refresh(ctx, false);
-    // Session navigation must remain usable while metadata is in flight.
-    // Pi ordinary submissions use the available observation without joining this
-    // work. Explicit selections still await metadataReadiness before preparation.
-    void ready.catch(() => undefined);
+    activityActive = false;
+    await refresh(ctx, false);
   });
-  host.on("session_shutdown", () => {
+  host.on("session_shutdown", async () => {
+    await Promise.all(catalogLeases.map(lease => lease.release()));
+    catalogLeases = [];
     queuedInputs.length = 0;
     queuedMessages = new WeakMap();
     acceptedContext = undefined;
@@ -1453,6 +1358,7 @@ export async function installHostSkills(api: ExtensionAPI, options: HostSkillOpt
     nativeInputs.clear();
   });
   host.on("agent_start", (_event, ctx) => {
+    activityActive = true;
     const entry = gate.active;
     const receipt = entry && handoff?.entry === entry && handoff.consumed ? handoff : undefined;
     runningContext = receipt?.entry.ctx;
@@ -1467,11 +1373,12 @@ export async function installHostSkills(api: ExtensionAPI, options: HostSkillOpt
         if (signal.aborted) abort();
       }
       piRun = { generation, sessionId: ctx.sessionManager?.getSessionId?.(), signal,
-        inputs: receipt ? [{ receipt: receipt.entry.receipt, submitted: receipt.entry.event.text ?? "", selectedNative: receipt.selectedNative }] : [],
+        inputs: receipt ? [{ receipt: receipt.entry.receipt, submitted: receipt.prompts.at(-1) ?? receipt.entry.event.text ?? "", selectedNative: receipt.selectedNative,
+          ...(receipt.native ? { native: { ...receipt.native, receipted: true } } : {}) }] : [],
         initialUserPending: Boolean(receipt),
         preparations: preparedEntry ? [preparedEntry] : [],
         prepared: false, requestPending: false, confirmed: false, persisted: 0,
-        candidates: new Map(), graphs: [] };
+        candidates: new Map(receipt ? [...receipt.entry.prepared] : []), graphs: receipt ? [...pendingGraphs.get(receipt.entry) ?? []] : [] };
       // Plain input owns admission only until this run exists. Its Library stays
       // frozen in runningContext; it must not stage later tool graph transitions
       // behind the explicit-Skill preparation acknowledgement boundary.
@@ -1491,7 +1398,15 @@ export async function installHostSkills(api: ExtensionAPI, options: HostSkillOpt
   if (deferredPiDiscovery) host.on("message_start", (event, ctx) => {
     if (!piRun || event.message.role !== "user") return;
     // Pi starts the admitted prompt before draining either native queue.
-    if (piRun.initialUserPending) { piRun.initialUserPending = false; return; }
+    if (piRun.initialUserPending) {
+      piRun.initialUserPending = false;
+      const initial = piRun.inputs[0], text = sourceMessageText(event.message.content);
+      if (initial) initial.message = event.message;
+      if (initial?.native && text !== initial.submitted && initial.receipt.event.images?.length && text.startsWith(initial.submitted + "\n\n")) {
+        initial.submitted = text; initial.native.receipted = false;
+      }
+      return;
+    }
     const text = sourceMessageText(event.message.content);
     // Pi drains steer before followUp and preserves order within each queue.
     // Image normalization may replace every image and append text hints before
@@ -1501,6 +1416,8 @@ export async function installHostSkills(api: ExtensionAPI, options: HostSkillOpt
         && (text === input.submitted || input.receipt.event.images?.length && text.startsWith(input.submitted + "\n\n")));
     if (!input) return;
     queuedInputs.splice(queuedInputs.indexOf(input), 1);
+    input.message = event.message;
+    if (input.native) input.submitted = text;
     queuedMessages.set(event.message, input);
   });
   api.on("context", async (event, ctx) => {
@@ -1576,11 +1493,30 @@ export async function installHostSkills(api: ExtensionAPI, options: HostSkillOpt
             checkPreparationSignal(preparationSignal); assertPiRun(run, inputContext);
             const native = input.selectedNative && visibleInLibrary(input.selectedNative, inputContext) ? input.selectedNative : undefined;
             revalidateMetadata(inputContext);
-            await preflight(text, inputContext, preparationSignal, native, receipt, budget);
+            if (!input.native || !native || !entry.prepared.has(recordIdentity(native)))
+              await preflight(text, inputContext, preparationSignal, native, receipt, budget);
+            else await options.preflightPrompt?.(text, inputContext, preparationSignal, receipt, budget);
             checkPreparationSignal(preparationSignal); assertPiRun(run, inputContext);
             const task = await options.taskPrompt?.(text, inputContext, preparationSignal, entry) ?? text;
             checkPreparationSignal(preparationSignal); assertPiRun(run, inputContext);
-            const message = await options.buildPreparedPrompt?.(text, inputContext, preparationSignal, [...entry.prepared.values()], receipt);
+            const nativeRoot = input.native && entry.prepared.get(recordIdentity(input.native.snapshot));
+            if (input.native) {
+              if (!nativeRoot || nativeRoot.path !== input.native.snapshot.path || nativeRoot.body !== input.native.snapshot.body)
+                throw hostError("SOURCE_FINAL_PROJECTION_INVALID");
+              const originalProof = sourceDeliveryReceipt(nativeRoot, input.submitted, "pi-native");
+              const nativeEntry = input.message && contextEntries.find(entry => entry.sourceEntry.message === input.message);
+              const projectedUser = nativeEntry?.messages.find(message => message.role === "user");
+              const projectedText = sourceMessageText(projectedUser?.content);
+              const offset = projectedText.indexOf(input.submitted);
+              if (!originalProof || !projectedUser || offset < 0 || projectedText.lastIndexOf(input.submitted) !== offset)
+                throw hostError("SOURCE_FINAL_PROJECTION_INVALID");
+              const proof = sourceDeliveryReceipt(nativeRoot, projectedText, "pi-native", offset + originalProof.delivery.start);
+              if (!proof) throw hostError("SOURCE_FINAL_PROJECTION_INVALID");
+              if (!input.native.receipted || projectedText !== input.submitted) (run.projection ??= []).push({ role: "custom", customType: "context-broker", content: [], display: false,
+                details: { nativePromptSha256: createHash("sha256").update(projectedText).digest("hex"), records: [proof] } });
+            }
+            const additions = [...entry.prepared.values()].filter(record => !nativeRoot || recordIdentity(record) !== recordIdentity(nativeRoot));
+            const message = await options.buildPreparedPrompt?.(text, inputContext, preparationSignal, additions, receipt);
             checkPreparationSignal(preparationSignal); assertPiRun(run, inputContext);
             for (const record of entry.prepared.values()) if (record.kind !== "prompt") run.candidates.set(recordIdentity(record), record);
             run.projection ??= [];
@@ -1728,17 +1664,55 @@ export async function installHostSkills(api: ExtensionAPI, options: HostSkillOpt
     });
   }
   host.on("input", async (event, ctx) => {
-    const text = event.text ?? "";
+    const external = event.source === "interactive" || event.source === "rpc";
+    let admittedReceipt: InputReceipt | undefined;
+    if (piConsumption && external && !event.streamingBehavior && !activityActive
+      && ctx.isIdle?.() !== false && !ctx.hasPendingMessages?.()) {
+      try {
+        if (adapter.independentInputAvailable?.(ctx) === false) {
+          ctx.ui?.setEditorText?.(event.text ?? "");
+          ctx.ui?.notify?.("Another input is still being prepared. Submit this request after it settles.", "warning");
+          return adapter.handledInput;
+        }
+      } catch (error) { notify(ctx, error); return adapter.handledInput; }
+      // This local read and registry replacement completes before Pi parses /skill.
+      // The previous complete view survives a failed or cancelled publication.
+      if (handoff && gate.active === handoff.entry && handoff.entry.phase === "dispatching") {
+        const retired = handoff.entry; gate.cancel(false); gate.release(retired); handoff = undefined; nativeInputs.clear();
+      }
+      const selected = options.librarySelection?.accept(ctx) ?? ctx;
+      // Capture the submitted draft and Library before the first asynchronous
+      // local read. Editing the next draft cannot retarget this accepted input.
+      admittedReceipt = acceptInput(event, selected);
+      ctx = selected;
+      try {
+        await options.librarySelection?.identity(selected);
+        await refresh(selected, false, true);
+      } catch (error) {
+        notify(ctx, error);
+        // Keep the failed Library selection bound to this input. An unrelated
+        // conversation may proceed, but an old native path cannot stand in for it.
+        acceptedContext = selected;
+        if (nativeRecord(event.text ?? "")) return adapter.handledInput;
+      }
+    }
+    const text = admittedReceipt?.event.text ?? event.text ?? "";
     const current = gate.active;
     if (deferredPiDiscovery && (event.source === "interactive" || event.source === "rpc") && (event.streamingBehavior || current)) {
       try {
         const accepted = options.librarySelection?.accept(ctx) ?? ctx;
         const receipt = acceptInput(event, accepted);
         const native = nativeRecord(text);
-        const submitted = text.startsWith("/skill:") ? "\n" + text : text;
-        queuedInputs.push({ receipt, submitted, generation, queue: event.streamingBehavior ?? "steer", selectedNative: native });
-        return submitted === text ? adapter.continuedInput : adapter.transformInput(submitted, event.images);
-      } catch (error) { notify(ctx, error); return adapter.continuedInput; }
+        let submitted = text, evidence: NativeSubmission | undefined;
+        if (native) {
+          const snapshot = { ...native, body: await readFile(native.path, "utf8") };
+          const args = /^\/skill:[^ ]+(?: ([\s\S]*))?$/.exec(text)?.[1]?.trim() ?? "";
+          submitted = await adapter.buildPrompt(snapshot, args, text, native);
+          evidence = { snapshot, promptSha256: createHash("sha256").update(submitted).digest("hex") };
+        }
+        queuedInputs.push({ receipt, submitted, generation, queue: event.streamingBehavior ?? "steer", selectedNative: native, native: evidence });
+        return adapter.continuedInput;
+      } catch (error) { notify(ctx, error); return nativeRecord(text) ? adapter.handledInput : adapter.continuedInput; }
     }
     if (current) {
       if (current.phase === "dispatching" && event.source === "extension" && !current.forwarded && handoff?.entry === current && handoff.prompts.includes(text)) {
@@ -1756,10 +1730,10 @@ export async function installHostSkills(api: ExtensionAPI, options: HostSkillOpt
     // A directory arriving during preparation must not retarget its name.
     let entry: ActivePreparation | undefined;
     try {
-      ctx = options.librarySelection?.accept(ctx) ?? ctx;
+      ctx = admittedReceipt?.ctx ?? options.librarySelection?.accept(ctx) ?? ctx;
       acceptedContext = ctx;
-      const receipt = acceptInput(event, ctx);
-      entry = needsPreparation(text) || options.librarySelection && hasEnabledNotionSource(options.config) ? beginPreparation(event, ctx, receipt) : undefined;
+      const receipt = admittedReceipt ?? acceptInput(event, ctx);
+      entry = needsPreparation(text) || options.librarySelection && hasEnabledNotionSource(options.config) ? beginPreparation(receipt.event, ctx, receipt) : undefined;
     } catch (error) { notify(ctx, error); return deferredPiDiscovery ? adapter.continuedInput : adapter.handledInput; }
     const submissionSignal = entry?.controller.signal ?? lifecycleController.signal;
     const submissionGeneration = generation;
@@ -1773,12 +1747,23 @@ export async function installHostSkills(api: ExtensionAPI, options: HostSkillOpt
       const selectedNative = native;
       if (deferredPiDiscovery) {
         if (!entry) return adapter.continuedInput;
-        // Pi expands /skill before it creates an agent operation. Keep the raw
-        // input and images in our receipt, and suppress that uncancellable read.
-        const submitted = text.startsWith("/skill:") ? "\n" + text : text;
-        entry.phase = "dispatching";
-        handoff = { entry, prompts: [text, submitted], consumed: false, selectedNative };
-        return submitted === text ? adapter.continuedInput : adapter.transformInput(submitted, event.images);
+        if (native) {
+          const prepared = await prepare(native, ctx, submissionSignal);
+          if (prepared.status !== "ready") throw hostError("SOURCE_REFERENCE_MISSING");
+          const snapshot = prepared.record;
+          const args = /^\/skill:[^ ]+(?: ([\s\S]*))?$/.exec(text)?.[1]?.trim() ?? "";
+          const expanded = await adapter.buildPrompt(snapshot, args, text, native);
+          gate.assertCurrent(entry, ctx);
+          if (snapshot.path !== native.path) throw hostError("SOURCE_SESSION_CONFLICT");
+          const promptSha256 = createHash("sha256").update(expanded).digest("hex");
+          nativeInputs.set(promptSha256, snapshot);
+          entry.phase = "dispatching";
+          handoff = { entry, prompts: [expanded], consumed: false, selectedNative: snapshot, native: { snapshot, promptSha256 } };
+        } else {
+          entry.phase = "dispatching";
+          handoff = { entry, prompts: [text], consumed: false };
+        }
+        return adapter.continuedInput;
       }
       // Cold preparation belongs to the registered command, outside the input hook budget.
       if (entry && adapter.submission.mode === "command") return adapter.transformInput(`/context-broker-submit ${entry.id}`);
@@ -1829,7 +1814,7 @@ export async function installHostSkills(api: ExtensionAPI, options: HostSkillOpt
       // Session replacement revokes ctx. Settle the old input without accessing
       // its UI/session getters or aborting the new session.
       if (restore) { if (!deferredPiDiscovery) ctx.ui?.setEditorText?.(text); notify(ctx, error); }
-      return deferredPiDiscovery ? adapter.continuedInput : adapter.handledInput;
+      return deferredPiDiscovery && !nativeRecord(text) ? adapter.continuedInput : adapter.handledInput;
     }
     return adapter.continuedInput;
   });
@@ -1846,17 +1831,31 @@ export async function installHostSkills(api: ExtensionAPI, options: HostSkillOpt
     const receipt = handoff;
     const matches = receipt?.prompts.includes(event.prompt ?? "");
     try {
+      if (receipt?.native && !receipt.consumed && !matches) {
+        const prompt = event.prompt ?? "";
+        // Another extension may replace an input entirely. It cannot carry a
+        // different native Skill expansion under this accepted selection.
+        if (prompt.startsWith("<skill ") || prompt === receipt.entry.event.text)
+          throw hostError("SOURCE_FINAL_PROJECTION_INVALID");
+        gate.release(receipt.entry);
+        if (handoff === receipt) handoff = undefined;
+      }
       if (receipt && matches) {
         gate.assertCurrent(receipt.entry, ctx);
         // Preflight and task expansion already own this submission's fixed snapshots.
+        gate.assertCurrent(receipt.entry, ctx);
+        await Promise.all(catalogLeases.map(lease => lease.commit()));
         gate.assertCurrent(receipt.entry, ctx);
         receipt.consumed = true;
       }
     } catch (error) {
       const current = !beforeSignal.aborted && beforeGeneration === generation;
-      if (receipt && matches) receipt.entry.controller.abort();
-      if (current && (!gate.active || gate.active === receipt?.entry) && !deferredPiDiscovery) ctx.abort?.();
-      if (deferredPiDiscovery && receipt && matches) { gate.release(receipt.entry); if (handoff === receipt) handoff = undefined; }
+      if (receipt) receipt.entry.controller.abort();
+      // This boundary is already inside Pi's run startup. Request abort without
+      // awaiting idle, which would deadlock the same startup hook. An expired
+      // candidate or unverified native expansion must never reach a provider.
+      if (current && (!gate.active || gate.active === receipt?.entry)) ctx.abort?.();
+      if (deferredPiDiscovery && receipt) { gate.release(receipt.entry); if (handoff === receipt) handoff = undefined; }
       // Keep the sole receipt until the final injection consumer acknowledges it.
       if (current) notify(ctx, error);
       return undefined;
@@ -1868,99 +1867,22 @@ export async function installHostSkills(api: ExtensionAPI, options: HostSkillOpt
     if (native && receipt && matches) receipt.native = { snapshot: native, promptSha256: promptHash };
     const message = native ? {
       customType: "context-broker", content: [], display: false,
-      details: { nativePromptSha256: promptHash, records: [sourceDeliveryReceipt(native, event.prompt ?? "")].filter(Boolean) },
+      details: { nativePromptSha256: promptHash, records: [sourceDeliveryReceipt(native, event.prompt ?? "", piConsumption ? "pi-native" : "raw")].filter(Boolean) },
     } : undefined;
     if (native && adapter.submission.receipt === "input-digest") nativeInputs.delete(promptHash);
     // Pi preparation runs later in context. A forced prompt here would freeze
     // pending metadata and override its final context_with_system projection.
     if (deferredPiDiscovery) return message ? { message } : undefined;
-    const systemPrompt = catalogSystemPrompt(event.systemPrompt, ctx);
+    const systemPrompt = event.systemPrompt ?? "";
     return { ...(message ? { message } : {}), systemPrompt: adapter.systemPrompt?.(systemPrompt) ?? systemPrompt };
   });
-  function catalogSystemPrompt(input: string | string[] | undefined, ctx: ExtensionContext,
-    candidateRefs = modelCandidateReferences([...records, ...defaultRouters].filter(record => available(record) && visibleInLibrary(record, ctx)), ctx), omitDescription?: (record: SkillRecord) => boolean): string {
-    let systemPrompt = viewSystemPrompt(input, records.filter(record => available(record) && visibleInLibrary(record, ctx)), defaultRouters.filter(record => available(record) && visibleInLibrary(record, ctx)), new Set(readRecords.keys()), views.filter(view => !options.librarySelection || view.sourceId === libraryContext(ctx)?.local()?.source.id), ctx.cwd,
-      record => candidateRefs.get(record), listToolName, piConsumption, omitDescription);
-    if (deferredPiDiscovery) {
-      if (metadataPending || discoveryError || options.librarySelection && !libraryContext(ctx)?.local() || sourceFailures.some(failure => failure.blocking !== false)) {
-        const state = metadataPending ? "pending" : "unavailable";
-        systemPrompt += `\n\n<ntn-skills-discovery status="${state}">Notion metadata is ${state}; this does not mean the directory is empty. Use ${listToolName} when the task needs discovery. It reports source failures. Visible entries may come from a previous observation. Previously loaded instructions keep their selected versions.</ntn-skills-discovery>`;
-      }
-    }
-    return systemPrompt;
-  }
   if (deferredPiDiscovery) host.on("context_with_system", (event, ctx) => {
     ctx = turnContext(ctx);
     try {
     if (event.messages[0]?.role !== "system" || lifecycleController.signal.aborted || piRun?.signal.aborted) return undefined;
-    // Render only metadata already observed by the cancellable context boundary.
-    const candidateRefs = modelCandidateReferences([...records, ...defaultRouters].filter(record => available(record) && visibleInLibrary(record, ctx)), ctx);
-    let branch: ReturnType<typeof reduceSessionShortRefs> | undefined;
-    try { branch = reduceSessionShortRefs(ctx.sessionManager?.getBranch?.() ?? []); }
-    catch { /* Unverifiable branch references cannot justify omitting metadata. */ }
-    const defaultCard = (record: SkillRecord): CatalogDescription | undefined => {
-      const ref = candidateRefs.get(record);
-      return record.source === "notion" && ref && record.sourceId && record.sourceScope && record.kind
-        ? { ref, source: record.sourceId, scope: record.sourceScope, kind: record.kind, name: record.name,
-          description: record.description, availability: available(record) ? "available" : "disabled" } : undefined;
-    };
-    const identify = (card: CatalogDescription, canonical?: { id: string; ref: string }): string | undefined => {
-        if (!branch || card.availability !== "available") return undefined;
-        try {
-          const target = resolveSessionShortRef(branch, card.ref, card.scope);
-          if (target.kind !== "candidate") return undefined;
-          const record = hostRecords.get(JSON.stringify([card.source, card.scope, card.kind, target.identity.locator.type, target.identity.id]));
-          if (!record || !matchesShortRefSource(target.identity, record) || record.enabled === false
-            || record.kind !== card.kind || record.name !== card.name || record.description !== card.description) return undefined;
-          if (canonical) {
-            const reference = parseNativeReference(canonical.ref);
-            if (canonical.id !== target.identity.id || reference.snapshot !== undefined
-              || reference.selector !== parseNativeReference(target.canonicalRef).selector || reference.path !== record.entrypoint) return undefined;
-          }
-          return JSON.stringify([card.source, target.identity, card.ref, card.name, card.description, card.availability]);
-        } catch { return undefined; }
-    };
-    // The context hook removes receipt-only messages. Reattach the current
-    // native receipts for validation, then omit these appended messages below.
-    const section = "context-broker-notion-catalog";
-    const visible = event.messages.filter(message => message.role !== "custom" || message.customType !== section);
-    const messages = withSessionSourceReceipts(visible, ctx.sessionManager?.buildSessionProjection?.().entries ?? []);
-    const projected = projectCatalogDescriptions({ messages,
-      defaults: [...records, ...defaultRouters].filter(record => available(record) && visibleInLibrary(record, ctx)).flatMap(record => { const card = defaultCard(record); return card ? [card] : []; }),
-      identify,
-      matchesRead(ref, binding, identity) {
-        if (!branch) return false;
-        try {
-          const record = hostRecords.get(identity);
-          const target = resolveSessionShortRef(branch, ref, binding.scope);
-          return record !== undefined && target.kind === "selected" && matchesShortRefSource(target.selection.identity, record)
-            && isDeepStrictEqual(target.selection.identity.locator, binding.record.locator)
-            && target.selection.identity.id === binding.record.id
-            && target.selection.identity.kind === binding.record.kind
-            && target.selection.ref === binding.ref && target.selection.snapshot_id === binding.snapshot_id
-            && target.selection.version_id === binding.version_id && target.selection.body_sha256 === binding.body_sha256;
-        } catch { return false; }
-      },
-    });
-    const catalog = catalogSystemPrompt("", ctx, candidateRefs, record => {
-      const card = defaultCard(record), key = card && identify(card);
-      return key !== undefined && projected.omittedDefaults.has(key);
-    }).trimStart();
-    const ownedPaths = new Set(readRecords.keys());
-    const clean = (text: string) => withoutViewMetadata(text, ownedPaths, ctx.cwd);
-    const cleaned = projected.messages.slice(0, visible.length).map(message => {
-      if (message.role !== "system") return message;
-      const content = typeof message.content === "string" ? clean(message.content)
-        : message.content?.map(part => part.type === "text" ? { ...part, text: clean(part.text) } : part);
-      const sections = Object.fromEntries(Object.entries(message.sections ?? {}).filter(([name]) => name !== section)
-        .map(([name, value]) => [name, value === null ? null : clean(value)]));
-      return { ...message, content, ...(message.sections || Object.keys(sections).length ? { sections } : {}) };
-    });
-    // Pi may honor another extension's exact system prompt after this hook.
-    // Keep directory data outside that prompt, without persisting another body.
-    const finalMessages = cleaned.flatMap((message, index): AgentMessage[] => index === 0 && catalog
-      ? [message, { role: "custom", customType: section, content: catalog, display: false, timestamp: 0 }]
-      : [message]);
+    // Native model directory, command expansion and completion all read the
+    // same loader registry. Only delivery bookkeeping belongs to this hook.
+    const finalMessages = event.messages;
     if (piRun) {
       const receipts = (piRun.contextMessages ?? []).filter(message => message.role === "custom"
         && message.customType === "context-broker" && !sourceMessageText(message.content)
@@ -2894,9 +2816,8 @@ export async function installHostSkills(api: ExtensionAPI, options: HostSkillOpt
     return result;
   });
 
-  const initialMetadata = refresh();
-  if (adapter.metadataDiscovery !== "deferred") await initialMetadata;
-  return { turnContext, invalidate() { metadataGeneration++; metadataController.abort(); generation++; lifecycleController.abort(); lifecycleController = new AbortController(); gate.cancel(false); turnPrompts = undefined; }, refresh: (ctx, settings) => refresh(ctx, true, settings?.preserveTurn), activate, prepare, prepareMany, withPreparedPrompt: async (prompt, ctx, build) => {
+  if (adapter.metadataDiscovery !== "deferred") await refresh();
+  return { turnContext, refresh: (ctx, settings) => piConsumption && activityActive ? Promise.resolve() : refresh(ctx, true, settings?.preserveTurn), activate, prepare, prepareMany, withPreparedPrompt: async (prompt, ctx, build) => {
     const receipt = handoff?.prompts.includes(prompt) ? handoff : undefined;
     const selectedGeneration = generation;
     try {
@@ -2936,7 +2857,7 @@ export async function installHostSkills(api: ExtensionAPI, options: HostSkillOpt
     }
   },
   selectedModelFiles: modelFiles,
-  viewStatus: () => views, isNativeLoaded: (messages, record) => messages.some(message => {
+  isNativeLoaded: (messages, record) => messages.some(message => {
     if (record.source === "notion") return false;
     if (message.role !== "custom" || message.customType !== "skill-prompt" || !message.details || typeof message.details !== "object") return false;
     const path = (message.details as Record<string, unknown>).path;

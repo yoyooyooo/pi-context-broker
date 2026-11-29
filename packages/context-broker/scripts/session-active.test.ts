@@ -9,7 +9,7 @@ import { persistSessionSelection } from "../src/session-graph";
 import { assertWorkingSetBudget, exportWorkingSet, releaseWorkingSetRoots, setWorkingSetBudget } from "../src/session-working-set";
 import { sourceDeliveryReceipt, projectSelectedSourceMessages, deferredSourceEntries, nativeReadReceipt, sourceBodyLoaded, sourceMessageText, withSessionSourceReceipts } from "../src/session-source-snapshot";
 import { installHostSkills, type HostSkillOptions } from "../src/host-skills";
-import { createPiHostAdapter } from "../src/pi-host-adapter";
+import { createPiHostAdapter } from "./fixtures/pi-host";
 import { discoverSourceCatalog, loadSourceSkill } from "../src/sources";
 import type { PreparedHostGraph, PreparationPurpose } from "../src/prepare-protocol";
 import type { AgentMessage, ContentRecord, ExtensionAPI, ExtensionContext, ProjectedSessionEntry, SessionBoundaryDraft, SessionBoundaryResult, SessionEntry, SkillRecord, TurnEndEvent } from "../src/types";
@@ -132,7 +132,7 @@ test("NXT12 public release retires an in-flight use before it can republish the 
   const pending = new Promise<PreparedHostGraph[]>(resolve => { finish = resolve; });
   const start = new Promise<void>(resolve => { started = resolve; });
   const host = await installHostSkills(api, {
-    config: { sources: [{ id: "controlled", type: "notion", prefetch: false }] },
+    config: { sources: [{ id: "controlled", type: "notion" }] },
     getRecords: async () => ({ records: prepared.records, failures: [] }), loadRecord: async record => record,
     prepareGraph: async () => { started(); return pending; }, sessionGraph: () => ({}),
     persistGraphs: (graphs, ctx, mode) => persistSessionSelection(api, ctx, graphs, mode),
@@ -237,6 +237,16 @@ test("unknown receipt versions and tampered bodies fail closed instead of fallin
 });
 
 async function deferredFixture(prepared?: PreparedHostGraph) {
+  if (prepared) {
+    const store = await mkdtemp(join(tmpdir(), "broker-deferred-native-"));
+    for (const record of prepared.records) {
+      const directory = join(store, record.snapshotId!); await mkdir(directory);
+      record.path = join(directory, record.entrypoint!); await writeFile(record.path, record.body!);
+      record.local = { artifact_id: record.snapshotId!, directory, entry_path: record.path };
+      record.defaultDiscovery = prepared.roots.includes(record.id!);
+      record.default_context = record.defaultDiscovery;
+    }
+  }
   const listeners = new Map<string, Array<(event: never, ctx: ExtensionContext) => unknown>>();
   const queued: AgentMessage[] = [], controller = new AbortController(), entries: ProjectedSessionEntry[] = [];
   const restored: string[][] = [];
@@ -281,15 +291,23 @@ async function deferredFixture(prepared?: PreparedHostGraph) {
     for (const handler of listeners.get(name) ?? []) results.push(await handler(event as never, ctx));
     return results;
   };
+  await emit("session_start");
   const input = prepared ? "/skill:root keep the task" : "$task keep the task";
-  const submitted = prepared ? "\n" + input : input;
+  const root = prepared?.records[0];
+  const submitted = root ? `<skill name="root" location="${root.path}">\nReferences are relative to ${join(root.path, "..")}.\n\n${root.body!.trim()}\n</skill>\n\nkeep the task` : input;
   const user: AgentMessage = { role: "user", content: [{ type: "text", text: submitted }, { type: "image", data: "preserved", mimeType: "image/png" }] };
   const accepted = await emit("input", { source: "rpc", text: input });
-  if (prepared) expect(accepted).toContainEqual({ action: "transform", text: submitted, images: undefined });
-  await emit("before_agent_start", { prompt: submitted, systemPrompt: "base" });
+  expect(accepted).toContainEqual({ action: "continue" });
+  const started = await emit("before_agent_start", { prompt: submitted, systemPrompt: "base" });
   await emit("agent_start");
   // Pi persists the actual user after agent_start and before the first context.
+  await emit("message_start", { message: user });
   entries.push({ sourceEntry: { type: "message", id: "user", message: user }, messages: [user] });
+  for (const value of started) {
+    if (!value || typeof value !== "object" || !("message" in value) || !value.message || typeof value.message !== "object") continue;
+    const message = { ...value.message, role: "custom" } as AgentMessage;
+    entries.push({ sourceEntry: { type: "message", id: "native-receipt", message }, messages: [message] });
+  }
   let turn = 0;
   const request = async (status: number | null = 200, nativeRead?: SkillRecord) => {
     const contexts = await emit("context", { messages: messages() });
@@ -319,7 +337,7 @@ async function deferredFixture(prepared?: PreparedHostGraph) {
       } else if (draft.type === "custom") entries.push({ sourceEntry: { ...draft, id: "custom-" + entries.length }, messages: [] });
     }
   };
-  const close = async () => { await emit("agent_end"); await emit("session_shutdown"); };
+  const close = async () => { await emit("agent_settled"); await emit("session_shutdown"); };
   return { entries, user, queued, restored, state, controller, emit, request, boundary, apply, close };
 }
 
@@ -379,10 +397,10 @@ test("deferred slash selection preserves root and Requires receipts across nativ
     }
     expect(JSON.stringify(f.user)).toBe(originalUser);
     expect(f.entries[0]!.messages[0]!.content).toEqual([...projectedContent,
-      { type: "text", text: prepared.records.map(record => record.body!).join("\n\n") },
+      { type: "text", text: prepared.records.filter(record => !prepared.roots.includes(record.id!)).map(record => record.body!).join("\n\n") },
       { type: "text", text: '<notion-effects>{"version":1,"remote_writes":"unknown","author_content":"unknown"}</notion-effects>' }]);
     expect(f.entries.filter(entry => entry.sourceEntry.type === "message").map(entry => entry.sourceEntry.id)).toEqual([
-      "user", "assistant-0", "tool-0", "assistant-1", "tool-1", "assistant-2", "tool-2",
+      "user", "native-receipt", "assistant-0", "tool-0", "assistant-1", "tool-1", "assistant-2", "tool-2",
     ]);
     expect(f.queued).toEqual([]);
   } finally { await f.close(); }

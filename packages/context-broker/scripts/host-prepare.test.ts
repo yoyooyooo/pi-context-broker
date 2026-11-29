@@ -11,12 +11,11 @@ import { ACTIVATION_MESSAGE, createActivationFeedback } from "../src/activation-
 import { createLibrarySelection } from "../src/library-selection";
 import { CONTENT_SEARCH_TIMEOUT_MS } from "../src/content-search";
 import { buildCliGuidance, buildInjectedContextMessage, installSkillGuidance } from "../src/index";
-import { createPiHostAdapter } from "../src/pi-host-adapter";
+import { createPiHostAdapter, fixtureCatalog } from "./fixtures/pi-host";
 import { createOmpHostAdapter } from "../src/omp-host-adapter";
 import type { HostCapabilities } from "../src/host-adapter";
 import { deduplicateSourceReads, deferredSourceEntries, sourceDeliveryReceipt, sourceBodyLoaded, sourceMessageText, sessionSourceBindings, withSessionSourceReceipts } from "../src/session-source-snapshot";
-import { materializeNotionEntryFile, publishNotionEntry } from "../src/notion-entry";
-import { projectCatalogDescriptions } from "../src/skill-catalog-projection";
+import { adoptInstalledEntry, verifyInstalledFile } from "../src/installed-entry";
 import { preparationFailureDetails, type PreparedHostGraph, type PreparationPurpose } from "../src/prepare-protocol";
 import type { AgentMessage, ContentRecord, ExtensionAPI, ExtensionContext, MessageContent, NativeReadExecutor, NativeSkillGraphDefinition, NativeSkillPrepareDefinition, NativeSkillSearchDefinition, SessionEntry, SkillRecord } from "../src/types";
 import { persistSessionSelection, sessionSelection, type SelectionMode } from "../src/session-graph";
@@ -77,7 +76,10 @@ async function fixture(withShortRefs = false, withDirectoryAlias = false, hostKi
         { file_id: "guide-" + name, path: "resources/guide.md", page_id: "00000000-0000-4000-8000-" + String(index + 100).padStart(12, "0") },
       ];
       selected.preparationDirectory = { ...selected.preparationDirectory!, files };
-      selected = await publishNotionEntry(selected, files, join(directory, "immutable-cache"), ensure);
+      const localDirectory = await realpath(join(directory, name));
+      selected = await adoptInstalledEntry(selected, {
+        artifact_id: snapshotId, directory: localDirectory, entry_path: join(localDirectory, "SKILL.md"),
+      }, files);
     }
     records.push(selected);
   }
@@ -89,7 +91,7 @@ async function fixture(withShortRefs = false, withDirectoryAlias = false, hostKi
   } } : {}) };
   const calls: PreparationPurpose[] = [];
   const persisted: SelectionMode[] = [];
-  const sources: Array<{ id: string; type: "notion"; prefetch: false; library?: string }> = [{ id: owner.sourceId, type: "notion", prefetch: false }];
+  const sources: Array<{ id: string; type: "notion"; library?: string }> = [{ id: owner.sourceId, type: "notion" }];
   const events = new Map<string, Array<(event: never, ctx: ExtensionContext) => unknown>>();
   let search: NativeSkillSearchDefinition | undefined, tool: NativeSkillPrepareDefinition | undefined, graphTool: NativeSkillGraphDefinition | undefined;
   const api: ExtensionAPI = { ...(hostKind === "omp" ? { pi: {} } : {}), on(name, listener) { events.set(name, [...events.get(name) ?? [], listener]); },
@@ -106,19 +108,23 @@ async function fixture(withShortRefs = false, withDirectoryAlias = false, hostKi
       budget: { maxNodes: 64, maxDepth: 16, maxInstructionBytes: 1048576, maxContextBytes: 262144 },
       usage: { prepared_nodes: selected.length, instruction_bytes: selected.reduce((n, record) => n + Buffer.byteLength(record.body!), 0), context_bytes: 4000, max_depth: purpose === "use" ? 1 : 0 } };
   }
-  const install = async (prepareGraph: (purpose: PreparationPurpose, signal: AbortSignal | undefined, policy: ConsumptionPolicy | undefined, requested: readonly SkillRecord[], pins: ReadonlyMap<string, string> | undefined) => Promise<PreparedHostGraph[]> = async purpose => [graph(purpose)], discovery: Partial<Pick<HostSkillOptions, "getRecords" | "lookupReference" | "buildPreparedPrompt" | "persistGraphs" | "resolveRelativeReference" | "resolveSkillReference" | "sessionBinding" | "librarySelection" | "restoreActive" | "confirmDelivery">> = {}, adapter?: HostCapabilities) => {
+  const install = async (prepareGraph: (purpose: PreparationPurpose, signal: AbortSignal | undefined, policy: ConsumptionPolicy | undefined, requested: readonly SkillRecord[], pins: ReadonlyMap<string, string> | undefined) => Promise<PreparedHostGraph[]> = async purpose => [graph(purpose)], discovery: Partial<Pick<HostSkillOptions, "getRecords" | "lookupReference" | "buildPreparedPrompt" | "persistGraphs" | "resolveRelativeReference" | "resolveSkillReference" | "sessionBinding" | "librarySelection" | "restoreActive" | "confirmDelivery">> = {}, adapter?: HostCapabilities, startSession = true) => {
     let host: HostSkills;
     host = await installHostSkills(api, {
       config: { sources },
       getRecords: async () => ({ records: records.map(record => ({ ...record, body: undefined, preparationBinding: undefined })), failures: [] }),
       ...discovery,
       loadRecord: async () => { throw new Error("Graph roots must use the CLI preparation bridge"); },
-      loadResource: async (record, path, _ctx, signal) => materializeNotionEntryFile(record, path, ensure, async (file, output) => {
-        const text = resourceText.get(record.id!);
-        if (text === undefined || file.path !== "resources/guide.md") throw new Error("Unexpected fixture resource");
+      loadResource: async (record, path, _ctx, signal) => {
+        const file = record.entryManifest?.files.find(file => file.path === path), text = resourceText.get(record.id!);
+        if (!file || text === undefined || file.path !== "resources/guide.md") throw new Error("Unexpected fixture resource");
+        const output = join(record.entryManifest!.root, path);
         resourceReads.push(file.ref);
-        await writeFile(output, text);
-      }, signal),
+        await mkdir(join(record.entryManifest!.root, "resources"), { recursive: true });
+        await writeFile(output, text); // Controlled core producer; Broker only adopts this path.
+        await verifyInstalledFile(output, file, signal);
+        return output;
+      },
       resolveCurrentRoot: async record => ({ record, ref: record.ref! }),
       prepareGraph: async (requested, _ctx, signal, purpose, pins, _bindings, _mode, policy) => { calls.push(purpose); return prepareGraph(purpose, signal, policy, requested, pins); },
       persistGraphs: discovery.persistGraphs ?? ((_graphs, _ctx, mode) => { persisted.push(mode); }),
@@ -126,6 +132,7 @@ async function fixture(withShortRefs = false, withDirectoryAlias = false, hostKi
       needsPreflightPrompt: text => text.includes("$root"),
       preflightPrompt: async (text, ctx, signal) => { if (text.includes("$root")) await host.prepareMany([root!], ctx, signal); },
     }, adapter ?? (hostKind === "omp" ? createOmpHostAdapter(api) : createPiHostAdapter(api)));
+    if (startSession) await emit("session_start", {}, ctx);
     if (!search || !tool) throw new Error("Expected native graph tools");
     return { search, tool, graphTool, host };
   };
@@ -209,17 +216,21 @@ test("Pi dollar acquisition discloses its own effects in provider and native his
   }
 });
 
-test("accepted exact dollar graph prepares while the catalog remains pending", async () => {
+test("accepted exact dollar graph prepares while an explicit remote catalog remains pending", async () => {
   const f = await fixture(true), release = Promise.withResolvers<void>();
   let directoryReturned = false;
-  await f.install(undefined, {
-    getRecords: async () => { await release.promise; directoryReturned = true; return { records: f.records, failures: [] }; },
+  const { search } = await f.install(undefined, {
+    getRecords: async (_ctx, _signal, _refresh, sourceId) => {
+      if (sourceId) { await release.promise; directoryReturned = true; }
+      return { records: f.records, failures: [] };
+    },
     buildPreparedPrompt: async (_text, _ctx, _signal, records = []) => {
       const content = records.map(record => record.body!).join("\n\n");
       return { customType: "context-broker", content, display: false,
         details: { records: records.map(record => sourceDeliveryReceipt(record, content)) } };
     },
   });
+  const catalog = search.execute("held-remote-catalog", {}, undefined, undefined, f.ctx);
   const user: AgentMessage = { role: "user", content: "$root cached choice" };
   await f.emit("input", { source: "rpc", text: user.content }, f.ctx);
   await f.emit("before_agent_start", { prompt: user.content, systemPrompt: "base" }, f.ctx);
@@ -236,7 +247,30 @@ test("accepted exact dollar graph prepares while the catalog remains pending", a
     expect(output.messages).toContainEqual(user);
     expect(f.calls).toEqual(["use"]);
     expect(f.persisted).toEqual([]);
-  } finally { release.resolve(); await pending; await f.emit("session_shutdown", {}, f.ctx); }
+  } finally { release.resolve(); await catalog; await pending; await f.emit("session_shutdown", {}, f.ctx); }
+});
+
+test("accepted exact graph preparation does not wait for local catalog publication", async () => {
+  const f = await fixture(true), entered = Promise.withResolvers<void>(), release = Promise.withResolvers<void>();
+  const published: SkillRecord[] = [];
+  let catalogReturned = false, prepared = false;
+  const { host } = await f.install(undefined, {
+    getRecords: async () => { entered.resolve(); await release.promise; catalogReturned = true; return { records: f.records, failures: [] }; },
+    persistGraphs: graphs => { published.push(...graphs.flatMap(graph => graph.records)); },
+  }, undefined, false);
+  // This already selected graph uses the preparation API. Independent Pi input
+  // still awaits its own local catalog admission before native expansion.
+  const catalog = host.refresh(f.ctx);
+  await entered.promise;
+  const pending = host.prepareMany([f.root], f.ctx).then(() => { prepared = true; });
+  try {
+    await Promise.race([pending, new Promise<void>(resolve => setTimeout(resolve, 100))]);
+    expect(catalogReturned).toBe(false);
+    expect(prepared).toBe(true);
+    expect(f.calls).toEqual(["use"]);
+    expect(published.map(record => [record.id, record.body, record.preparationBinding]))
+      .toEqual([f.root, f.required].map(record => [record.id, record.body, record.preparationBinding]));
+  } finally { release.resolve(); await catalog; await pending; await f.emit("session_shutdown", {}, f.ctx); }
 });
 
 test("accepted exact Prompt reads through its SDK boundary before catalog completion", async () => {
@@ -375,7 +409,7 @@ function exactDenial(record: SkillRecord, code: "CONTENT_DISABLED" | "ACCESS_DEN
   } }));
 }
 
-test("a live disabled read corrects stale availability without extra discovery and permits re-enable retry", async () => {
+test("a live disabled read corrects explicit discovery availability and permits re-enable retry", async () => {
   const f = await fixture(true);
   let remoteEnabled = false, metadataRequests = 0;
   const { host, search } = await f.install(async purpose => {
@@ -384,7 +418,7 @@ test("a live disabled read corrects stale availability without extra discovery a
   }, { getRecords: async () => {
     metadataRequests++;
     return { records: f.records.map(record => ({ ...record, body: undefined, preparationBinding: undefined,
-      defaultDiscovery: record === f.root })), failures: [], lists: [{ sourceId: "controlled", policy: "default", exhaustive: true }] };
+      defaultDiscovery: record === f.root })), failures: [], lists: [{ sourceId: "controlled", policy: "max_age", exhaustive: true, validatedAt: new Date().toISOString(), ageMs: 0, maxAgeMs: 60_000, stale: false }] };
   } });
   await host.refresh(f.ctx);
   const availability = async () => {
@@ -392,17 +426,12 @@ test("a live disabled read corrects stale availability without extra discovery a
     if (output.content[0]?.type !== "text") throw new Error("Expected metadata JSON");
     return JSON.parse(output.content[0].text).records[0]?.availability;
   };
-  const catalog = async () => JSON.stringify(await f.emit("context_with_system", { messages: [
-    { role: "system", content: "Native safety prompt" }, { role: "user", content: "Inspect root" },
-  ] }, f.ctx));
   expect(await availability()).toBe("available");
-  expect(await catalog()).toContain('name=\\"root\\"');
   const before = metadataRequests;
   await expect(host.activate(f.root, f.ctx)).rejects.toMatchObject({ code: "CONTENT_DISABLED" });
   expect(await availability()).toBe("disabled");
-  expect(await catalog()).not.toContain('name=\\"root\\"');
   expect(f.root.enabled).toBe(true, "A failed live read must not turn the saved candidate into a permanently disabled record");
-  expect(metadataRequests).toBe(before);
+  expect(metadataRequests).toBe(before + 1);
   expect(sourceFailureMessage("CONTENT_DISABLED")).toContain("Enabled=false");
   expect(sourceFailureMessage("CONTENT_DISABLED")).not.toContain("source configuration");
   const blocked = await f.emit("tool_call", { toolName: "read", toolCallId: "disabled-retry", input: { path: f.root.ref } }, f.ctx);
@@ -410,178 +439,21 @@ test("a live disabled read corrects stale availability without extra discovery a
   remoteEnabled = true;
   expect((await host.activate(f.root, f.ctx)).body).toContain("Exact root");
   expect(await availability()).toBe("available");
-  expect(await catalog()).toContain('name=\\"root\\"');
-  expect(metadataRequests).toBe(before);
+  expect(metadataRequests).toBe(before + 2);
 });
 
-test("Pi projects the published default catalog after exact preparation without pinning the earlier pending observation", async () => {
-  const f = await fixture(true), metadata = Promise.withResolvers<Awaited<ReturnType<HostSkillOptions["getRecords"]>>>();
-  const { search } = await f.install(undefined, { getRecords: () => metadata.promise });
-  const user = { role: "user", content: "$root task" };
-  await f.emit("input", { source: "rpc", text: user.content }, f.ctx);
-  const before = await f.emit("before_agent_start", { prompt: user.content, systemPrompt: "Native instructions" }, f.ctx);
-  const beforePrompt = before.flatMap(result => result && typeof result === "object" && "systemPrompt" in result && typeof result.systemPrompt === "string"
-    ? [result.systemPrompt] : []).at(-1) ?? "Native instructions";
-  await f.emit("agent_start", {}, f.ctx);
-  const preparing = f.emit("context", { messages: [user] }, f.ctx);
-  metadata.resolve({ records: f.records.map(record => ({ ...record, body: undefined, preparationBinding: undefined,
-    defaultDiscovery: record !== f.required })), failures: [] });
-  await preparing;
-  await search.execute("published-default", { query: "root" }, undefined, undefined, f.ctx);
-  const head = { role: "system", content: beforePrompt, sections: { local: "Keep the native local rules" },
-    toolsAdded: [{ name: "read", parameters: { type: "object" } }] };
-  const messages = [head, user], original = JSON.stringify(messages);
-  const projected = await f.emit("context_with_system", { messages }, f.ctx);
-  const actual = JSON.stringify(projected.length ? projected : { messages });
-  expect(actual).toContain('name=\\"root\\"');
-  expect(actual).toContain('name=\\"member\\"');
-  expect(actual).not.toContain("name=\"required\"");
-  expect(actual).not.toContain("Notion metadata is pending");
-  expect(actual.split("<ntn-skills-view-catalog>")).toHaveLength(2);
-  expect(actual).toContain("sr:C");
-  expect(before).not.toEqual(expect.arrayContaining([expect.objectContaining({ systemPrompt: expect.anything() })]));
-  expect(projected).toEqual([expect.objectContaining({ messages: [expect.objectContaining({
-    content: head.content, sections: expect.objectContaining(head.sections), toolsAdded: head.toolsAdded,
-  }), expect.objectContaining({ role: "custom", customType: "context-broker-notion-catalog" }), user] })]);
-  expect(JSON.stringify(messages)).toBe(original);
-  expect(f.calls).toEqual(["use"]);
-  expect(f.resourceReads).toEqual([]);
-});
-
-test("Pi default metadata survives an exact forced safety prompt without changing that prompt or loading bodies", async () => {
-  const f = await fixture(true);
-  const { search } = await f.install(undefined, { getRecords: async () => ({
-    records: f.records.map(record => ({ ...record, body: undefined, preparationBinding: undefined,
-      defaultDiscovery: record === f.root })), failures: [],
-  }) });
-  await search.execute("initial-directory", { query: "root" }, undefined, undefined, f.ctx);
-  const forced = "Native rules\n<safe-delete-policy>Preserve deletion protections exactly.</safe-delete-policy>";
-  const head = { role: "system", content: "Native rules", sections: { local: "Existing local rules" },
-    toolsAdded: [{ name: "read" }] };
-  const user = { role: "user", content: "Report the default directory without loading any Skill." };
-  const input = [head, user], before = JSON.stringify(input);
-  const outputs = await f.emit("context_with_system", { messages: input }, f.ctx);
-  const output = outputs.find(value => value && typeof value === "object" && "messages" in value && Array.isArray(value.messages));
-  if (!output || typeof output !== "object" || !("messages" in output) || !Array.isArray(output.messages)) throw new Error("Expected final Broker projection");
-  // Pi applies an exact before_agent_start override after final context hooks.
-  const provider = [{ role: "system", content: forced, toolsAdded: head.toolsAdded },
-    ...output.messages.filter((message: AgentMessage) => message.role !== "system")];
-  expect(JSON.stringify(provider)).toContain('name=\\"root\\"');
-  expect(provider[0]).toEqual({ role: "system", content: forced, toolsAdded: head.toolsAdded });
-  expect(provider).toContainEqual(user);
-  expect(JSON.stringify(provider)).not.toContain(f.root.body!);
-  expect(JSON.stringify(input)).toBe(before);
-  const repeated = await f.emit("context_with_system", { messages: output.messages }, f.ctx);
-  expect(repeated).toEqual(outputs);
-  expect(JSON.stringify(repeated).split("<ntn-skills-view-catalog>")).toHaveLength(2);
-  expect(f.calls).toEqual([]);
-  expect(f.resourceReads).toEqual([]);
-});
-
-test("Pi keeps ordinary pending requests immediate and refreshes only its directory metadata on a later request", async () => {
-  const f = await fixture(true), metadata = Promise.withResolvers<Awaited<ReturnType<HostSkillOptions["getRecords"]>>>();
-  const { search } = await f.install(undefined, { getRecords: () => metadata.promise });
-  const local = "<available_skills><skill><name>local-native</name><location>/local/skill/SKILL.md</location></skill></available_skills>";
-  const head = { role: "system", content: "Native instructions", sections: { skills: local }, toolsAdded: [{ name: "read" }] };
-  const user = { role: "user", content: "Keep this literal <ntn-skills-view-catalog>author text</ntn-skills-view-catalog>" };
-  const before = await f.emit("before_agent_start", { prompt: user.content, systemPrompt: head.content }, f.ctx);
-  const beforePrompt = before.flatMap(result => result && typeof result === "object" && "systemPrompt" in result && typeof result.systemPrompt === "string"
-    ? [result.systemPrompt] : []).at(-1) ?? head.content;
-  const messages = [{ ...head, content: beforePrompt }, user];
-  const pending = await f.emit("context_with_system", { messages }, f.ctx);
-  expect(JSON.stringify(pending.length ? pending : { messages })).toContain("Notion metadata is pending");
-  expect(f.calls).toEqual([]);
-  metadata.resolve({ records: f.records.map(record => ({ ...record, body: undefined, preparationBinding: undefined,
-    defaultDiscovery: record === f.root })), failures: [] });
-  await search.execute("metadata-ready", { query: "root" }, undefined, undefined, f.ctx);
-  const stale = { ...head, content: head.content + "\n<ntn-skills-discovery status=\"pending\">obsolete state</ntn-skills-discovery>",
-    sections: { skills: local + `<available_skills><skill><name>old-broker-index</name><location>${f.root.path}</location></skill></available_skills>`,
-      "context-broker-notion-catalog": "<ntn-skills-view-catalog>obsolete catalog</ntn-skills-view-catalog>", other: null } };
-  const patch = { role: "system", content: "Additional native instructions", sections: { extra: "Keep the native patch" }, toolsRemoved: [{ name: "obsolete-tool" }] };
-  const original = JSON.stringify([stale, user, patch]);
-  const ready = await f.emit("context_with_system", { messages: [stale, user, patch] }, f.ctx);
-  const actual = JSON.stringify(ready);
-  expect(actual).toContain('name=\\"root\\"');
-  expect(actual).toContain("<name>local-native</name>");
-  expect(actual).not.toContain("old-broker-index");
-  expect(actual).not.toContain("obsolete state");
-  expect(actual).not.toContain("obsolete catalog");
-  expect(actual).not.toContain("Notion metadata is pending");
-  expect(ready).toEqual([expect.objectContaining({ messages: [expect.objectContaining({ toolsAdded: head.toolsAdded,
-    sections: expect.objectContaining({ other: null }) }), expect.objectContaining({ role: "custom", customType: "context-broker-notion-catalog" }), user, patch] })]);
-  expect(JSON.stringify([stale, user, patch])).toBe(original);
-  expect(f.calls).toEqual([]);
-  expect(f.resourceReads).toEqual([]);
-});
-
-test("explicit Notion workflow discovery stays scoped while its default directory is pending", async () => {
-  const f = await fixture(true), metadata = Promise.withResolvers<Awaited<ReturnType<HostSkillOptions["getRecords"]>>>();
-  f.api.getActiveTools = () => ["read", "notion_list", "notion_use", "bash"];
-  const { search } = await f.install(undefined, { getRecords: () => metadata.promise });
-  installSkillGuidance(f.api, { sources: f.sources }, { host: "pi" });
-  const user = { role: "user", content: "Inspect the team's ntn-skills-maintain workflow in this Notion library." };
-  const before = await f.emit("before_agent_start", { prompt: user.content, systemPrompt: "Native instructions" }, f.ctx);
-  const expected = buildCliGuidance({ sources: f.sources }, f.api.getActiveTools());
-  expect(before).toContainEqual({ message: expected });
-  const guidance: AgentMessage = { ...expected, role: "custom" };
-  const messages = [{ role: "system", content: "Native instructions" }, user, guidance];
-  const pending = await catalogProjection(f, messages);
-  expect(pending.catalog).toContain("Notion metadata is pending");
-  expect(sourceMessageText(guidance.content)).toContain("Explicit Notion workflow: read exact ref in chosen source; notion_list there if needed.");
-  expect(sourceMessageText(guidance.content)).toContain("Pending/failed: no builtin fallback.");
-  expect(sourceMessageText(guidance.content)).toContain("Default product maintenance/sync:");
-  expect(sourceMessageText(guidance.content)).not.toContain('"skills","get"');
-  metadata.resolve({ records: [{ ...f.root, name: "ntn-skills-maintain", alias: "ntn-skills-maintain",
-    normalizedName: "ntn-skills-maintain", body: undefined, preparationBinding: undefined, defaultDiscovery: true }], failures: [] });
-  const listed = await search.execute("maintenance-discovery", { query: "ntn-skills-maintain", source: "controlled" }, undefined, undefined, f.ctx);
-  const ready = await catalogProjection(f, messages);
-  expect(ready.catalog).toContain('name="ntn-skills-maintain"');
-  expect(ready.catalog).toContain('source="controlled"');
-  const ref = /location="(sr:C[A-Za-z0-9_-]+)"/.exec(ready.catalog)?.[1];
-  if (!ref) throw new Error("Expected the scoped maintenance candidate's short reference");
-  expect(sourceMessageText(listed.content)).toContain(ref);
-  expect(ready.catalog).not.toContain("metadata is pending");
-  expect(f.calls).toEqual([]);
-  expect(f.persisted).toEqual([]);
-  expect(f.resourceReads).toEqual([]);
-});
-
-async function catalogProjection(f: Awaited<ReturnType<typeof fixture>>, input: AgentMessage[]) {
+async function providerProjection(f: Awaited<ReturnType<typeof fixture>>, input: AgentMessage[]) {
   const outputs = await f.emit("context_with_system", { messages: input }, f.ctx);
   const output = outputs.find(value => value !== null && typeof value === "object" && "messages" in value && Array.isArray(value.messages));
-  if (!output || typeof output !== "object" || !("messages" in output) || !Array.isArray(output.messages)) throw new Error("Expected actual final context projection");
-  const messages: unknown[] = output.messages;
-  const head = messages.find(value => value !== null && typeof value === "object" && "role" in value && value.role === "system");
-  if (!head || typeof head !== "object") throw new Error("Expected the native system message");
-  const catalog = messages.find(value => value && typeof value === "object" && "role" in value && value.role === "custom"
-    && "customType" in value && value.customType === "context-broker-notion-catalog");
-  if (catalog === undefined) return { messages, catalog: "" };
-  if (!catalog || typeof catalog !== "object" || !("content" in catalog) || typeof catalog.content !== "string") throw new Error("Expected generated catalog text");
-  return { messages, catalog: catalog.content };
+  if (!output || typeof output !== "object" || !("messages" in output) || !Array.isArray(output.messages)) throw new Error("Expected final context projection");
+  const messages = output.messages as AgentMessage[];
+  expect(messages.some(message => message.customType === "context-broker-notion-catalog")).toBe(false);
+  return messages;
 }
 
-function projectedToolText(messages: readonly unknown[], id: string): string {
-  const message = messages.find(value => value !== null && typeof value === "object" && "toolCallId" in value && value.toolCallId === id);
-  if (!message || typeof message !== "object" || !("content" in message)) throw new Error("Expected actual projected tool result");
-  if (typeof message.content === "string") return message.content;
-  if (!Array.isArray(message.content) || message.content.length !== 1) throw new Error("Expected one original text part");
-  const part: unknown = message.content[0];
-  if (!part || typeof part !== "object" || !("type" in part) || part.type !== "text" || !("text" in part) || typeof part.text !== "string") throw new Error("Expected actual tool text");
-  return part.text;
-}
-
-test("duplicate default cards cannot remove every complete description", () => {
-  const card = { ref: "sr:C" + "a".repeat(22), source: "controlled", scope, kind: "skill", name: "member", description: "Complete metadata", availability: "available" };
-  const result = projectCatalogDescriptions({ messages: [], defaults: [card, { ...card }], identify: value => JSON.stringify(value) });
-  expect([...result.omittedDefaults]).toEqual([]);
-});
-
-async function dollarCatalogFixture() {
+async function dollarFixture() {
   const f = await fixture(true, false, "pi", scope, true);
-  const { search, host } = await f.install(undefined, { getRecords: async () => ({ records: f.records.map(record => ({
-    ...record, body: undefined, preparationBinding: undefined, defaultDiscovery: true,
-  })), failures: [] }) });
-  await search.execute("dollar-catalog", {}, undefined, undefined, f.ctx);
+  const { host } = await f.install();
   await host.prepareMany([f.root], f.ctx);
   const injection = (record: SkillRecord) => buildInjectedContextMessage(record, record.name, {}, {
     sourceReference: value => host.selectedModelReference(value, f.ctx),
@@ -591,49 +463,58 @@ async function dollarCatalogFixture() {
     head: { role: "system", content: "Native rules" } satisfies AgentMessage };
 }
 
-test("Pi dollar injection reuses an exact canonical card while retaining every source byte and default identity", async () => {
-  const f = await dollarCatalogFixture(), input = [f.head, f.injected, f.requiredInjection], before = JSON.stringify(input);
-  const initial = await catalogProjection(f, [f.head]), projected = await catalogProjection(f, input);
-  expect(initial.catalog).toContain('Controlled member &lt;metadata&gt; &amp; "原文".');
-  expect(projected.catalog).not.toContain('Controlled member &lt;metadata&gt;');
-  expect(projected.catalog).toContain('>Controlled root</card>');
-  expect(projected.catalog).toContain('>Controlled required</card>');
-  expect(projected.catalog.match(/<card\b/g)).toHaveLength(3);
-  const locations = (catalog: string) => [...catalog.matchAll(/\blocation="([^"]*)"/g)].map(match => match[1]);
-  expect(locations(projected.catalog)).toEqual(locations(initial.catalog));
-  expect(projected.messages.slice(2)).toEqual([f.injected, f.requiredInjection]);
+test("Pi preserves its native skill registry and safety prompt without another default catalog", async () => {
+  const f = await fixture(true);
+  await f.install();
+  const native = `<available_skills><skill><name>root</name><description>Native registered description</description><location>${f.root.path}</location></skill></available_skills>`;
+  const head: AgentMessage = { role: "system", content: "Native rules\n<safe-delete-policy>Preserve protections exactly.</safe-delete-policy>",
+    sections: { skills: native }, toolsAdded: [{ name: "read" }] };
+  const user: AgentMessage = { role: "user", content: "Inspect the native directory." };
+  const messages = [head, user], before = JSON.stringify(messages);
+  const projected = await providerProjection(f, messages);
+  expect(projected).toEqual(messages);
+  expect(JSON.stringify(messages)).toBe(before);
+  expect(f.calls).toEqual([]);
+  expect(f.resourceReads).toEqual([]);
+});
+
+test("Pi dollar delivery retains every root and Requires byte without rewriting native metadata", async () => {
+  const f = await dollarFixture(), input = [f.head, f.injected, f.requiredInjection], before = JSON.stringify(input);
+  const projected = await providerProjection(f, input);
+  expect(projected).toEqual(input);
   expect(JSON.stringify(input)).toBe(before);
-  expect(sourceBodyLoaded(input, f.root)).toBe(true);
-  expect(sourceBodyLoaded(input, f.required)).toBe(true);
+  for (const record of [f.root, f.required]) {
+    expect(sourceBodyLoaded(projected, record)).toBe(true);
+    expect(projected.map(message => sourceMessageText(message.content)).join("\n")
+      .split(record.body!.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;"))).toHaveLength(2);
+  }
   expect(f.calls).toEqual(["use"]);
   expect(f.resourceReads).toEqual([]);
 });
 
-test("Pi dollar injection uses the current logical selector without confusing it with the physical page UUID", async () => {
-  const f = await dollarCatalogFixture(), original = f.root.preparationBinding!;
-  const record = original.record, ref = record.ref;
-  const selected: SkillRecord = { ...f.root, ...record, preparationBinding: { ...original, record, ref: withNativeSnapshot(ref, original.snapshot_id) } };
+test("Pi dollar delivery binds the logical selector and rejects a physical page UUID substitute", async () => {
+  const f = await dollarFixture(), original = f.root.preparationBinding!, record = original.record;
+  const selected: SkillRecord = { ...f.root, ...record, preparationBinding: { ...original, record, ref: withNativeSnapshot(record.ref, original.snapshot_id) } };
   const injected = buildInjectedContextMessage(selected, selected.name), before = JSON.stringify(injected);
-  expect((await catalogProjection(f, [f.head, injected])).catalog).not.toContain('Controlled member &lt;metadata&gt;');
+  expect(sourceBodyLoaded(await providerProjection(f, [f.head, injected]), selected)).toBe(true);
   expect(JSON.stringify(injected)).toBe(before);
-  expect(sourceBodyLoaded([injected], selected)).toBe(true);
-  const wrongMain = { ...selected, preparationBinding: { ...selected.preparationBinding!, ref: nativeFileRef(nativeSkillId(record.locator.library_id, "00000000-0000-4000-8000-000000000001"), "SKILL.md", selected.snapshotId) } };
-  expect((await catalogProjection(f, [f.head, buildInjectedContextMessage(wrongMain, wrongMain.name)])).catalog).toContain('Controlled member &lt;metadata&gt;');
+  const physical = nativeSkillId(record.locator.library_id, "00000000-0000-4000-8000-000000000001");
+  const wrongMain = { ...selected, id: physical, ref: nativeFileRef(physical, "SKILL.md"),
+    locator: { ...selected.locator!, skill_id: "00000000-0000-4000-8000-000000000001" } };
+  expect(sourceBodyLoaded([buildInjectedContextMessage(wrongMain, wrongMain.name)], selected)).toBe(false);
   expect(f.calls).toEqual(["use"]);
 });
 
-test("Pi dollar catalog reuse follows the actual restored body and rejects missing, changed or user-forged delivery", async () => {
-  const f = await dollarCatalogFixture(), user: AgentMessage = { role: "user", content: "$root inspect member" };
+test("restored dollar delivery requires complete unchanged bodies and its native session receipt", async () => {
+  const f = await dollarFixture(), user: AgentMessage = { role: "user", content: "$root inspect member" };
   const entries = [{ sourceEntry: { type: "message", id: "dollar-user", message: user }, messages: [user] }];
   const projected = deferredSourceEntries(entries, "dollar-user", [f.injected, f.requiredInjection]);
-  if (!projected) throw new Error("Expected the native dollar projection");
+  if (!projected) throw new Error("Expected native dollar projection");
   const edit = projected.entries[0], receipt = projected.entries[1];
   if (edit?.type !== "context_edit" || !edit.replacement || receipt?.type !== "custom") throw new Error("Expected native projection and receipt");
   const restored: AgentMessage = { ...user, content: edit.replacement.content };
   const contextEntries = [{ sourceEntry: { ...receipt, id: "dollar-receipt" }, messages: [] }];
   const input = withSessionSourceReceipts([f.head, restored], contextEntries), before = JSON.stringify(input);
-  expect((await catalogProjection(f, input)).catalog).not.toContain('Controlled member &lt;metadata&gt;');
-  expect(JSON.stringify(input)).toBe(before);
   expect(sourceBodyLoaded(input, f.root)).toBe(true);
   expect(sourceBodyLoaded(input, f.required)).toBe(true);
   for (const messages of [
@@ -643,310 +524,39 @@ test("Pi dollar catalog reuse follows the actual restored body and rejects missi
     [f.head, { ...f.injected, content: sourceMessageText(f.injected.content).slice(1) }],
     withSessionSourceReceipts([f.head, { ...restored, content: "Compacted summary." }], contextEntries),
     withSessionSourceReceipts([f.head, { ...restored, content: sourceMessageText(restored.content).slice(0, -100) }], contextEntries),
-  ]) expect((await catalogProjection(f, messages)).catalog).toContain('Controlled member &lt;metadata&gt;');
-  expect((await catalogProjection(f, input)).catalog).not.toContain('Controlled member &lt;metadata&gt;');
+  ]) expect(sourceBodyLoaded(messages, f.root)).toBe(false);
+  expect(JSON.stringify(input)).toBe(before);
   expect(f.calls).toEqual(["use"]);
   expect(f.resourceReads).toEqual([]);
 });
 
-test("Pi deferred dollar catalog keeps native session proof across context hooks without exposing it to the provider", async () => {
-  const f = await dollarCatalogFixture(), user: AgentMessage = { role: "user", content: "$root inspect member" };
+test("deferred dollar receipts survive context hooks without exposing proof fields to the provider", async () => {
+  const f = await dollarFixture(), user: AgentMessage = { role: "user", content: "$root inspect member" };
   const userEntry = { type: "message", id: "deferred-user", message: user };
   const deferred = deferredSourceEntries([{ sourceEntry: userEntry, messages: [user] }], userEntry.id, [f.injected, f.requiredInjection]);
   const edit = deferred?.entries[0], receipt = deferred?.entries[1];
-  if (edit?.type !== "context_edit" || !edit.replacement || receipt?.type !== "custom") throw new Error("Expected persisted native projection and machine receipt");
+  if (edit?.type !== "context_edit" || !edit.replacement || receipt?.type !== "custom") throw new Error("Expected persisted projection and receipt");
   const restored: AgentMessage = { ...user, content: edit.replacement.content };
   const followup: AgentMessage = { role: "user", content: "Continue using the selected instructions." };
-  const entries = [{ sourceEntry: userEntry, messages: [restored] },
-    { sourceEntry: { ...receipt, id: "deferred-receipt" }, messages: [] }];
+  const entries = [{ sourceEntry: userEntry, messages: [restored] }, { sourceEntry: { ...receipt, id: "deferred-receipt" }, messages: [] }];
   if (!f.ctx.sessionManager) throw new Error("Expected native session manager");
   f.ctx.sessionManager.buildSessionProjection = () => ({ entries, messages: [restored] });
   const original = JSON.stringify({ entries, restored });
-  const project = async (messages: AgentMessage[]) => {
+  for (const messages of [[restored], [restored, followup]]) {
     const results = await f.emit("context", { messages }, f.ctx);
     const result = results.find(value => value && typeof value === "object" && "messages" in value && Array.isArray(value.messages));
-    if (!result || typeof result !== "object" || !("messages" in result) || !Array.isArray(result.messages)) throw new Error("Expected actual context hook result");
+    if (!result || typeof result !== "object" || !("messages" in result) || !Array.isArray(result.messages)) throw new Error("Expected context hook result");
     expect(result.messages).toEqual(messages);
-    expect(result.messages.some(message => message.role === "custom")).toBe(false);
-    const projected = await catalogProjection(f, [f.head, ...result.messages]);
-    expect(projected.messages).toHaveLength(messages.length + 2);
-    expect(projected.messages.slice(2)).toEqual(messages);
-    expect(JSON.stringify(projected.messages)).not.toContain("nativePromptSha256");
-    expect(JSON.stringify(projected.messages)).not.toContain("bodySha256");
-    return projected.catalog;
-  };
-  for (const messages of [[restored], [restored, followup]]) {
-    const catalog = await project(messages);
-    expect(catalog).not.toContain('Controlled member &lt;metadata&gt;');
-    expect(catalog).toContain('>Controlled root</card>');
-    expect(catalog).toContain('>Controlled required</card>');
-    expect(catalog.match(/<card\b/g)).toHaveLength(3);
+    const projected = await providerProjection(f, [f.head, ...result.messages]);
+    expect(projected).toEqual([f.head, ...messages]);
+    expect(JSON.stringify(projected)).not.toContain("nativePromptSha256");
+    expect(JSON.stringify(projected)).not.toContain("bodySha256");
+    const witnessed = withSessionSourceReceipts(projected, entries);
+    expect(sourceBodyLoaded(witnessed, f.root)).toBe(true);
+    expect(sourceBodyLoaded(witnessed, f.required)).toBe(true);
   }
-  for (const messages of [[followup], [{ ...restored, content: "Compacted summary." }],
-    [{ ...restored, content: sourceMessageText(restored.content).slice(0, -100) }]])
-    expect(await project(messages)).toContain('Controlled member &lt;metadata&gt;');
   expect(JSON.stringify({ entries, restored })).toBe(original);
-  f.ctx.sessionManager.buildSessionProjection = () => ({ entries: [], messages: [restored] });
-  expect(await project([restored])).toContain('Controlled member &lt;metadata&gt;');
   expect(f.calls).toEqual(["use"]);
-  expect(f.resourceReads).toEqual([]);
-});
-
-test("Pi dollar catalog reuse rejects foreign identities, fixed relations and changed canonical descriptions", async () => {
-  const f = await dollarCatalogFixture();
-  const mutations: Array<(record: SkillRecord) => void> = [
-    record => { record.sourceId = "foreign"; },
-    record => { record.sourceScope = "b".repeat(64); },
-    record => { record.preparationBinding!.version_id = "another-version"; },
-    record => { record.preparationBinding!.snapshot_id = "s_" + "b".repeat(64); },
-    record => { record.preparationBinding!.record.id = "skill://other-root?library=1031b73d-3a2f-589c-9bdb-ebb50a7eb063"; },
-    record => { record.preparationDirectory!.candidates = [{ ...record.preparationDirectory!.candidates[0]!, id: "skill://other-member?library=1031b73d-3a2f-589c-9bdb-ebb50a7eb063" }]; },
-    record => { record.preparationDirectory!.candidates = [{ ...record.preparationDirectory!.candidates[0]!, ref: f.member.preparationBinding!.ref }]; },
-    record => { record.preparationDirectory!.candidates = [{ ...record.preparationDirectory!.candidates[0]!, kind: "router" }]; },
-    record => { record.preparationDirectory!.candidates = [{ ...record.preparationDirectory!.candidates[0]!, name: "another-member" }]; },
-    record => { record.preparationDirectory!.candidates = [{ ...record.preparationDirectory!.candidates[0]!, description: "Changed metadata" }]; },
-    record => { record.preparationDirectory!.candidates = [{ ...record.preparationDirectory!.candidates[0]!, availability: "disabled" }]; },
-    record => { record.preparationDirectory = undefined; },
-  ];
-  for (const mutate of mutations) {
-    const changed = structuredClone(f.root); mutate(changed);
-    const message = buildInjectedContextMessage(changed, changed.name);
-    expect((await catalogProjection(f, [f.head, message])).catalog).toContain('Controlled member &lt;metadata&gt;');
-  }
-  expect((await catalogProjection(f, [f.head, f.injected])).catalog).not.toContain('Controlled member &lt;metadata&gt;');
-  expect(f.calls).toEqual(["use"]);
-  expect(f.resourceReads).toEqual([]);
-});
-
-function catalogCards(catalog: string) {
-  const decode = (value: string) => value.replaceAll("&#13;", "\r").replaceAll("&#10;", "\n").replaceAll("&#9;", "\t")
-    .replaceAll("&quot;", '"').replaceAll("&lt;", "<").replaceAll("&gt;", ">").replaceAll("&amp;", "&");
-  const attrs = (raw: string) => Object.fromEntries([...raw.matchAll(/([a-z]+)="([^"]*)"/g)].map(match => [match[1]!, decode(match[2]!)]));
-  return [...catalog.matchAll(/<group\b([^>]*)>([\s\S]*?)<\/group>/g)].flatMap(group => {
-    const header = attrs(group[1] ?? "");
-    return [...(group[2] ?? "").matchAll(/<card\b([^>]*?)\/>|<card\b([^>]*)>([\s\S]*?)<\/card>/g)].map(card => {
-      const self = card[1] !== undefined;
-      const fields = attrs((self ? card[1] : card[2]) ?? "");
-      return { name: fields.name, source: fields.source ?? header.source, location: fields.location,
-        description: self ? undefined : decode(card[3] ?? "") };
-    });
-  });
-}
-
-test("Pi dollar catalog reuse preserves same-name sources, owners and newly observed descriptions", async () => {
-  const f = await fixture(true, false, "pi", scope, true), head: AgentMessage = { role: "system", content: "Native rules" };
-  f.sources.push({ id: "other-source", type: "notion", prefetch: false });
-  const id = "skill://other-member?library=1031b73d-3a2f-589c-9bdb-ebb50a7eb063";
-  const otherOwner = { ...f.member, id, token: "other-owner-member", ref: nativeFileRef(id, "SKILL.md"),
-    locator: { ...f.member.locator!, skill_id: "other-member", page_id: "00000000-0000-4000-8000-000000000004" } };
-  const otherSource = { ...f.member, sourceId: "other-source", token: "other-source-member" };
-  const { search, host } = await f.install(undefined, { getRecords: async () => ({ records: [...f.records, otherOwner, otherSource].map(record => ({
-    ...record, body: undefined, preparationBinding: undefined, defaultDiscovery: true,
-  })), failures: [] }) });
-  await search.execute("dollar-aliases", {}, undefined, undefined, f.ctx);
-  await host.prepareMany([f.root], f.ctx);
-  const injected = buildInjectedContextMessage(f.root, "root");
-  const projected = await catalogProjection(f, [head, injected]);
-  const members = catalogCards(projected.catalog).filter(card => card.name === "member");
-  expect(members).toHaveLength(3);
-  const sameSource = members.filter(card => card.source === "controlled");
-  expect(sameSource).toHaveLength(2);
-  expect(sameSource.filter(card => card.description !== undefined)).toHaveLength(1);
-  expect(members.find(card => card.source === "other-source")?.description).toBeDefined();
-  const before = sourceMessageText(injected.content);
-  f.member.description = "New authoritative member description.";
-  await host.refresh(f.ctx);
-  const refreshed = await catalogProjection(f, [head, injected]);
-  expect(refreshed.catalog).toContain("New authoritative member description.");
-  expect(refreshed.catalog.match(/<\/card>/g)).toHaveLength(5);
-  expect(sourceMessageText(injected.content)).toBe(before);
-  expect(f.calls).toEqual(["use"]);
-  expect(f.resourceReads).toEqual([]);
-});
-
-test("same current ref in two configured sources retains the unwitnessed source description", async () => {
-  const f = await fixture(true), head: AgentMessage = { role: "system", content: "Native rules" };
-  f.sources.push({ id: "other-source", type: "notion", prefetch: false });
-  const alias = { ...f.member, sourceId: "other-source", token: "other-member" };
-  const { search } = await f.install(undefined, { getRecords: async () => ({ records: [...f.records, alias].map(record => ({
-    ...record, body: undefined, preparationBinding: undefined, defaultDiscovery: true,
-  })), failures: [] }) });
-  await search.execute("alias-catalog", {}, undefined, undefined, f.ctx);
-  const read = await nativeRead(f, f.root.ref!, "alias-inspect");
-  const projected = await catalogProjection(f, [head, read]);
-  const cards = catalogCards(projected.catalog);
-  const original = cards.find(card => card.name === "member" && card.source === "controlled");
-  const other = cards.find(card => card.name === "member" && card.source === "other-source");
-  expect(original).toBeDefined(); expect(other).toBeDefined();
-  expect(original?.location).toBe(other?.location);
-  expect(original?.description).toBeUndefined();
-  expect(other?.description).toBe("Controlled member");
-  expect(projected.messages).toContain(read);
-  expect(f.calls).toEqual(["inspect"]);
-});
-
-test("Pi native inspect reuses only its verified generated footer without changing author bytes", async () => {
-  const f = await fixture(true), head: AgentMessage = { role: "system", content: "Native rules" };
-  const { search } = await f.install(undefined, { getRecords: async () => ({ records: f.records.map(record => ({
-    ...record, body: undefined, preparationBinding: undefined, defaultDiscovery: true,
-  })), failures: [] }) });
-  const listed = await search.execute("inspect-list", { query: "member" }, undefined, undefined, f.ctx);
-  const read = await nativeRead(f, f.root.ref!, "inspect-main");
-  const original = JSON.stringify(read), body = sourceMessageText(read.content);
-  const list: AgentMessage = { role: "toolResult", toolName: "notion_list", toolCallId: "inspect-list", content: listed.content, details: listed.details, isError: false };
-  const projected = await catalogProjection(f, [head, list, read]);
-  expect(projected.catalog).not.toContain('>Controlled member</card>');
-  expect(projected.catalog).toContain(">Controlled root</card>");
-  expect(JSON.parse(projectedToolText(projected.messages, "inspect-list")).records[0].description).toBeUndefined();
-  expect(projected.messages).toContain(read);
-  expect(JSON.stringify(read)).toBe(original);
-  expect(body.startsWith(f.root.body!)).toBe(true);
-  expect(sourceBodyLoaded([read], f.root)).toBe(true);
-  expect(sourceBodyLoaded([read], f.required)).toBe(false);
-  const details = read.details;
-  if (!details || typeof details !== "object" || Array.isArray(details) || !("contextBrokerRead" in details)) throw new Error("Missing native read receipt");
-  const proof = details.contextBrokerRead;
-  if (!proof || typeof proof !== "object" || Array.isArray(proof) || !("binding" in proof) || !("identity" in proof)) throw new Error("Missing native identity");
-  const binding = proof.binding;
-  if (!binding || typeof binding !== "object" || Array.isArray(binding) || !("record" in binding)) throw new Error("Missing native binding");
-  const record = binding.record;
-  if (!record || typeof record !== "object" || Array.isArray(record) || !("locator" in record)) throw new Error("Missing native locator");
-  const locator = record.locator;
-  if (!locator || typeof locator !== "object" || Array.isArray(locator)) throw new Error("Missing native locator fields");
-  const identity: unknown = JSON.parse(String(proof.identity));
-  if (!Array.isArray(identity) || identity.length !== 5) throw new Error("Expected full configured source identity");
-  for (const candidate of [
-    { ...read, role: "user" }, { ...read, isError: true }, { ...read, toolCallId: "another-read" },
-    { ...read, content: body.slice(1) }, { ...read, content: body.slice(0, -1) },
-    { ...read, content: body + "\n<skill-directory>extra</skill-directory>" },
-    { ...read, content: [{ type: "text", text: body }, { type: "image", data: "unrelated" }] },
-    { ...read, details: {} },
-    { ...read, details: { ...details, contextBrokerRead: { ...proof, identity: JSON.stringify(["another-source", ...identity.slice(1)]) } } },
-    { ...read, details: { ...details, contextBrokerRead: { ...proof, binding: { ...binding,
-      record: { ...record, locator: { ...locator, library_id: "8b308dab-2daf-5330-922f-812244ff16f9" } } } } } },
-  ]) {
-    expect((await catalogProjection(f, [head, candidate])).catalog).toContain('>Controlled member</card>');
-  }
-  expect((await catalogProjection(f, [head])).catalog).toContain('>Controlled member</card>');
-  expect(f.calls).toEqual(["inspect"]);
-  expect(f.resourceReads).toEqual([]);
-});
-
-test("Pi reuses complete same-request generated card descriptions without changing source delivery", async () => {
-  const f = await fixture(true);
-  f.root.preparationDirectory!.required = [{ id: f.required.id!, ref: f.required.preparationBinding!.ref, kind: "skill",
-    name: f.required.name, description: f.required.description, availability: "available" }];
-  const { search, tool } = await f.install(undefined, { getRecords: async () => ({ records: f.records.map(record => ({
-    ...record, body: undefined, preparationBinding: undefined, defaultDiscovery: true,
-  })), failures: [] }) });
-  const listed = await search.execute("catalog-member", { query: "member" }, undefined, undefined, f.ctx);
-  const used = await tool.execute("catalog-use", { ref: f.root.ref }, undefined, undefined, f.ctx);
-  const list: AgentMessage = { role: "toolResult", toolName: "notion_list", toolCallId: "catalog-member", content: listed.content, details: listed.details, isError: false };
-  const use: AgentMessage = { role: "toolResult", toolName: "notion_use", toolCallId: "catalog-use", content: used.content, details: used.details, isError: false };
-  const local = "<available_skills><skill><name>local-native</name><description>Local description</description><location>/local/SKILL.md</location></skill></available_skills>";
-  const head: AgentMessage = { role: "system", content: "Native rules", sections: { skills: local } };
-  const user: AgentMessage = { role: "user", content: [{ type: "text", text: "Keep authored <skill-directory> tags." }, { type: "image", data: "unchanged-image" }] };
-  const input = [head, user, list, use], before = JSON.stringify(input);
-  const projected = await catalogProjection(f, input);
-  expect(projected.catalog).toContain('name="member"');
-  expect(projected.catalog).not.toContain('>Controlled member</card>');
-  expect(projected.catalog).toContain(">Controlled root</card>");
-  expect(projected.catalog).toContain(">Controlled required</card>");
-  expect(projected.catalog.match(/<card\b/g)).toHaveLength(3);
-  const model = JSON.parse(projectedToolText(projected.messages, "catalog-member"));
-  const expected = JSON.parse(sourceMessageText(list.content));
-  delete expected.records[0].description;
-  expect(model).toEqual(expected);
-  expect(projected.messages).toContain(user);
-  expect(projected.messages).toContain(use);
-  expect(projectedToolText(projected.messages, "catalog-use")).toBe(sourceMessageText(used.content));
-  expect(sourceBodyLoaded([use], f.root)).toBe(true);
-  expect(sourceBodyLoaded([use], f.required)).toBe(true);
-  expect(JSON.stringify(input)).toBe(before);
-  expect(JSON.stringify(projected.messages[0])).toContain(local);
-  const restored = await catalogProjection(f, [head, user, list]);
-  expect(restored.catalog).toContain('>Controlled member</card>');
-  expect(f.calls).toEqual(["use"]);
-  expect(f.resourceReads).toEqual([]);
-});
-
-test("Pi keeps descriptions for incomplete, foreign, fixed and stale generated cards", async () => {
-  const f = await fixture(true), head: AgentMessage = { role: "system", content: "Native rules" };
-  const { tool, search } = await f.install(undefined, { getRecords: async () => ({ records: f.records.map(record => ({
-    ...record, body: undefined, preparationBinding: undefined, defaultDiscovery: true,
-  })), failures: [] }) });
-  await search.execute("catalog-ready", {}, undefined, undefined, f.ctx);
-  const used = await tool.execute("complete", { ref: f.root.ref }, undefined, undefined, f.ctx);
-  const use: AgentMessage = { role: "toolResult", toolName: "notion_use", toolCallId: "complete", content: used.content, details: used.details, isError: false };
-  const proof = preparationDetails(used), projection = proof.projection;
-  if (!projection || typeof projection !== "object" || Array.isArray(projection)) throw new Error("Expected original compiler proof");
-  const invalid: AgentMessage[] = [
-    { ...use, content: "summary of the selected Skill" },
-    { ...use, content: sourceMessageText(use.content).slice(0, -1) },
-    { ...use, content: [] },
-    { ...use, isError: true },
-    { ...use, toolCallId: "another-call" },
-    { ...use, role: "user" },
-    { ...use, details: { contextBrokerPreparation: { ...proof, projection: { ...projection, compiler: "unknown/compiler" } } } },
-  ];
-  for (const candidate of invalid) {
-    const before = JSON.stringify(candidate), projected = await catalogProjection(f, [head, candidate]);
-    expect(projected.catalog).toContain('>Controlled member</card>');
-    expect(projected.messages).toContain(candidate);
-    expect(JSON.stringify(candidate)).toBe(before);
-  }
-  const foreign = await fixture(true, false, "pi", "b".repeat(64));
-  const other = await foreign.install();
-  const foreignUse = await other.tool.execute("foreign", { ref: foreign.root.ref }, undefined, undefined, foreign.ctx);
-  f.session.entries.push(...foreign.session.entries);
-  expect((await catalogProjection(f, [head, { role: "toolResult", toolName: "notion_use", toolCallId: "foreign",
-    content: foreignUse.content, details: foreignUse.details, isError: false }])).catalog).toContain('>Controlled member</card>');
-  f.root.preparationDirectory!.candidates[0]!.description = "A different metadata observation";
-  const changed = await tool.execute("metadata-changed", { ref: f.root.ref }, undefined, undefined, f.ctx);
-  expect((await catalogProjection(f, [head, { role: "toolResult", toolName: "notion_use", toolCallId: "metadata-changed",
-    content: changed.content, details: changed.details, isError: false }])).catalog).toContain('>Controlled member</card>');
-  f.root.preparationDirectory!.candidates[0]!.description = f.member.description;
-  f.root.preparationDirectory!.candidates[0]!.ref = withNativeSnapshot(f.member.ref, "s_" + hash("historical-member"));
-  const fixed = await tool.execute("fixed-candidate", { ref: f.root.ref }, undefined, undefined, f.ctx);
-  expect((await catalogProjection(f, [head, { role: "toolResult", toolName: "notion_use", toolCallId: "fixed-candidate",
-    content: fixed.content, details: fixed.details, isError: false }])).catalog).toContain('>Controlled member</card>');
-  f.session.entries = [];
-  expect((await catalogProjection(f, [head, use])).catalog).toContain('>Controlled member</card>');
-  expect(f.calls).toEqual(["use", "use", "use"]);
-  expect(f.resourceReads).toEqual([]);
-});
-
-test("Pi discovery description reuse requires exact visible metadata and restores after its complete card leaves context", async () => {
-  const f = await fixture(true), head: AgentMessage = { role: "system", content: "Native rules" };
-  f.api.getActiveTools = () => ["read", "notion_list", "notion_use"];
-  const { search } = await f.install();
-  const one = await search.execute("first-metadata", { query: "member" }, undefined, undefined, f.ctx);
-  const two = await search.execute("second-metadata", { query: "member" }, undefined, undefined, f.ctx);
-  const first: AgentMessage = { role: "toolResult", toolName: "notion_list", toolCallId: "first-metadata", content: one.content, details: one.details, isError: false };
-  const second: AgentMessage = { role: "toolResult", toolName: "notion_list", toolCallId: "second-metadata", content: two.content, details: two.details, isError: false };
-  const original = JSON.stringify([first, second]);
-  const projected = await catalogProjection(f, [head, first, second]);
-  expect(projected.messages).toContain(first);
-  expect(JSON.parse(projectedToolText(projected.messages, "second-metadata")).records[0].description).toBeUndefined();
-  expect(JSON.stringify([first, second])).toBe(original);
-  const restored = await catalogProjection(f, [head, second]);
-  expect(projectedToolText(restored.messages, "second-metadata")).toBe(sourceMessageText(second.content));
-  for (const invalid of [
-    { ...first, role: "user" }, { ...first, content: "Summary: Controlled member" }, { ...first, isError: true },
-    { ...first, details: {} }, { ...first, content: [] },
-  ]) {
-    const result = await catalogProjection(f, [head, invalid, second]);
-    expect(projectedToolText(result.messages, "second-metadata")).toBe(sourceMessageText(second.content));
-  }
-  for (const change of [{ source: "other-source" }, { scope: "b".repeat(64) }, { description: "different metadata" }]) {
-    const details = JSON.parse(JSON.stringify(one.details));
-    Object.assign(details.records[0], change);
-    const model = { ...details, records: details.records.map(({ id: _id, scope: _scope, ...record }: Record<string, unknown>) => record) };
-    const invalid: AgentMessage = { ...first, content: JSON.stringify(model), details };
-    const result = await catalogProjection(f, [head, invalid, second]);
-    expect(projectedToolText(result.messages, "second-metadata")).toBe(sourceMessageText(second.content));
-  }
-  expect(f.calls).toEqual([]);
   expect(f.resourceReads).toEqual([]);
 });
 
@@ -1050,7 +660,7 @@ test(`Pi dollar context keeps its ${accepted ? "loaded" : "ready"} transcript en
     expect(output.messages.some(message => message.customType === ACTIVATION_MESSAGE)).toBe(false);
     const count = f.session.entries.length;
     operation.abort();
-    await f.emit("agent_end", {}, f.ctx);
+    await f.emit("agent_settled", {}, f.ctx);
     expect(rendered()).toBe(expected);
     await f.emit("after_provider_response", { status: 200 }, f.ctx);
     expect(rendered()).toBe(expected);
@@ -1059,7 +669,7 @@ test(`Pi dollar context keeps its ${accepted ? "loaded" : "ready"} transcript en
     expect(f.persisted).toEqual(accepted ? ["extend"] : []);
   } finally {
     release.resolve(); await pending?.catch(() => undefined);
-    await f.emit("agent_end", {}, f.ctx); await f.emit("session_shutdown", {}, f.ctx);
+    await f.emit("agent_settled", {}, f.ctx); await f.emit("session_shutdown", {}, f.ctx);
   }
 });
 
@@ -1427,7 +1037,7 @@ test("an explicit B list returns a usable scoped candidate without changing the 
   expect(defaults.records.map((record: { source: string }) => record.source)).toEqual(["controlled"]);
   delay = true;
   const retired = search.execute("retired-b", { source: "library-b", query: "member", refresh: true }, undefined, undefined, a.ctx).catch(error => error);
-  await entered.promise; host.invalidate(); release.resolve();
+  await entered.promise; await host.refresh(a.ctx); release.resolve();
   expect(await retired).toMatchObject({ code: "SOURCE_ACTIVATION_CANCELLED" });
   await expect(tool.execute("unpublished-b", { ref: b.member.ref }, undefined, undefined, a.ctx)).rejects.toMatchObject({ code: "SOURCE_REFERENCE_MISSING" });
   expect(a.calls).toEqual(["use"]);
@@ -1498,7 +1108,7 @@ test("full-owner lookup cannot publish after cancellation, session replacement o
     expect(await Promise.race([started.promise.then(() => "started"), pending])).toBe("started");
     if (change === "cancel") controller.abort();
     else if (change === "session") b.session.id = "another-session";
-    else host.invalidate();
+    else await host.refresh(b.ctx);
     finish.resolve({ ref: a.root.ref!, record: a.root });
     expect(await pending).toMatchObject({ error: { code: "SOURCE_ACTIVATION_CANCELLED" } });
     expect(b.calls).toEqual([]); expect(b.persisted).toEqual([]);
@@ -1692,7 +1302,7 @@ test("short-ref directory projection preserves older pins, non-main references a
 
 test("registered search to prepare to native read keeps one scope/version and exports fixed canonical resources", async () => {
   const f = await fixture(true, true), { search, tool, graphTool, host } = await f.install();
-  expect(await realpath(f.root.path)).not.toBe(f.root.path);
+  expect(await realpath(f.root.path)).toBe(f.root.path);
   const known = JSON.parse(sourceMessageText((await search.execute("search-root", { query: "root" }, undefined, undefined, f.ctx)).content));
   const candidate = known.records[0].ref;
   expect(candidate).toMatch(/^sr:C[A-Za-z0-9_-]{22}$/);
@@ -1821,7 +1431,7 @@ async function auditFixture() {
     state.metadataCalls++;
     return { records: f.records.map(record => ({ ...record, body: undefined, preparationBinding: undefined,
       enabled: record === f.root ? state.enabled : true, defaultDiscovery: record === f.root, currentObservation: { origin: "remote", validatedAt: Date.now(), validUntil: Date.now() + 60_000 } })),
-      failures: [], lists: [{ sourceId: "controlled", policy: "default", exhaustive: true }] };
+      failures: [], lists: [{ sourceId: "controlled", policy: "max_age", exhaustive: true, validatedAt: new Date().toISOString(), ageMs: 0, maxAgeMs: 60_000, stale: false }] };
   } });
   await h.host.refresh(f.ctx);
   const list = async (input: Record<string, unknown> = { query: "root" }) => {
@@ -1844,11 +1454,39 @@ test("control: known disabled current read is corrected and a successful exact r
   expect((await f.list()).records[0].availability).toBe("available");
 });
 
-test("F1: explicit successful metadata refresh supersedes an older disabled observation", async () => {
+test("F1: explicit successful metadata refresh supersedes an older disabled observation without replacing local V", async () => {
   const f = await auditFixture();await f.disableRead();f.state.enabled = true;
-  const before = f.state.metadataCalls;f.host.invalidate();await f.host.refresh(f.ctx);
+  const catalog = fixtureCatalog(f.ctx), before = f.state.metadataCalls;
+  const listed = await f.list({ refresh: true });
   expect(f.state.metadataCalls).toBe(before + 1);
-  expect((await f.list()).records[0].availability).toBe("available");
+  expect(listed.records[0].availability).toBe("available");
+  expect(fixtureCatalog(f.ctx)).toBe(catalog);
+});
+
+test("an older explicit catalog reply cannot clear a newer read refusal or replace local V", async () => {
+  const f = await fixture(true), entered = Promise.withResolvers<void>(), release = Promise.withResolvers<void>();
+  let hold = false, denied = false;
+  const { host, search } = await f.install(async purpose => {
+    if (denied) throw exactDenial(f.root);
+    return [f.graph(purpose)];
+  }, { getRecords: async (_ctx, _signal, _refresh, sourceId) => {
+    if (hold && sourceId) { entered.resolve(); await release.promise; }
+    const validatedAt = Date.now();
+    return { records: f.records.map(record => ({ ...record, enabled: true, body: undefined, preparationBinding: undefined,
+      currentObservation: { origin: "remote" as const, validatedAt, validUntil: validatedAt + 60_000 } })), failures: [] };
+  } });
+  const catalog = fixtureCatalog(f.ctx);
+  hold = true;
+  const listing = search.execute("older-explicit-refresh", { query: "root", refresh: true }, undefined, undefined, f.ctx);
+  try {
+    await entered.promise;
+    denied = true;
+    await expect(host.activate(f.root, f.ctx)).rejects.toMatchObject({ code: "CONTENT_DISABLED" });
+    release.resolve();
+    const result = JSON.parse(sourceMessageText((await listing).content));
+    expect(result.records[0].availability).toBe("disabled");
+    expect(fixtureCatalog(f.ctx)).toBe(catalog);
+  } finally { release.resolve(); await listing; await f.emit("session_shutdown", {}, f.ctx); }
 });
 
 test("F2: a direct notion_use denial updates the same current availability as read", async () => {
@@ -1872,10 +1510,27 @@ test("F4: a newly started session does not inherit a previous session's contradi
 });
 
 test("F5: changed advertised availability invalidates an earlier pagination cursor", async () => {
-  const f = await auditFixture();const first = await f.list({ limit: 1 });
-  expect(first.has_more).toBe(true);expect(typeof first.next_cursor).toBe("string");
-  await f.disableRead();
-  await expect(f.list({ limit: 1, cursor: first.next_cursor })).rejects.toMatchObject({ code: "CATALOG_CURSOR_INVALID" });
+  const f = await fixture(true), validatedAt = Date.now();
+  let denied = false;
+  const cached = f.records.map(record => ({ ...record, enabled: true, body: undefined, preparationBinding: undefined,
+    currentObservation: { origin: "cache" as const, validatedAt, validUntil: validatedAt + 60_000 } }));
+  const { host, search } = await f.install(async purpose => {
+    if (denied) throw exactDenial(f.root);
+    return [f.graph(purpose)];
+  }, { getRecords: async () => ({ records: cached, failures: [],
+    lists: [{ sourceId: "controlled", policy: "max_age", exhaustive: true, validatedAt: new Date(validatedAt).toISOString(), ageMs: 0, maxAgeMs: 60_000, stale: false }] }) });
+  const list = async (input: Record<string, unknown>) => JSON.parse(sourceMessageText((await search.execute("cursor", input, undefined, undefined, f.ctx)).content));
+  try {
+    const first = await list({ limit: 1 });
+    expect(first.has_more).toBe(true); expect(typeof first.next_cursor).toBe("string");
+    denied = true;
+    await expect(host.activate(f.root, f.ctx)).rejects.toMatchObject({ code: "CONTENT_DISABLED" });
+    const changed = await list({ limit: 1 });
+    expect(cached[0]!.enabled).toBe(true);
+    expect(changed.records[0].availability).toBe("disabled");
+    expect(changed.next_cursor).not.toBe(first.next_cursor);
+    await expect(list({ limit: 1, cursor: first.next_cursor })).rejects.toMatchObject({ code: "CATALOG_CURSOR_INVALID" });
+  } finally { await f.emit("session_shutdown", {}, f.ctx); }
 });
 
 
@@ -1898,70 +1553,66 @@ test("F7: a late older denial cannot overwrite a newer successful current read",
 });
 
 
-test("F6: list expiry is reached without an editor, warm access does not renew it and concurrent readers coalesce", async () => {
-  const f = await fixture(true);let calls = 0;let description = "before-edit";
-  const start = Date.now();setSystemTime(start);
-  try {
-    const h = await f.install(undefined, { getRecords: async () => {
-      calls++;const validatedAt = Date.now();
-      return { records: f.records.map(record => ({ ...record, description, body: undefined, preparationBinding: undefined,
-        currentObservation: { origin: "remote", validatedAt, validUntil: validatedAt + 1000 }, defaultDiscovery: true })), failures: [],
-        lists: [{ sourceId: "controlled", policy: "default", exhaustive: true, validatedAt: new Date(validatedAt).toISOString(), ageMs: 0, maxAgeMs: 1000, stale: false }] };
-    } });
-    await h.host.refresh(f.ctx);const before = calls;
-    const list = () => h.search.execute("ttl-list", {}, undefined, undefined, f.ctx);
-    description = "after-edit";setSystemTime(start + 999);
-    expect(JSON.stringify(await list())).toContain("before-edit");expect(calls).toBe(before);
-    setSystemTime(start + 1000);
-    const next = await Promise.all([list(),list(),list()]);
-    expect(next.every(result => JSON.stringify(result).includes("after-edit"))).toBe(true);
-    expect(calls).toBe(before + 1);expect(f.calls).toEqual([]);expect(f.resourceReads).toEqual([]);
-    setSystemTime(start + 1999);await list();expect(calls).toBe(before + 1);
-    setSystemTime(start + 2000);await list();expect(calls).toBe(before + 2);
-  } finally { setSystemTime(); }
+test("explicit list preserves service freshness and each caller keeps its own result", async () => {
+  const f = await fixture(true); let calls = 0; let description = "before-edit";
+  const h = await f.install(undefined, { getRecords: async (_ctx, _signal, _refresh, sourceId) => {
+    if (sourceId) calls++;
+    const validatedAt = Date.now();
+    return { records: f.records.map(record => ({ ...record, description, body: undefined, preparationBinding: undefined })), failures: [],
+      lists: [{ sourceId: "controlled", policy: "max_age", exhaustive: true, validatedAt: new Date(validatedAt).toISOString(), ageMs: 0, maxAgeMs: 1000, stale: false }] };
+  } });
+  const list = () => h.search.execute("explicit-list", {}, undefined, undefined, f.ctx);
+  expect(JSON.stringify(await list())).toContain("before-edit");
+  description = "after-edit";
+  const next = await Promise.all([list(), list(), list()]);
+  expect(next.every(result => JSON.stringify(result).includes("after-edit"))).toBe(true);
+  expect(calls).toBe(4);
+  for (const result of next) expect(JSON.parse(sourceMessageText(result.content)).freshness.sources)
+    .toEqual([expect.objectContaining({ source: "controlled", policy: "max_age", max_age_ms: 1000, stale: false })]);
+  expect(f.calls).toEqual([]); expect(f.resourceReads).toEqual([]);
 });
 
-test("explicit metadata refresh supersedes a blocked cached request and coalesces callers without waiting for retired work", async () => {
+test("local catalog and explicit refresh have independent owners and cancelled late discovery cannot publish", async () => {
   const f = await fixture();
-  const old = Promise.withResolvers<void>(), force = Promise.withResolvers<void>();
-  const normalStarted = Promise.withResolvers<void>(), forceStarted = Promise.withResolvers<void>();
-  let blockNormal = false, forceCalls = 0;
+  const localHeld = Promise.withResolvers<void>(), remoteHeld = Promise.withResolvers<void>();
+  const localStarted = Promise.withResolvers<void>(), remoteStarted = Promise.withResolvers<void>();
+  let holdLocal = false, holdRemote = false, remoteCalls = 0;
   const data = (description: string) => ({ records: f.records.map(record => ({ ...record, description, body: undefined, preparationBinding: undefined })), failures: [] });
-  const h = await f.install(undefined, { getRecords: async (_ctx, _signal, refreshSourceIds) => {
-    if (refreshSourceIds?.length) {
-      expect(refreshSourceIds).toEqual(["controlled"]); forceCalls++; forceStarted.resolve(); await force.promise;
-      return data("current metadata");
+  const h = await f.install(undefined, { getRecords: async (_ctx, _signal, refreshSourceIds, sourceId) => {
+    if (sourceId) {
+      remoteCalls++;
+      if (refreshSourceIds?.length) { expect(refreshSourceIds).toEqual(["controlled"]); return data("fresh explicit metadata"); }
+      if (holdRemote) { remoteStarted.resolve(); await remoteHeld.promise; return data("late explicit metadata"); }
+      return data("ordinary explicit metadata");
     }
-    if (blockNormal) { normalStarted.resolve(); await old.promise; return data("retired metadata"); }
-    return data("original metadata");
+    if (holdLocal) { localStarted.resolve(); await localHeld.promise; return data("local admitted metadata"); }
+    return data("original local metadata");
   } });
-  await h.host.refresh(f.ctx);
-  blockNormal = true;
-  const retired = h.host.refresh(f.ctx);
-  await normalStarted.promise;
-  const cancelled = new AbortController();
-  const cancelledRead = h.search.execute("cancelled-waiter", {}, cancelled.signal, undefined, f.ctx).catch(error => error);
-  const ordinary = h.search.execute("ordinary-waiter", {}, undefined, undefined, f.ctx);
-  const forced = h.search.execute("force-a", { refresh: true }, undefined, undefined, f.ctx);
-  await forceStarted.promise;
-  const joined = h.search.execute("force-b", { source: "controlled", refresh: true }, undefined, undefined, f.ctx);
-  cancelled.abort();
-  expect(await cancelledRead).toMatchObject({ code: "SOURCE_ACTIVATION_CANCELLED" });
-  force.resolve();
-  let timeout: ReturnType<typeof setTimeout> | undefined;
-  try {
-    const current = await Promise.race([Promise.all([ordinary, forced, joined]), new Promise<never>((_resolve, reject) => {
-      timeout = setTimeout(() => reject(new Error("Current discovery waited for a retired producer")), 1000);
-    })]);
-    expect(current.every(result => JSON.stringify(result).includes("current metadata"))).toBe(true);
-    expect(forceCalls).toBe(1);
-  } finally { clearTimeout(timeout); old.resolve(); await retired; }
-  expect(JSON.stringify(await h.search.execute("after-retired", {}, undefined, undefined, f.ctx))).toContain("current metadata");
+  holdLocal = true;
+  const local = h.host.refresh(f.ctx);
+  await localStarted.promise;
+  const ordinary = await h.search.execute("independent-ordinary", {}, undefined, undefined, f.ctx);
+  expect(JSON.stringify(ordinary)).toContain("ordinary explicit metadata");
+  const forced = await Promise.all([
+    h.search.execute("force-a", { refresh: true }, undefined, undefined, f.ctx),
+    h.search.execute("force-b", { source: "controlled", refresh: true }, undefined, undefined, f.ctx),
+  ]);
+  expect(forced.every(result => JSON.stringify(result).includes("fresh explicit metadata"))).toBe(true);
+  holdRemote = true;
+  const controller = new AbortController();
+  const stalled = h.search.execute("stalled", {}, controller.signal, undefined, f.ctx).catch(error => error);
+  await remoteStarted.promise;
+  controller.abort();
+  expect(await stalled).toMatchObject({ code: "SOURCE_ACTIVATION_CANCELLED" });
+  expect(remoteCalls).toBe(4);
+  localHeld.resolve(); await local;
+  remoteHeld.resolve(); await new Promise(resolve => setImmediate(resolve));
+  expect(fixtureCatalog(f.ctx).records).toEqual([]);
   expect(f.calls).toEqual([]); expect(f.persisted).toEqual([]); expect(f.resourceReads).toEqual([]);
 });
 
-test("explicit refresh unions overlapping source requests and a later session fences their publication", async () => {
-  const f = await fixture(); f.sources.push({ id: "other", type: "notion", prefetch: false });
+test("explicit refresh isolates source requests and a later session fences their publication", async () => {
+  const f = await fixture(); f.sources.push({ id: "other", type: "notion" });
   const pending = Promise.withResolvers<void>();
   const requests: Array<{ sources: readonly string[]; signal: AbortSignal | undefined }> = [];
   let description = "initial";
@@ -1972,8 +1623,8 @@ test("explicit refresh unions overlapping source requests and a later session fe
   await h.host.refresh(f.ctx);
   const first = h.search.execute("one-source", { source: "controlled", refresh: true }, undefined, undefined, f.ctx).catch(error => error);
   const second = h.search.execute("second-source", { source: "other", refresh: true }, undefined, undefined, f.ctx).catch(error => error);
-  expect(requests.map(request => request.sources)).toEqual([["controlled"], ["controlled", "other"]]);
-  expect(requests[0]!.signal?.aborted).toBe(true);
+  expect(requests.map(request => request.sources)).toEqual([["controlled"], ["other"]]);
+  expect(requests[0]!.signal?.aborted).toBe(false);
   await f.emit("session_before_switch", {}, f.ctx);
   description = "new session metadata";
   await f.emit("session_start", {}, f.ctx);
@@ -1983,17 +1634,28 @@ test("explicit refresh unions overlapping source requests and a later session fe
   expect(f.calls).toEqual([]); expect(f.persisted).toEqual([]);
 });
 
-test("fresh metadata without a body is not affected by Default Context outside an explicit View filter", async () => {
-  for (const enabled of [true,false]) for (const defaultContext of [true,false]) {
-    const f = await fixture(true);const {host,search} = await f.install(undefined,{getRecords:async()=>({
-      records:[{...f.root,body:undefined,preparationBinding:undefined,enabled,default_context:defaultContext,defaultDiscovery:true}],failures:[],
-    })});await host.refresh(f.ctx);
-    const result = await search.execute("flag-combination",{},undefined,undefined,f.ctx);
-    expect(JSON.stringify(result)).toContain(enabled?'"availability":"available"':'"availability":"disabled"');
-    const projection = JSON.stringify(await f.emit("context_with_system",{messages:[{role:"system",content:"Keep native policies"},{role:"user",content:"Show metadata only"}]},f.ctx));
-    expect(projection.includes('name=\\"root\\"')).toBe(enabled);
-    expect(f.calls).toEqual([]);expect(f.resourceReads).toEqual([]);
+test("explicit metadata retains non-Default records while native registration follows Default eligibility", async () => {
+  for (const enabled of [true, false]) for (const defaultContext of [true, false]) {
+    const f = await fixture(true);
+    const { search } = await f.install(undefined, { getRecords: async () => ({
+      records: [{ ...f.root, body: undefined, preparationBinding: undefined, enabled,
+        default_context: defaultContext, defaultDiscovery: defaultContext }], failures: [],
+    }) });
+    const result = await search.execute("flag-combination", {}, undefined, undefined, f.ctx);
+    expect(JSON.stringify(result)).toContain(enabled ? '"availability":"available"' : '"availability":"disabled"');
+    expect(fixtureCatalog(f.ctx).records.some(record => record.id === f.root.id)).toBe(enabled && defaultContext);
+    expect(f.calls).toEqual([]); expect(f.resourceReads).toEqual([]);
   }
+});
+
+test("native registration includes an installed Default Router and excludes its support-only Requires", async () => {
+  const f = await fixture(true);
+  const router = { ...f.root, kind: "router" as const, defaultDiscovery: true, default_context: true };
+  await f.install(undefined, { getRecords: async () => ({ records: [router,
+    { ...f.required, defaultDiscovery: false, default_context: false }], failures: [] }) });
+  expect(fixtureCatalog(f.ctx).records.map(record => [record.id, record.kind, record.path]))
+    .toEqual([[router.id, "router", router.local!.entry_path]]);
+  expect(f.calls).toEqual([]);
 });
 
 test("dependency denial changes only the exact child; unproven or foreign failures do not guess root availability", async () => {
@@ -2101,7 +1763,7 @@ test("current effects reject old retention receipts, extra fields and incomplete
 
 test("two current source scopes do not turn an ambiguous canonical ref into a Required role conflict", async () => {
   const f = await fixture(true);
-  f.sources.push({ id: "other-source", type: "notion", prefetch: false });
+  f.sources.push({ id: "other-source", type: "notion" });
   const other = { ...f.required, sourceId: "other-source", sourceScope: "b".repeat(64), token: "other-required" };
   persistSessionSelection(f.api, f.ctx, [f.graph("use")], "extend");
   const before = sessionSelection(f.ctx), entries = f.session.entries.length;
@@ -2118,7 +1780,7 @@ test("two current source scopes do not turn an ambiguous canonical ref into a Re
 
 test("a unique resolved owner in multiple current scopes still rejects promotion before preparation", async () => {
   const f = await fixture(true);
-  f.sources.push({ id: "other-source", type: "notion", prefetch: false });
+  f.sources.push({ id: "other-source", type: "notion" });
   const other = { ...f.member, sourceId: "other-source", sourceScope: "b".repeat(64), token: "other-member" };
   persistSessionSelection(f.api, f.ctx, [f.graph("use")], "extend");
   const before = sessionSelection(f.ctx);
@@ -2136,7 +1798,7 @@ for (const code of ["AUTH_REQUIRED", "ACCESS_DENIED"] as const) for (const bound
 test(code + " does not taint tracked inspection content in another " + boundary, async () => {
   const f = await fixture(true), other = await fixture(true, false, "pi", boundary === "scope" ? "b".repeat(64) : scope);
   const sourceId = boundary === "source" ? "other-source" : "controlled";
-  if (boundary === "source") f.sources.push({ id: sourceId, type: "notion", prefetch: false });
+  if (boundary === "source") f.sources.push({ id: sourceId, type: "notion" });
   for (const record of other.records) record.sourceId = sourceId;
   let showingOther = true, deny = false;
   const { host } = await f.install(async purpose => {
@@ -2267,11 +1929,10 @@ test(`a fresh verified ${acquisition} recovers after a Pi preparation failure wi
       expect(JSON.stringify(await context([user, old, fresh]))).not.toContain("Exact root");
       expect(confirmations).toBe(1);
     }
-  } finally { await f.emit("agent_end", {}, f.ctx); await f.emit("session_shutdown", {}, f.ctx); }
+  } finally { await f.emit("agent_settled", {}, f.ctx); await f.emit("session_shutdown", {}, f.ctx); }
 });
 
-for (const suspended of ["print metadata", "active restoration"] as const)
-test(`the whole Pi context deadline bounds a suspended ${suspended} producer without cancelling the user`, async () => {
+test("the whole Pi context deadline bounds suspended active restoration without cancelling the user", async () => {
   const f = await fixture(true), operation = new AbortController();
   const entered = Promise.withResolvers<void>(), finish = Promise.withResolvers<void>(), completed = Promise.withResolvers<void>();
   const notices: Array<{ text: string; level?: string }> = [];
@@ -2280,24 +1941,18 @@ test(`the whole Pi context deadline bounds a suspended ${suspended} producer wit
   const text = "$root explain my question and this attached image.";
   const user: AgentMessage = { role: "user", content: [{ type: "text", text }, image] };
   const messages = [user], original = JSON.stringify(messages);
-  f.ctx.mode = suspended === "print metadata" ? "print" : "rpc";
+  f.ctx.mode = "rpc";
   f.ctx.signal = operation.signal;
   f.ctx.model = { api: "openai-completions", baseUrl: "http://127.0.0.1:8989/v1" };
   f.ctx.abort = () => { aborts++; operation.abort(); };
   f.ctx.ui = { notify(text, level) { notices.push({ text, level }); } };
   const h = await f.install(undefined, {
-    ...(suspended === "print metadata" ? { getRecords: async () => {
-      entered.resolve();
-      // This producer deliberately ignores cancellation and remains unresolved
-      // until after the host deadline has already allowed the user to continue.
-      await finish.promise; completed.resolve();
-      return { records: f.records.map(record => ({ ...record, body: undefined, preparationBinding: undefined })), failures: [] };
-    } } : { restoreActive: async (current: AgentMessage[], _ctx: ExtensionContext, signal: AbortSignal) => {
+    restoreActive: async (current: AgentMessage[], _ctx: ExtensionContext, signal: AbortSignal) => {
       restorationSignal = signal; entered.resolve();
       await finish.promise; completed.resolve();
       return { messages: current, restored: [{ customType: "context-broker", content: f.root.body!, display: false,
         details: { records: [sourceDeliveryReceipt(f.root, f.root.body!)] } }], notices: [] };
-    } }),
+    },
     buildPreparedPrompt: async (_text, _ctx, _signal, records = []) => {
       const content = records.map(record => record.body!).join("\n\n");
       return { customType: "context-broker", content, display: false,
@@ -2305,7 +1960,6 @@ test(`the whole Pi context deadline bounds a suspended ${suspended} producer wit
     },
     confirmDelivery() { confirmations++; },
   });
-  if (suspended === "active restoration") await h.host.refresh(f.ctx);
   const nativeTimeout = globalThis.setTimeout, deadlines: number[] = [];
   const timeout = spyOn(globalThis, "setTimeout").mockImplementation((callback, delay, ...args) => {
     if (delay === 60_000) deadlines.push(delay);
@@ -2327,8 +1981,8 @@ test(`the whole Pi context deadline bounds a suspended ${suspended} producer wit
     expect(JSON.stringify(output)).not.toContain("Exact root"); expect(JSON.stringify(output)).not.toContain("Exact required");
     expect(notices.some(notice => notice.level === "warning" && notice.text.includes("SOURCE_PREPARATION_TIMEOUT"))).toBe(true);
     expect(operation.signal.aborted).toBe(false); expect(aborts).toBe(0);
-    expect(f.calls).toEqual(suspended === "print metadata" ? [] : ["use"]);
-    if (suspended === "active restoration") expect(restorationSignal?.aborted).toBe(true);
+    expect(f.calls).toEqual(["use"]);
+    expect(restorationSignal?.aborted).toBe(true);
     const providerUser = { role: "user", content: [{ type: "text", text },
       { type: "image_url", image_url: { url: `data:${image.mimeType};base64,${image.data}` } }] };
     const payload = { messages: [providerUser, ...output.messages.filter(message => message.role !== "user")
@@ -2353,6 +2007,63 @@ test(`the whole Pi context deadline bounds a suspended ${suspended} producer wit
   } finally {
     finish.resolve(); await pending?.catch(() => undefined);
     timeout.mockRestore();
-    await f.emit("agent_end", {}, f.ctx); await f.emit("session_shutdown", {}, f.ctx);
+    await f.emit("agent_settled", {}, f.ctx); await f.emit("session_shutdown", {}, f.ctx);
   }
+});
+
+
+test("local catalog leases commit only for a matching accepted input and release a superseded observation", async () => {
+  const f = await fixture(true), held = Promise.withResolvers<void>(), entered = Promise.withResolvers<void>();
+  const transitions: string[] = [];
+  let observations = 0, holdNext = false;
+  const { host } = await f.install(undefined, { getRecords: async () => {
+    const id = ++observations;
+    const localLeases = [{ expiresAt: Date.now() + 60_000,
+      commit: async () => { transitions.push("commit:" + id); },
+      release: async () => { transitions.push("release:" + id); } }];
+    if (holdNext) { holdNext = false; entered.resolve(); await held.promise; }
+    return { records: f.records, failures: [], localLeases };
+  } });
+  expect(observations).toBe(1); expect(transitions).toEqual([]);
+  holdNext = true;
+  const retired = host.refresh(f.ctx);
+  await entered.promise;
+  await host.refresh(f.ctx);
+  expect(transitions).toEqual(["release:1"]);
+  held.resolve(); await retired;
+  expect(transitions).toEqual(["release:1", "release:2"]);
+  await f.emit("before_agent_start", { prompt: "unrelated bootstrap" }, f.ctx);
+  expect(transitions.some(value => value.startsWith("commit:"))).toBe(false);
+  const prompt = "$root accept this local view";
+  await f.emit("input", { source: "rpc", text: prompt }, f.ctx);
+  expect(transitions.some(value => value.startsWith("commit:"))).toBe(false);
+  await f.emit("before_agent_start", { prompt: "unrelated bootstrap after input acceptance" }, f.ctx);
+  expect(transitions.some(value => value.startsWith("commit:"))).toBe(false);
+  await f.emit("before_agent_start", { prompt }, f.ctx);
+  expect(transitions.filter(value => value.startsWith("commit:"))).toEqual(["commit:4"]);
+  await f.emit("session_shutdown", {}, f.ctx);
+  expect(transitions).toContain("release:4");
+});
+
+test("an expired local catalog lease aborts before source delivery and never acquires a committed reference", async () => {
+  const f = await fixture(true), controller = new AbortController();
+  let commits = 0, releases = 0, aborts = 0;
+  f.ctx.signal = controller.signal;
+  f.ctx.abort = () => { aborts++; controller.abort(); };
+  await f.install(undefined, { getRecords: async () => ({ records: f.records, failures: [],
+    localLeases: [{ expiresAt: Date.now() - 1,
+      commit: async () => { commits++; throw Object.assign(new Error("Reservation expired"), { code: "RESERVATION_EXPIRED" }); },
+      release: async () => { releases++; } }],
+  }) });
+  expect(commits).toBe(0);
+  const user: AgentMessage = { role: "user", content: "$root use the reserved local view" };
+  await f.emit("input", { source: "rpc", text: user.content }, f.ctx);
+  await f.emit("before_agent_start", { prompt: user.content, systemPrompt: "base" }, f.ctx);
+  expect(commits).toBe(1); expect(aborts).toBe(1); expect(controller.signal.aborted).toBe(true);
+  const result = await f.emit("context", { messages: [user] }, f.ctx);
+  expect(JSON.stringify(result)).not.toContain(f.root.body!.trim());
+  expect(JSON.stringify(result)).not.toContain(f.required.body!.trim());
+  expect(f.calls).toEqual([]); expect(f.persisted).toEqual([]);
+  await f.emit("session_shutdown", {}, f.ctx);
+  expect(releases).toBeGreaterThanOrEqual(2);
 });

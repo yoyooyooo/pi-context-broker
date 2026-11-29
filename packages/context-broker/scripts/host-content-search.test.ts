@@ -1,7 +1,7 @@
 import { nativeFileRef, nativeSkillId, withNativeSnapshot } from "../src/native-reference";
 import { expect, test, setSystemTime } from "bun:test";
 import { installHostSkills, type HostSkillOptions } from "../src/host-skills";
-import { createPiHostAdapter } from "../src/pi-host-adapter";
+import { createPiHostAdapter } from "./fixtures/pi-host";
 import { SourceError } from "../src/notion-source";
 import type { ContentSearchRecord, ContentSearchResult } from "../src/content-search";
 import type { ExtensionAPI, ExtensionContext, SessionEntry, SkillRecord, SourceConfig } from "../src/types";
@@ -191,13 +191,16 @@ test("a later accepted REST denial retires an in-flight empty content result wit
   } finally { await f.close(); }
 });
 
-test("metadata refresh retires old content errors even when the catalog bytes do not change", async () => {
+test("explicit metadata refresh leaves another content request owned by its caller", async () => {
   const f = await fixture(), started = Promise.withResolvers<void>(), response = Promise.withResolvers<ContentSearchResult>();
   try {
     f.setRun(async () => { started.resolve(); return response.promise; });
-    const operation = f.list(query), rejected = operation.then(() => undefined, error => error);
+    const controller = new AbortController(); let settled = false;
+    const operation = f.list(query, controller.signal), rejected = operation.then(() => { settled = true; }, error => { settled = true; return error; });
     await started.promise;
     await f.list({ refresh: true });
+    expect(settled).toBe(false);
+    controller.abort();
     expect(await rejected).toMatchObject({ code: "SOURCE_CANCELLED" });
     response.reject(Object.assign(new Error("PRIVATE_TOKEN"), { code: "MCP_AUTH_REQUIRED" }));
   } finally { await f.close(); }

@@ -1,9 +1,12 @@
+import { mkdtemp, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { nativeFileRef, nativeSkillId, withNativeSnapshot } from "../src/native-reference";
 import { expect, test } from "bun:test";
 import { createHash } from "node:crypto";
 import { buildCliGuidance, buildInjectedContextMessage, buildInjectedPayload, invokeBeforeAgentStart } from "../src/index";
 import { installHostSkills } from "../src/host-skills";
-import { createPiHostAdapter } from "../src/pi-host-adapter";
+import { createPiHostAdapter } from "./fixtures/pi-host";
 import { createSessionShortRefHost } from "../src/session-short-ref-host";
 import { compileSkillPreparation } from "../src/skill-context-projection";
 import { recordIdentity } from "../src/discovery-records";
@@ -112,12 +115,15 @@ async function hostHarness(records: Fixture[], tools: string[] | null = nativeTo
   };
   const ctx: ExtensionContext = bindRefs ? s.ctx : { cwd: s.ctx.cwd, hasUI: false, mode: "rpc" };
   const host = await installHostSkills(api, {
-    config: { sources: [...new Set(records.map(record => record.sourceId))].map(id => ({ id, type: "notion", prefetch: false })) },
+    config: { sources: [...new Set(records.map(record => record.sourceId))].map(id => ({ id, type: "notion" })) },
     getRecords: async () => ({ records: records.map(record => ({ ...record, body: undefined, preparationBinding: undefined })), failures: [] }),
     loadRecord: async record => {
       const selected = records.find(value => recordIdentity(value) === recordIdentity(record));
       if (!selected) throw new Error("Unexpected body load");
-      loads.push(selected.id); return selected;
+      loads.push(selected.id);
+      const directory = await mkdtemp(join(tmpdir(), "broker-model-surface-")), path = join(directory, selected.entrypoint);
+      await writeFile(path, selected.body);
+      return { ...selected, path };
     },
   }, createPiHostAdapter(api));
   await host.refresh(ctx);
@@ -130,7 +136,7 @@ async function hostHarness(records: Fixture[], tools: string[] | null = nativeTo
     return results;
   }
   async function read(record: Fixture, text = record.body, isError = false) {
-    const input = { path: record.path }, toolCallId = "read-" + loads.length;
+    const input = { path: record.ref }, toolCallId = "read-" + loads.length;
     const called = await emit("tool_call", { toolName: "read", toolCallId, input });
     expect(called.some(value => value && typeof value === "object" && "block" in value)).toBe(false);
     const results = await emit("tool_result", {
@@ -260,7 +266,7 @@ test("Pi search projects candidate choices while retaining source disambiguation
   for (const [index, record] of records.entries()) {
     const card = cards[index]!, machine = full[index]!;
     expect(card).toEqual({ ref: machine.ref, kind: record.kind, name: record.name, description: record.description,
-      source: record.sourceId, in_default_view: false, availability: record.enabled ? "available" : "disabled",
+      source: record.sourceId, default_context: false, availability: record.enabled ? "available" : "disabled",
       ...(record.enabled ? {} : { error_code: "CONTENT_DISABLED" }) });
     expect(machine).toEqual({ ...card, id: record.id, scope: record.sourceScope });
     const reference = h.bridge.resolve(h.ctx, string(card.ref));
