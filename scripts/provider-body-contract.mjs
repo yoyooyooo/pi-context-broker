@@ -124,13 +124,25 @@ export function providerBodyOccurrences(value, expectedBodies, { sourceOnly = fa
       // raw delivery. Only a real, complete body span above can prove XML bytes.
       if (/<context-broker-record\b|&lt;context-broker-record\b/u.test(text)) return;
       if (!bound(expected, record)) return;
-      let start = text.indexOf(expected.text);
-      while (start >= 0) { add(contentIndex, offset, start, start + expected.text.length); start = text.indexOf(expected.text, start + expected.text.length); }
+      // Native deferred receipts can certify XML spans in their own container
+      // (for example <source>). Passive counts must retain those bytes without
+      // upgrading the count into a selected-record proof.
+      const forms = new Set([expected.text]);
+      if (!sourceOnly && expected.ref === undefined && expected.name === undefined) forms.add(xml(expected.text));
+      for (const encoded of forms) {
+        let start = text.indexOf(encoded);
+        while (start >= 0) { add(contentIndex, offset, start, start + encoded.length); start = text.indexOf(encoded, start + encoded.length); }
+      }
     };
     strings.forEach((text, contentIndex) => visit(text, contentIndex));
     const unique = [...new Map(spans.map(span => [JSON.stringify(span), span])).values()];
     unique.sort((left, right) => left.contentIndex - right.contentIndex || left.start - right.start || right.end - left.end);
-    return { sha256: expected.sha256, bytes: expected.bytes, occurrences: unique.length, spans: unique };
+    const disjoint = [];
+    for (const span of unique) {
+      const prior = disjoint.at(-1);
+      if (!prior || prior.contentIndex !== span.contentIndex || span.start >= prior.end) disjoint.push(span);
+    }
+    return { sha256: expected.sha256, bytes: expected.bytes, occurrences: disjoint.length, spans: disjoint };
   });
 }
 

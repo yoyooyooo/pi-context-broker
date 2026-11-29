@@ -241,6 +241,22 @@ test('passive natural JSON counts preserve CLI output while source proofs reject
   assert.equal(strict[0].occurrences, 0);
 });
 
+test('passive deferred XML counts preserve receipt-owned containers without weakening strict source proof', () => {
+  const text = '完整规则：票面金额 < 100 & 保留来源。\n';
+  const encoded = '完整规则：票面金额 &lt; 100 &amp; 保留来源。\n';
+  const content = '请计算这次费用。\n<source>\n' + encoded + '</source>';
+  const wire = { messages: [{ role: 'user', content }] };
+  const [passive] = providerBodyOccurrences(wire, [{ text }]);
+  assert.equal(passive.occurrences, 1);
+  assert.equal(content.slice(passive.spans[0].start, passive.spans[0].end), encoded);
+  assert.throws(() => assertWireSources(wire, [text]));
+  assert.equal(providerBodyOccurrences(wire, [{ text, ref: rootRef }])[0].occurrences, 0);
+  const ampersand = { messages: [{ content: '<source>&amp;</source>' }] };
+  const [amp] = providerBodyOccurrences(ampersand, [{ text: '&' }]);
+  assert.equal(amp.occurrences, 1);
+  assert.equal(ampersand.messages[0].content.slice(amp.spans[0].start, amp.spans[0].end), '&amp;');
+});
+
 test('provider absence checks retain escaped retired bodies and nested cancelled-session leakage', () => {
   const value = markupSources();
   for (const wire of [

@@ -198,10 +198,10 @@ HTML/script、裸 `&`、字面实体、伪 closing tag 和多字节字符。
 日用适配器从实际 native short-ref → selected root 映射取得 ref，不能从待测 wire
 反推期望。显式 ref 不匹配时不得退回任意 raw 命中。旧字符串调用只证明完整正文，
 按原文多重集核精确份数，允许不同 root/Requires 具有相同正文；不能把 body SHA 当作 owner 唯一性。身份仍须由原 SDK/native binding 检查证明，它不声称 owner/ref 已验。
-`candidatePayloadBodies` 保留自然任务的被动计数范围，包含实际交付的 CLI JSON main/reference 等字段；它不把计数等同于来源身份。`assertWireSources` 额外启用 `sourceOnly`，只从协议正文路径取正证。
+`candidatePayloadBodies` 保留自然任务的被动计数范围，包含实际交付的 CLI JSON main/reference 等字段；对原 native deferred receipt 使用的其他 XML 容器也计完整单次编码文本，以同起点长 span 优先去掉重叠；身份和交付仍由原 receipt 独立证明。它不把计数等同于来源身份。`assertWireSources` 额外启用 `sourceOnly`，只从协议正文路径取正证。
 禁止出现的正文仍扫描原 native entry 嵌套内容和转义文本，保留取消与 blocked 的负向覆盖。
 
-先运行现有 `node --test scripts/notion-sdk-pi.test.mjs scripts/verify-pi-daily-candidate.test.mjs scripts/verify-pi-daily-cache.test.mjs`。
+先运行现有 `node --test scripts/notion-sdk-pi.test.mjs scripts/verify-pi-daily-candidate.test.mjs scripts/verify-pi-daily-cache.test.mjs scripts/notion-agent-analysis.test.mjs`。
 随后按本页执行新的实际首引 → 立即新 PID D/A/B → 独立客户端；单测或旧 wire
 离线复算不代填这些阶段。原首引若已物化而验证助手失败，保留原 exit/status 和未跑的 warm；
 只读重算使用新结果，不能覆盖旧失败或重放该成员制造“首次”。
