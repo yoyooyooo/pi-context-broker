@@ -76,7 +76,9 @@ function buildIdentity(pair) {
   for (const name of ['cli', 'broker']) {
     const source = pair[name];
     assert.ok(source && source.branch === 'next' && /^[a-f0-9]{40}$/.test(source.commit)
-      && source.origin_next === source.commit, 'Each target must have matched the real origin/next');
+      && typeof source.remote?.name === 'string' && source.remote.name.trim()
+      && typeof source.remote.url === 'string' && source.remote.url.trim()
+      && source.remote.next === source.commit, 'Each target must have matched its declared remote next');
     identity[name] = { commit: source.commit, source_sha256: source.source_sha256, artifacts_sha256: source.artifacts_sha256 };
     if (name === 'broker') identity[name].selected_cli_sha256 = source.selected_cli_sha256;
     for (const [key, value] of Object.entries(identity[name])) if (key !== 'commit') assert.match(value, /^[a-f0-9]{64}$/);
@@ -629,7 +631,7 @@ async function run(config) {
     const shim = await verifyDailyCliShim(config);
     result.artifacts = { broker: { root: broker.root, archive_sha256: broker.archive.sha256, published_files: broker.file_count, files_sha256: broker.sha256 }, embedded, embeddedSdk, embeddedRef, sdkManifest, standalone, selectedRef, cli_shim: shim };
     result.configuration_before = before;
-    const resolvedHost = await resolveHost('pi');
+    const resolvedHost = await resolveHost('pi', { ordinary: true });
     const host = { ...resolvedHost, launcher: await fileIdentity(resolvedHost.path), parent_pid: process.pid }; result.host = host;
     const preload = join(evidence, 'observe-process.cjs');
     await writeFile(preload, dailyObserverPreloadSource({ directory: observerDir, cliEntry: embedded.realpath, ownerParentPid: process.pid, library }), { mode: 0o600 });
@@ -646,7 +648,7 @@ async function run(config) {
     consumer = await observeCandidateConsumer({ library, consumerService: { entry: standalone.realpath, supervised: true } },
       { environment: process.env, evidence, defaultEntry: standalone.realpath });
     await consumer.idle();
-    rpc = await startRpc({ host: 'pi', cwd, env, args, timeoutMs: 120000 });
+    rpc = await startRpc({ ordinary: true, host: 'pi', cwd, env, args, timeoutMs: 120000 });
     observedRpc = rpc;
     const initial = safeState(await rpc.command('get_state'));
     assert.ok(initial.sessionId && !initial.isStreaming && !initial.isCompacting);
@@ -693,14 +695,13 @@ async function run(config) {
       library, hostPid: result.host_process.pid, entry: embedded.realpath, sha256: embedded.sha256,
       executable: result.host_process.node.path, phase: result.phases.find(phase => phase.command === '/context-broker doctor'),
     });
-    const owned = (await readFile(processLedger, 'utf8')).split('\n').filter(Boolean).map(JSON.parse);
     const sourceObservation = await readSourceObservation(sourceLedger);
     const sourceOwners = sourceObservation.events.filter(row => row.phase === 'source_observer_start');
     assert.equal(sourceOwners.length, 1, 'One actual Pi SDK observer owner is required');
     assert.equal(sourceOwners[0].pid, result.host_process.pid, 'SDK observation belongs to a different Pi process');
     const sdkOperations = sourceObservation.events.filter(row => row.kind === 'sdk' && row.phase === 'started');
     validateDailySdkOperations(sdkOperations, library);
-    const partition = classifyDailyHttp(observed, new Set(doctorProof.processes.map(row => row.pid)), new Set(owned.filter(row => row.event === 'spawn').map(row => row.pid)), { sourceObservation, consumer: consumerReceipt });
+    const partition = classifyDailyHttp(observed, new Set(doctorProof.processes.map(row => row.pid)), new Set([result.host_process.pid]), { sourceObservation, consumer: consumerReceipt });
     result.source_window = { consumer: consumerReceipt, observations: observed, sourceObservation, partition };
     result.service_http_accounting = consumerReceipt.final.http_accounting;
     const http = partition.source;

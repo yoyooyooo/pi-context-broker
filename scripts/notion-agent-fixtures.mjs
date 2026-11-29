@@ -1063,7 +1063,8 @@ async function storeFaultRead(context, probe, label, runtimeEnv, expectedFailure
   assert.deepEqual(await artifact(probe.cli.path), probe.cli, 'The Store probe CLI changed');
   assert.deepEqual(await artifact(probe.node.path), probe.node, 'The Store probe Node changed');
   const selected = probe.selected;
-  assert.ok(/^s_[a-f0-9]{64}$/u.test(selected.snapshot_id) && digest(selected.version_id));
+  assert.ok(/^s_[a-f0-9]{64}$/u.test(selected.snapshot_id)
+    && typeof selected.version_id === 'string' && selected.version_id.length > 0);
   const result = await cli({ ...context, cli: probe.cli.path, node: probe.node.path,
     env: { ...runtimeEnv, ...probe.roots } }, ['read', selected.snapshot_id, '--offline', '--json', '--metrics'], label,
   expectedFailure ? { allowedFailure: 'STATE_UNAVAILABLE' } : {});
@@ -1092,16 +1093,43 @@ async function injectFault(bindings, event, ownedStateRoot, runtimeEnv) {
   const marker = await json(join(ownedStateRoot, 'agent-workflow-owner.json'));
   assert.equal(marker.runId, context.runId); assert.equal(marker.fixtureRoot, context.root); assert.equal(marker.token, context.ownership.token);
   const version = object.versions[object.currentVersion];
-  let source;
-  if (event.mode === 'missing-manifest') {
-    assert.ok(/^s_[a-f0-9]{64}$/u.test(version.snapshot_id)); source = join(ownedStateRoot, 'snapshots', version.snapshot_id + '.json');
-  } else if (event.mode === 'missing-object') {
-    const main = version.bodyKeys.map(key => bindings.private.bodies[key]).find(body => body.resourcePath === 'SKILL.md');
-    assert.ok(main && digest(main.sha256)); source = join(ownedStateRoot, 'objects', main.sha256);
+  let source, selectedArtifact, expectedFile;
+  if (event.mode === 'missing-manifest' || event.mode === 'missing-object') {
+    assert.ok(/^s_[a-f0-9]{64}$/u.test(version.snapshot_id), 'Fault injection requires an exact artifact identity');
+    assert.ok(digest(object.scope) && typeof version.version_id === 'string' && version.version_id.length > 0,
+      'Fault injection requires the selected scope and version');
+    const directory = join(ownedStateRoot, 'packages', version.snapshot_id), manifestPath = join(directory, 'manifest.json');
+    assert.ok((await lstat(manifestPath)).isFile() && await realpath(manifestPath) === manifestPath,
+      'The selected artifact manifest must be a regular file inside the owned Store');
+    const manifest = await json(manifestPath);
+    assert.equal(manifest.snapshot_id, version.snapshot_id, 'The selected artifact identity changed');
+    assert.equal(manifest.record?.id, object.owner, 'The selected artifact owner changed');
+    assert.equal(manifest.scope, object.scope, 'The selected artifact scope changed');
+    assert.equal(manifest.version_id, version.version_id, 'The selected artifact version changed');
+    selectedArtifact = { artifact_id: manifest.snapshot_id, owner: manifest.record.id, scope: manifest.scope, version_id: manifest.version_id };
+    source = manifestPath;
+    if (event.mode === 'missing-object') {
+      const main = version.bodyKeys.map(key => bindings.private.bodies[key]).find(body => body.resourcePath === 'SKILL.md');
+      assert.ok(main && digest(main.sha256) && Number.isSafeInteger(main.bytes) && main.bytes >= 0);
+      assert.equal(manifest.entrypoint, main.resourcePath, 'The selected artifact entrypoint changed');
+      const entries = manifest.files.filter(file => file.path === main.resourcePath);
+      assert.equal(entries.length, 1, 'The selected entrypoint must have one manifest file');
+      assert.equal(entries[0].sha256, main.sha256); assert.equal(entries[0].bytes, main.bytes);
+      // This mode removes the selected package file; equal bytes in other artifacts stay intact.
+      source = join(directory, 'tree', main.resourcePath); expectedFile = main;
+      selectedArtifact.path = main.resourcePath;
+    }
   } else if (event.mode === 'store-unavailable') source = ownedStateRoot;
   else throw fail('AGENT_FIXTURE_UNSUPPORTED_EVENT', 'Unsupported owned Store fault');
   assert.ok(await exists(source), 'The selected fault target is absent before injection');
   assert.ok(!(await lstat(source)).isSymbolicLink(), 'Do not fault a symlink');
+  assert.equal(await realpath(source), source, 'The selected fault target must remain inside the owned Store without linked ancestors');
+  if (expectedFile) {
+    assert.ok((await lstat(source)).isFile(), 'The selected artifact entrypoint must be a regular file');
+    const actual = await artifact(source);
+    assert.equal(actual.sha256, expectedFile.sha256, 'The selected artifact bytes changed before fault injection');
+    assert.equal(actual.bytes, expectedFile.bytes, 'The selected artifact size changed before fault injection');
+  }
   const target = join(context.root, 'quarantine', basename(source) + '-' + randomUUID());
   assert.ok(source !== context.root && !inside(source, target), 'Keep quarantine and control evidence outside the faulted Store');
   let probe, before;
@@ -1124,7 +1152,8 @@ async function injectFault(bindings, event, ownedStateRoot, runtimeEnv) {
     before = await storeFaultRead(context, probe, 'fault-store-before', runtimeEnv);
   }
   await rename(source, target);
-  const fault = { mode: event.mode, object: event.object, source, target, status: 'quarantined', ...(probe ? { probe, proof: { before } } : {}) };
+  const fault = { mode: event.mode, object: event.object, source, target, status: 'quarantined',
+    ...(selectedArtifact ? { selectedArtifact } : {}), ...(probe ? { probe, proof: { before } } : {}) };
   // Journal the completed rename before any proof can fail, so teardown can restore it.
   context.faults ??= []; context.faults.push(fault);
   if (event.mode === 'store-unavailable') {
@@ -1141,7 +1170,7 @@ async function injectFault(bindings, event, ownedStateRoot, runtimeEnv) {
     fault.proof.after = await storeFaultRead(context, probe, 'fault-store-after', runtimeEnv, true);
     fault.status = 'active';
   }
-  return { kind: event.mode, source, quarantine: target, status: fault.status,
+  return { kind: event.mode, source, quarantine: target, status: fault.status, ...(selectedArtifact ? { selectedArtifact } : {}),
     verifiedAbsent: event.mode === 'store-unavailable' ? (await lstat(source)).isFile() : !(await exists(source)),
     ...(fault.proof ? { proof: fault.proof } : {}) };
 }

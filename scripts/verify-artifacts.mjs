@@ -5,7 +5,7 @@ import { mkdir, mkdtemp, readFile, readdir, realpath, stat, writeFile } from "no
 import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
-import { verifyPackageClosure, verifyBundledNotices, verifyBundledRuntime, packageInstallationEnvironment } from "./verify-package-closure.mjs";
+import { verifyPackageClosure, verifyBundledNotices, verifyBundledRuntime, verifySdkProcessIsolation, packageInstallationEnvironment } from "./verify-package-closure.mjs";
 
 const root = resolve(import.meta.dirname, "..");
 const args = process.argv.slice(2);
@@ -27,7 +27,7 @@ assert.ok(selectedEntry && isAbsolute(selectedEntry), "NTN_SKILLS_BUILD_ENTRY mu
 const base = await realpath(await mkdtemp(join(tmpdir(), "broker-artifacts-")));
 console.log("Artifact workspace retained: " + base);
 const report = { version: 2, status: "running", startedAt: new Date().toISOString(),
-  boundary: "Independently installed Broker and SDK v3 with controlled current Notion HTTP.",
+  boundary: "Independently installed Broker and SDK v4 with controlled current Notion HTTP.",
   notRun: ["Pi session", "provider/model", "live Notion", "OMP", "Tern"],
   currentSdk: { status: "not_run" } };
 const saveReport = () => writeFile(join(base, "manifest.json"), JSON.stringify(report, null, 2) + "\n");
@@ -162,10 +162,10 @@ try {
   report.currentSdk = JSON.parse(await readFile(join(sdkOut, "result.json"), "utf8"));
   assert.equal(report.currentSdk.status, "passed");
   assert.equal(report.currentSdk.semantic_writes, 0);
-  assert.equal(report.currentSdk.child_starts, 0);
+  verifySdkProcessIsolation(report.currentSdk);
   assert.deepEqual(report.currentSdk.not_run, report.notRun);
   report.status = "passed";
-  console.log("Artifact verification passed: installed Broker/SDK v3 current HTTP consumption; Pi session/provider/model not run.");
+  console.log("Artifact verification passed: installed Broker/SDK v4 current HTTP consumption; Pi session/provider/model not run.");
 } catch (error) {
   report.status = "failed"; report.error = { code: error.code ?? error.name, message: error.message };
   throw error;

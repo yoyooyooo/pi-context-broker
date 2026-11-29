@@ -3,7 +3,8 @@ import { bindGithubProviderHttp } from './github-provider-http.mjs';
 import { createHash } from 'node:crypto';
 import { readFile, readdir } from 'node:fs/promises';
 import { isAbsolute, join, relative, sep } from 'node:path';
-import { identifySourcePackageEntry } from './skill-consumption-source-observer.mjs';
+import { identifySourcePackageEntry, captureSourceProcessAncestry, observeSourceOwner } from './skill-consumption-source-observer.mjs';
+import { osAncestry } from './notion-agent-cli-process.mjs';
 import { spawn, execFile } from 'node:child_process';
 import { open, realpath, writeFile } from 'node:fs/promises';
 import { promisify } from 'node:util';
@@ -143,8 +144,15 @@ export function validateDailyHostProcess(proof, host, owned, args, { complete = 
   assert.equal(host.launcher.realpath, host.identity);
   assert.ok(Array.isArray(owned) && owned.length === 1, 'One owned ordinary Pi process is required');
   const child = owned[0];
-  assert.ok(proof && Number.isSafeInteger(proof.pid) && proof.pid > 0 && proof.pid === child.pid
-    && proof.parent_pid === host.parent_pid, 'The actual Pi must be the owned launcher process');
+  assert.ok(proof && Number.isSafeInteger(proof.pid) && proof.pid > 0, 'The actual Pi process is required');
+  if (proof.pid !== child.pid || proof.parent_pid !== host.parent_pid) {
+    assert.match(proof.monotonic_ns ?? '', /^\d+$/u, 'An indirect Pi must retain its observation time');
+    const ancestry = osAncestry({ pid: proof.pid, parentPid: proof.parent_pid,
+      monotonicNs: proof.monotonic_ns, osAncestry: proof.os_ancestry });
+    assert.ok(ancestry && ancestry.stopPid === host.parent_pid
+      && ancestry.rows.at(-2)?.pid === child.pid && ancestry.rows.at(-2)?.parentPid === host.parent_pid,
+    'The actual Pi must have a confirmed OS chain through the owned ordinary launcher');
+  }
   assert.equal(child.file, host.file);
   assert.deepEqual(child.args, [...host.prefix, ...args]);
   assert.equal(proof.args_sha256, hash(JSON.stringify(args)), 'The actual Pi arguments differ from the ordinary launch');
@@ -165,21 +173,22 @@ export function validateDailyHostProcess(proof, host, owned, args, { complete = 
 }
 
 export function observedDailyHostProcess(host, owned, observed, args, options) {
-  const starts = observed.filter(row => row.event === 'process_start' && owned.some(child => child.pid === row.pid));
+  const starts = observed.filter(row => row.event === 'process_start' && row.host_identity);
   assert.equal(starts.length, 1, 'The owned ordinary Pi process must report its actual entry');
   const start = starts[0];
   assert.ok(start.host_identity, 'The owned process did not report a valid Pi package bin');
   const exits = observed.filter(row => row.event === 'process_exit' && row.pid === start.pid);
   assert.ok(exits.length <= 1, 'Ambiguous actual Pi exit evidence');
   return validateDailyHostProcess({ ...start.host_identity, pid: start.pid, parent_pid: start.ppid,
-    args_sha256: start.args_sha256, observed_exit: exits.length === 1, exit_code: exits[0]?.code ?? null }, host, owned, args, options);
+    args_sha256: start.args_sha256, monotonic_ns: start.monotonic_ns, os_ancestry: start.os_ancestry,
+    observed_exit: exits.length === 1, exit_code: exits[0]?.code ?? null }, host, owned, args, options);
 }
 
 
 // This recorder observes the real child and HTTP calls without replacing any
 // arguments, configuration, response bodies, or source command. It reads no
 // credential files and never logs environment values, headers, or raw payloads.
-function installPassiveObserver(config, identifyPackageEntry) {
+function installPassiveObserver(config, identifyPackageEntry, captureAncestry, observeOwner) {
   if (!require('node:worker_threads').isMainThread) return;
   const fs = require('node:fs');
   const cp = require('node:child_process');
@@ -192,18 +201,18 @@ function installPassiveObserver(config, identifyPackageEntry) {
   const canonical = value => { try { return fs.realpathSync(value); } catch { return undefined; } };
   const entry = typeof process.argv[1] === 'string' ? process.argv[1] : undefined;
   let hostIdentity = null;
-  if (process.ppid === config.ownerParentPid) {
+  const owner = observeOwner({ fs, crypto, path, execFileSync: cp.execFileSync, isMainThread: true,
+    ownerParentPid: config.ownerParentPid, ownerPackage: { packageName: '@earendil-works/pi-coding-agent', binName: 'pi' } }, identifyPackageEntry, captureAncestry);
+  if (owner.owned && owner.identity) {
     try {
-      const actual = identifyPackageEntry({ fs, crypto, path, packageName: '@earendil-works/pi-coding-agent', binName: 'pi' });
-      if (actual) {
-        const realpath = fs.realpathSync(process.execPath), bytes = fs.readFileSync(realpath);
-        hostIdentity = { ...actual, node: { path: process.execPath, realpath, bytes: bytes.length, sha256: digest(bytes), version: process.versions.node } };
-      }
+      const realpath = fs.realpathSync(process.execPath), bytes = fs.readFileSync(realpath);
+      hostIdentity = { ...owner.identity, node: { path: process.execPath, realpath, bytes: bytes.length, sha256: digest(bytes), version: process.versions.node } };
     } catch { /* Missing actual runtime identity cannot pass the driver. */ }
   }
   write({ event: 'process_start', ppid: process.ppid, executable: process.execPath, entry, real_entry: entry ? canonical(entry) : undefined,
     entry_sha256: entry && [config.cliEntry, config.serviceEntry].filter(Boolean).includes(canonical(entry)) ? digest(fs.readFileSync(entry)) : undefined,
-    host_identity: hostIdentity, args_sha256: digest(JSON.stringify(process.argv.slice(2))) });
+    host_identity: hostIdentity, os_ancestry: owner.ancestry, monotonic_ns: process.hrtime.bigint().toString(),
+    args_sha256: digest(JSON.stringify(process.argv.slice(2))) });
   process.once('exit', code => write({ event: 'process_exit', code }));
   const nativeSpawn = cp.ChildProcess.prototype.spawn;
   cp.ChildProcess.prototype.spawn = function(options) {
@@ -427,7 +436,7 @@ function installPassiveObserver(config, identifyPackageEntry) {
 }
 
 export function dailyObserverPreloadSource(config) {
-  return `(${installPassiveObserver.toString()})(${JSON.stringify(config)}, (${identifySourcePackageEntry.toString()}));\n`;
+  return `(${installPassiveObserver.toString()})(${JSON.stringify(config)}, (${identifySourcePackageEntry.toString()}), (${captureSourceProcessAncestry.toString()}), (${observeSourceOwner.toString()}));\n`;
 }
 
 

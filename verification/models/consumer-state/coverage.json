@@ -11,24 +11,24 @@
   "files": {
     "packages/context-broker/src/consumer-observation.ts": "9468e9339f7c5732a50b9c73948753a901eaf076198946f597ddcea69f7df695",
     "packages/context-broker/src/discovery-records.ts": "5c9a092c38c88724efd1f3747ace4271d9d871d78f3b9506e210c66e5a49a60d",
-    "packages/context-broker/src/host-skills.ts": "e250762c76dfbdcb3808130fd69f553dbb2eee80490499a3e915b9472a65ae97",
+    "packages/context-broker/src/host-skills.ts": "249b91c9b2531c6f731bf8c90d6a918a74f89463f5532b943ab4196fb2dc0c2a",
     "packages/context-broker/src/prepare-protocol.ts": "460fd2745d750c0bb82354d57c077b99816f8d68a4fe9982d327e13c244aec0d",
     "packages/context-broker/src/session-graph.ts": "f2e1ddf48aa59ab10346f1d6327379217309e48235b644ba3bf494b3963162f0",
     "packages/context-broker/src/session-active.ts": "24f9ae22f0ffbca303a29e0d6aabf48cef981922531ccb6a2c0108cb038a226b",
     "packages/context-broker/src/session-source-snapshot.ts": "3c0e9a71228f5d45b510b2d1f13c8ab6b75d7616df6e27d2fd907c5cd405995e",
     "packages/context-broker/scripts/consumer-observation.test.ts": "efe207fb99e5d7db8e2ee63f30e1a2c28914bbf3a3be446931a6076675cd9ffb",
-    "packages/context-broker/scripts/host-prepare.test.ts": "2adf33f9f99782a426162b546974629cebedddc4cce19810c1fe0bf44e1317ed",
+    "packages/context-broker/scripts/host-prepare.test.ts": "e318c29a35896e96964723bc2643ad0cbbbe2a86ba16dc335af47051b09c6b62",
     "packages/context-broker/scripts/session-active.test.ts": "c7df9439ba557f52db9b842fcb14f9abac6181a4721aaf4727a3cd72e7e0ad7b",
     "packages/context-broker/scripts/native-read-session.test.ts": "4d5a7ea7cd487a647b7bca54f2496544f4a0b4da526f2b283ace32c861a0ca21",
     "packages/context-broker/scripts/skill-context-session.test.ts": "f9917449d7af5c0f1c111b8966b8b98717bf8e2cd709f0ba9fd3eb9a7eb891c6",
     "packages/context-broker/scripts/consumer-state.test.ts": "878f42a6f106926a474d85d6e561f31a3e1e16f63f94c2ef8843b4f2671e6782",
-    "scripts/check-consumer-state-mutations.mjs": "a1667618bfa776ea59506437118a60b9fd1cd98ceea20cf44aea63ff1d791a3a",
+    "scripts/check-consumer-state-mutations.mjs": "c487ee8f659259cb2996db4b6cb27d491332cbd599fa848e173bd8286ca9f356",
     "packages/context-broker/src/final-request.ts": "35ecfb52a7321e93fee2579eac8e52d0fed3f5ece5e2bc819bb5f7c4db921e2c",
     "packages/context-broker/scripts/final-request.test.ts": "d488b381bbbc057718bced0c2def22c96dd4c94d560267d49b87ec9a9ef454ed",
     "packages/context-broker/scripts/final-request-undici.test.ts": "bf57522e3cd63a398f05085dbfd04068eade37018a897bf269ee3c2d68836fbd",
     "packages/context-broker/src/session-working-set.ts": "4792c1b3e1ecdbbfd77918f2f9ddf074cfe197e8fbed265a5796cd59671bd36c",
     "packages/context-broker/scripts/session-active-session.mjs": "453d30268dc2bbe1f70202f919fd80e31d2f570b5848820bbd0e8da28e951169",
-    "packages/context-broker/src/index.ts": "36d90d38a3a99837e5b6fa09d93ce1bfdd31e96a411ca64c343159e11e4045fd",
+    "packages/context-broker/src/index.ts": "e5f97e8038f73cb17d60b942a55ef20df92e6c4a142025a3b8c1fef21a0fd97f",
     "packages/context-broker/src/session-recovery.ts": "ea2b832f46c7fe3378d708832d1a4c7bf89c12b6a1efd5739fe3c325523e83a9",
     "packages/context-broker/src/resource-read-projection.ts": "ef3c830f5a57458e4141fa7e00af6239b96f1eacfb9ad2f2920e547544a2351b",
     "packages/context-broker/src/notion-source.ts": "7b192f7af3553fed961e215549664133b4614ee024ada2b7015c86c62e819cf0",
@@ -87,7 +87,7 @@
     "packages/context-broker/scripts/pi-queued-input.test.ts": "cf885e86c5f3d623ca86978815e7ef11fa6fb92399adc46b8124b7858ad9767d",
     "packages/context-broker/scripts/notion-sdk.test.ts": "55bcef75a3d31e3023cb032289019087b1942d26dc9f60023ce297ce968899d4",
     "packages/context-broker/src/source-materialization.ts": "8157b4a71bbf9bbf931346ec68bcab70ca3d0e94e546ca7182b93df3bf9704b9",
-    "packages/context-broker/scripts/source-materialization-service.test.ts": "e241e2454e0ee6bb27389f7e98ee82dd2f275c58154a7d172c7dbf06942321e7",
+    "packages/context-broker/scripts/source-materialization-service.test.ts": "64fb4fdebd2bff48e02068ef3c9dfd4f2e6867d92fb9fc8e88743b9b61eb346d",
     "packages/context-broker/src/preparation-authority.ts": "3613d92ae24f655ebd6ef46d46a11be62cefb51e5afa2af43b860b2639aae11b",
     "packages/context-broker/scripts/source-materialization.test.ts": "8a08744e24b0b2707bff061450f2fab199af16c207e88c7e7ff72eca2f9533fe",
     "packages/context-broker/scripts/preparation-authority.test.ts": "96870fecd284160eef7b94d8217b0667372abe66b9e2a7a08646e6d59fb98da6",
@@ -114,7 +114,8 @@
         "consumer-observation.test.ts (original evidence, old cache, same scope, cancellation/generation, child failure)",
         "host-prepare.test.ts F1-F7, exact dependency denial, older success after newer denial",
         "host-content-search.test.ts: whole-result publication and independent waiters are concrete extension obligations; existing finite state variables are not expanded",
-        "host-refresh.test.ts: non-cooperative catalog shutdown is bounded and late publication rejected; concrete Promise lifecycle outside finite network variables"
+        "host-refresh.test.ts: non-cooperative catalog shutdown is bounded and late publication rejected; concrete Promise lifecycle outside finite network variables",
+        "Cold explicit scope is a concrete extension obligation: source-materialization-service.test.ts covers first dollar/read/use, valid cached service replies, expired/offline/late/permission/identity rejection; host-prepare.test.ts rejects timestamped records without a current explicit operation. Three cold-explicit mutations preserve body/Requires and native-V boundaries; no finite IPC variable is claimed."
       ]
     },
     "SelectionGraph": {
@@ -216,7 +217,8 @@
         "soft-miss-regressions.test.ts through input-guard.test.ts: default-only overlapping names and actual OMP/Pi explicit B completion during A-to-C default change; multiple explicit Sources remain concrete obligations outside finite variables",
         "cli-write-invalidation.test.ts: call-time full Source/record ownership and late A receipt plus explicit B write from A; physical DB/data-source bindings remain internal",
         "input-guard.test.ts: a queued explicit selection and images are prepared on their later context without a second input hook; native editor/queue behavior is outside the finite model",
-        "accepted-selections.test.ts: synchronous receipt before local-V await, composed signal, next-draft rebinding, per-message Libraries/images, same-text steering order and lifecycle retirement; queue objects remain outside finite variables"
+        "accepted-selections.test.ts: synchronous receipt before local-V await, composed signal, next-draft rebinding, per-message Libraries/images, same-text steering order and lifecycle retirement; queue objects remain outside finite variables",
+        "Cold explicit scope is a concrete extension obligation: source-materialization-service.test.ts covers first dollar/read/use, valid cached service replies, expired/offline/late/permission/identity rejection; host-prepare.test.ts rejects timestamped records without a current explicit operation. Three cold-explicit mutations preserve body/Requires and native-V boundaries; no finite IPC variable is claimed."
       ]
     },
     "MenuPublication": {
@@ -1362,7 +1364,8 @@
     "explicit_qualification": "Explicit service catalog replies update consumer qualification through the original pre-dispatch ObservationTicket, exact scope/record and original freshness evidence. They neither replace native V nor retarget selected graphs. Success-after-refusal and older-response-after-newer-refusal replays and two real guard mutations check both directions. The cursor oracle changes effective observation while metadata stays constant; an already exact graph still bypasses unrelated local publication waiting.",
     "host_reload": "The actual Pi 1.6.0 bundle _buildRuntime is the single AgentSession capture boundary for startup and first reload. The earlier bindExtensions capture is removed. Unit and actual Pi startup/first-reload evidence check adoption and preserved session history; finite models do not prove runtime reload internals. External transcript conversion still requires an explicit session reopen boundary.",
     "receipt_protocol": "Current main read producers use numeric versions 2/3 and resource read producers use numeric version 2. Runtime v1 readers and string-coerced versions were removed. Three-machine session/dispatch inventories found two historical resource v1 receipts and no active v1; their one-time preview validates physical fixed bytes, manifest identity and exact raw UTF-16 spans while preserving author content and tool calls. Current reader tests check unsupported versions and source attribution; finite DeliveryBoundary does not enumerate protocol versions.",
-    "post_integration03_review": "Reviewed the exact immutable integration-03-to-current source diff: index restoration retain groups preserve exact source/scope/Library, notion-source reserves and commits saved artifacts, session-recovery retains before reusing historical proof and withholds failed closures, and session-source-snapshot rejects retired receipt versions. Two real restoration guard mutations passed baseline/mutated/restored checks; receipt suites preserve raw-byte/ownership/Requires guards. Only these reviewed source/test and mutation-runner bytes were rebound; finite models/transitions/cases and expected rules are unchanged."
+    "post_integration03_review": "Reviewed the exact immutable integration-03-to-current source diff: index restoration retain groups preserve exact source/scope/Library, notion-source reserves and commits saved artifacts, session-recovery retains before reusing historical proof and withholds failed closures, and session-source-snapshot rejects retired receipt versions. Two real restoration guard mutations passed baseline/mutated/restored checks; receipt suites preserve raw-byte/ownership/Requires guards. Only these reviewed source/test and mutation-runner bytes were rebound; finite models/transitions/cases and expected rules are unchanged.",
+    "cold_explicit_scope": "Reviewed cold local CACHE_SCOPE_UNAVAILABLE followed by the same input's explicit service response. captureExplicitDiscovery/acceptExplicitDiscovery bind the existing InputReceipt, observation ticket, metadata epoch, session and configured Source/Library; transient source-scope qualification does not replace V or waive AUTH/ACCESS, identity, body or Requires checks. Current core-authorized unexpired cached RPC results are valid with original timestamps and possibly zero HTTP; expired/offline results or records not returned by this input's operation grant no scope. Fifteen direct regressions plus the two retained explicit-catalog and three new cold-explicit guard mutations passed baseline/behavioral-failure/restored phases. The finite models contain no credential-map or IPC operation variables: this is a concrete obligation linked to FreshnessPublication/LibrarySession, not a new exhaustive model claim."
   },
   "delivery_whitespace_review": {
     "changed_files": [

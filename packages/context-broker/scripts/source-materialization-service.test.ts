@@ -61,6 +61,149 @@ async function fixture(targetNames = ["root"], setup: Parameters<typeof activeNo
 }
 
 const localCollisionBody = "Local-only fresh-member instructions. Never substitute these for the registered Source member.\n";
+
+async function coldExplicitSession(mode: "remote" | "cache" | "expired-cache" | "offline" = "remote", localFailure = "CACHE_SCOPE_UNAVAILABLE",
+  wait: () => Promise<void> = async () => {}) {
+  const state = { observed: false, validatedAt: new Date(0).toISOString() };
+  const session = await activeNotionSession({ warmCatalog: false, beforeStart(f) {
+    const view = f.state.localView;
+    // No credential scope or catalog has been observed at local startup.
+    Object.defineProperty(f.state, "localView", { get() {
+      if (!state.observed || localFailure !== "CACHE_SCOPE_UNAVAILABLE")
+        throw Object.assign(new Error("Controlled cold local view"), { code: localFailure });
+      return view;
+    } });
+    f.state.candidates = () => ({ kind: "miss", reason: "catalog_unavailable" });
+    f.state.list = async () => {
+      await wait();
+      state.observed = true;
+      const validatedAt = mode === "expired-cache" || mode === "offline" ? state.validatedAt
+        : new Date(Date.now() - (mode === "cache" ? 1000 : 0)).toISOString();
+      return { ...f.state.catalog, fetched_at: Date.parse(validatedAt), source: mode === "remote" ? "notion" : "local_cache",
+        freshness: { ...f.state.catalog.freshness, policy: mode === "offline" ? "offline" : "max_age",
+          validated_at: validatedAt, age_ms: Date.now() - Date.parse(validatedAt), stale: mode === "offline" } };
+    };
+  } });
+  return { ...session, cold: state };
+}
+
+test.each(["remote", "cache"] as const)("cold first explicit dollar discovery (%s) qualifies its exact graph without a prior list or native V publication", async mode => {
+  const session = await coldExplicitSession(mode);
+  try {
+    expect(session.f.calls.filter(call => call.operation === "list" || call.operation === "consume")).toHaveLength(0);
+    const result = await session.turn("Use $root@notion", [], undefined, undefined, [], { status: 200 });
+    expect(result.error).toBeUndefined(); expect(result.provider).toBe(true);
+    expect(result.notices.filter(notice => notice.text.includes("Continuing without"))).toEqual([]);
+    const serialized = JSON.stringify(result.payload);
+    expect(serialized.split("Complete root instructions A.")).toHaveLength(2);
+    expect(serialized.split("Complete required instructions A.")).toHaveLength(2);
+    expect(session.f.calls.filter(call => call.operation === "list")).toHaveLength(1);
+    expect(result.calls).toHaveLength(1);
+    expect(session.selected().scopes.size).toBe(1);
+    expect(session.f.state.localView.entries).toEqual([]);
+  } finally { await session.close(); }
+});
+
+test.each(["use", "read"] as const)("cold first exact %s qualifies only its own explicit service result", async operation => {
+  const session = await coldExplicitSession();
+  try {
+    expect(session.f.calls.some(call => call.operation === "list")).toBe(false);
+    const result = await session.turn("Apply the supplied exact Skill reference.", [], undefined, undefined, [], {
+      status: 200,
+      beforeContext: async () => operation === "read" ? [await session.read(session.record("root").ref!)] : [{
+        role: "toolResult", toolName: "notion_use", toolCallId: "cold-exact-use",
+        ...await session.tool("notion_use").execute("cold-exact-use", { ref: session.record("root").ref }, undefined, undefined, session.ctx),
+      }],
+    });
+    expect(result.error).toBeUndefined(); expect(result.provider).toBe(true);
+    const serialized = JSON.stringify(result.payload);
+    expect(serialized.split("Complete root instructions A.")).toHaveLength(2);
+    expect(serialized.split("Complete required instructions A.")).toHaveLength(operation === "use" ? 2 : 1);
+    expect(session.f.calls.filter(call => call.operation === "list")).toHaveLength(1);
+    expect(result.calls).toHaveLength(1);
+    expect(result.calls[0]?.input?.purpose).toBe(operation === "use" ? "use" : "inspect");
+    expect(session.f.state.localView.entries).toEqual([]);
+  } finally { await session.close(); }
+});
+
+test("cold explicit discovery cannot substitute a response from another Library", async () => {
+  const session = await coldExplicitSession(), list = session.f.state.list;
+  session.f.state.list = async options => ({ ...await list(options) as Record<string, unknown>, library_id: "00000000-0000-4000-8000-000000000098" });
+  try {
+    const result = await session.turn("Use $root@notion");
+    expect(result.provider).toBe(true);
+    expect(JSON.stringify(result.payload)).not.toContain("Complete root instructions A.");
+    expect(result.calls.length).toBe(0); expect(session.selected().scopes.size).toBe(0);
+  } finally { await session.close(); }
+});
+
+test("cold explicit discovery cannot change an already known source scope", async () => {
+  const session = await coldExplicitSession(), list = session.f.state.list;
+  session.cold.observed = true;
+  await session.emit("session_start");
+  session.f.state.reserve = async () => { throw Object.assign(new Error("Controlled cold view"), { code: "CACHE_SCOPE_UNAVAILABLE" }); };
+  session.f.state.list = async options => ({ ...await list(options) as Record<string, unknown>, scope: "b".repeat(64) });
+  try {
+    const result = await session.turn("Use $root@notion");
+    expect(JSON.stringify(result)).toContain("SOURCE_IDENTITY_MISMATCH");
+    expect(JSON.stringify(result.payload)).not.toContain("Complete root instructions A.");
+    expect(result.calls.length).toBe(0); expect(session.selected().scopes.size).toBe(0);
+  } finally { await session.close(); }
+});
+
+test.each(["expired-cache", "offline"] as const)("cold explicit discovery cannot qualify a startup scope miss using %s evidence", async mode => {
+  const session = await coldExplicitSession(mode);
+  try {
+    const result = await session.turn("Use $root@notion");
+    expect(JSON.stringify(result)).toContain("CACHE_SCOPE_UNAVAILABLE");
+    expect(JSON.stringify(result.payload)).not.toContain("Complete root instructions A.");
+    expect(JSON.stringify(result.payload)).not.toContain("Complete required instructions A.");
+    expect(result.calls.length).toBe(0); expect(session.selected().scopes.size).toBe(0);
+  } finally { await session.close(); }
+});
+
+test("cold scope qualification from an earlier input cannot authorize a later expired cached reply", async () => {
+  const session = await coldExplicitSession();
+  try {
+    const first = await session.turn("Use $root@notion");
+    expect(JSON.stringify(first.payload)).toContain("Complete root instructions A.");
+    session.cold.observed = false;
+    session.f.state.list = () => ({ ...session.f.state.catalog, source: "local_cache",
+      freshness: { ...session.f.state.catalog.freshness, validated_at: new Date(0).toISOString() } });
+    const second = await session.turn("Use $independent@notion");
+    expect(JSON.stringify(second)).toContain("CACHE_SCOPE_UNAVAILABLE");
+    expect(JSON.stringify(second.payload)).not.toContain("Complete independent instructions A.");
+    expect(second.calls).toEqual([]);
+  } finally { await session.close(); }
+});
+
+test.each(["AUTH_REQUIRED", "ACCESS_DENIED"])("cold successful discovery cannot bypass an existing %s refusal", async code => {
+  const session = await coldExplicitSession("remote", code);
+  try {
+    const result = await session.turn("Use $root@notion");
+    expect(JSON.stringify(result)).toContain(code);
+    expect(JSON.stringify(result.payload)).not.toContain("Complete root instructions A.");
+    expect(result.calls.length).toBe(0); expect(session.selected().scopes.size).toBe(0);
+  } finally { await session.close(); }
+});
+
+test.each(["abort", "session switch"] as const)("cold explicit discovery returned after %s never qualifies or delivers its graph", async mode => {
+  const entered = Promise.withResolvers<void>(), release = Promise.withResolvers<void>();
+  const session = await coldExplicitSession("remote", "CACHE_SCOPE_UNAVAILABLE", async () => { entered.resolve(); await release.promise; });
+  let pending: ReturnType<typeof session.turn> | undefined;
+  try {
+    pending = session.turn("Use $root@notion");
+    await entered.promise;
+    if (mode === "abort") session.ctx.abort?.();
+    else { await session.emit("session_before_switch"); session.ctx.sessionManager!.getSessionId = () => "different-session"; }
+    release.resolve();
+    const result = await pending;
+    expect(JSON.stringify(result.payload)).not.toContain("Complete root instructions A.");
+    expect(JSON.stringify(result.payload)).not.toContain("Complete required instructions A.");
+    expect(result.calls.length).toBe(0); expect(session.selected().scopes.size).toBe(0);
+  } finally { release.resolve(); await pending; await session.close(); }
+});
+
 async function mixedSourceFixture() {
   const result = await fixture(["root"], { beforeStart(f) {
     const localRoot = join(f.root, "local-collision");

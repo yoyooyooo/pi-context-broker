@@ -76,10 +76,10 @@ jobs:
           PI_ENTRY=$(node -p 'require(process.argv[1]).pi.entry.path' "$RUNNER_TEMP/current-sdk-artifacts.json")
           node scripts/notion-sdk-pi.mjs run --package "$BROKER_PACKAGE" --fixture "$RUNNER_TEMP/ntn-skills-current-fixture/fixture.json" --source-http-helper "$GITHUB_WORKSPACE/.verification/ntn-skills-cli/scripts/sdk-source-fixture.mjs" --pi "$PI_ENTRY" --out "$RUNNER_TEMP/pi-source-materialize-first" --scenario source-materialize-first
           node scripts/notion-sdk-pi.mjs evidence --evidence "$RUNNER_TEMP/pi-source-materialize-first"
-          node scripts/notion-sdk-pi.mjs run --package "$BROKER_PACKAGE" --fixture "$RUNNER_TEMP/ntn-skills-current-fixture/fixture.json" --source-http-helper "$GITHUB_WORKSPACE/.verification/ntn-skills-cli/scripts/sdk-source-fixture.mjs" --pi "$PI_ENTRY" --out "$RUNNER_TEMP/pi-source-materialize-legacy" --scenario source-materialize-legacy
-          node scripts/notion-sdk-pi.mjs evidence --evidence "$RUNNER_TEMP/pi-source-materialize-legacy"
-          node scripts/notion-sdk-pi.mjs run --package "$BROKER_PACKAGE" --fixture "$RUNNER_TEMP/ntn-skills-current-fixture/fixture.json" --source-http-helper "$GITHUB_WORKSPACE/.verification/ntn-skills-cli/scripts/sdk-source-fixture.mjs" --pi "$PI_ENTRY" --out "$RUNNER_TEMP/pi-source-materialize-legacy-source" --scenario source-materialize-legacy-source
-          node scripts/notion-sdk-pi.mjs evidence --evidence "$RUNNER_TEMP/pi-source-materialize-legacy-source"
+          node scripts/notion-sdk-pi.mjs run --package "$BROKER_PACKAGE" --fixture "$RUNNER_TEMP/ntn-skills-current-fixture/fixture.json" --source-http-helper "$GITHUB_WORKSPACE/.verification/ntn-skills-cli/scripts/sdk-source-fixture.mjs" --pi "$PI_ENTRY" --out "$RUNNER_TEMP/pi-source-materialize-unprepared-members" --scenario source-materialize-unprepared-members
+          node scripts/notion-sdk-pi.mjs evidence --evidence "$RUNNER_TEMP/pi-source-materialize-unprepared-members"
+          node scripts/notion-sdk-pi.mjs run --package "$BROKER_PACKAGE" --fixture "$RUNNER_TEMP/ntn-skills-current-fixture/fixture.json" --source-http-helper "$GITHUB_WORKSPACE/.verification/ntn-skills-cli/scripts/sdk-source-fixture.mjs" --pi "$PI_ENTRY" --out "$RUNNER_TEMP/pi-source-materialize-unprepared-source" --scenario source-materialize-unprepared-source
+          node scripts/notion-sdk-pi.mjs evidence --evidence "$RUNNER_TEMP/pi-source-materialize-unprepared-source"
           node scripts/notion-sdk-pi.mjs run --package "$BROKER_PACKAGE" --fixture "$RUNNER_TEMP/ntn-skills-current-fixture/fixture.json" --source-http-helper "$GITHUB_WORKSPACE/.verification/ntn-skills-cli/scripts/sdk-source-fixture.mjs" --pi "$PI_ENTRY" --out "$RUNNER_TEMP/pi-source-materialize-growth" --scenario source-materialize-growth
           node scripts/notion-sdk-pi.mjs evidence --evidence "$RUNNER_TEMP/pi-source-materialize-growth"
           node scripts/notion-sdk-pi.mjs run --package "$BROKER_PACKAGE" --fixture "$RUNNER_TEMP/ntn-skills-current-fixture/fixture.json" --source-http-helper "$GITHUB_WORKSPACE/.verification/ntn-skills-cli/scripts/sdk-source-fixture.mjs" --pi "$PI_ENTRY" --out "$RUNNER_TEMP/pi-source-materialize-native-root" --scenario source-materialize-native-root
@@ -106,8 +106,8 @@ jobs:
             ${{ runner.temp }}/pi-smart-revalidate/
             ${{ runner.temp }}/pi-smart-current/
             ${{ runner.temp }}/pi-source-materialize-first/
-            ${{ runner.temp }}/pi-source-materialize-legacy/
-            ${{ runner.temp }}/pi-source-materialize-legacy-source/
+            ${{ runner.temp }}/pi-source-materialize-unprepared-members/
+            ${{ runner.temp }}/pi-source-materialize-unprepared-source/
             ${{ runner.temp }}/pi-source-materialize-growth/
             ${{ runner.temp }}/pi-source-materialize-native-root/
             ${{ runner.temp }}/pi-source-materialize-cancel-late/

@@ -11,7 +11,7 @@ import { fileURLToPath } from 'node:url';
 import test from 'node:test';
 import { fileInventory } from './next-build-identity.mjs';
 import { resolveHost } from '../packages/context-broker/scripts/context-broker-e2e-fixture.mjs';
-import { readSourceObservation, sourceObserverPreloadSource } from './skill-consumption-source-observer.mjs';
+import { readSourceObservation, sourceObserverPreloadSource, sourceOwnerExpression } from './skill-consumption-source-observer.mjs';
 import { aggregateDailyDeliveries, classifyDailyHttp, classifyDailyNotionRequest, dailyObserverPreloadSource, observedDailyHostProcess, validateDailyDoctor, validateDailyDoctorCli, validateDailyFind, validateDailyLibraryRequests, validateDailySdkOperations, verifyDailyCliShim, verifyDailyPackageSource } from './verify-pi-daily-installation.mjs';
 import { workflowHostLoader } from './notion-agent-workflow-runtime.mjs';
 
@@ -34,39 +34,50 @@ async function observedHostFixture(kind, packageName = '@earendil-works/pi-codin
   const entry = join(packageRoot, 'dist/cli.cjs'), launcher = join(root, 'pi'), directory = join(root, 'observed');
   await Promise.all([dirname(entry), directory].map(path => mkdir(path, { recursive: true })));
   await writeFile(join(packageRoot, 'package.json'), JSON.stringify({ name: packageName, version: '1.6.0', bin: { pi: binEntry } }));
-  await writeFile(entry, '#!/usr/bin/env node\nprocess.stdout.write("controlled host only\\n");\n', { mode: 0o755 });
+  await writeFile(entry, '#!/usr/bin/env node\nprocess.stdout.write(JSON.stringify({executable:process.execPath,version:process.versions.node})+"\\n");\n', { mode: 0o755 });
   const loader = join(packageRoot, 'node_modules/jiti/index.js');
   await mkdir(dirname(loader), { recursive: true });
   await writeFile(loader, 'exports.createJiti=()=>({origin:__filename});\n');
   if (kind === 'native') await symlink(entry, launcher);
-  else await writeFile(launcher, kind === 'wrapper'
+  else if (kind === 'spawn-wrapper') {
+    const shim = join(root, 'node-shim');
+    const quote = value => "'" + value.replaceAll("'", "'\\''") + "'";
+    await writeFile(shim, '#!/bin/sh\n' + [process.execPath, entry].map(quote).join(' ') + ' "$@"\nstatus=$?\nexit "$status"\n', { mode: 0o755 });
+    await writeFile(launcher, '#!/bin/sh\n' + quote(shim) + ' "$@"\nstatus=$?\nexit "$status"\n', { mode: 0o755 });
+  } else await writeFile(launcher, kind === 'wrapper'
     ? '#!/bin/sh\nexec ' + [process.execPath, entry].map(value => "'" + value.replaceAll("'", "'\\''") + "'").join(' ') + ' "$@"\n'
     : '#!/bin/sh\n# ' + entry + '\nexit 0\n', { mode: 0o755 });
   const preload = join(root, 'observe.cjs'), sourcePreload = join(root, 'source.mjs'), sourceLedger = join(root, 'source.jsonl');
   await writeFile(preload, dailyObserverPreloadSource({ directory, cliEntry: entry, ownerParentPid: process.pid }));
   await writeFile(sourcePreload, sourceObserverPreloadSource({ output: sourceLedger, checkoutRoot: process.cwd(), clockId: 'host-test',
     cliPath: entry, ownerParentPid: process.pid, ownerPackage: { packageName: '@earendil-works/pi-coding-agent', binName: 'pi' } }));
-  const selected = await resolveHost(launcher), bytes = await readFile(launcher);
+  const sdkPreload = join(root, 'sdk-owner.mjs'), sdkOwner = join(root, 'sdk-owner.json');
+  await writeFile(sdkPreload, "import fs from 'node:fs';import crypto from 'node:crypto';import path from 'node:path';import {execFileSync} from 'node:child_process';import {isMainThread} from 'node:worker_threads';\n"
+    + 'const owner=' + sourceOwnerExpression({ ownerParentPid: process.pid, ownerPackage: { packageName: '@earendil-works/pi-coding-agent', binName: 'pi' } })
+    + ';if(owner.owned)fs.writeFileSync(' + JSON.stringify(sdkOwner) + ',JSON.stringify({pid:process.pid,parent:process.ppid}),{flag:"wx",mode:0o600});\n');
+  const selected = await resolveHost(launcher, { ordinary: true }), bytes = await readFile(launcher);
   const host = { ...selected, parent_pid: process.pid, launcher: { path: launcher, realpath: await realpath(launcher), bytes: bytes.length,
     sha256: createHash('sha256').update(bytes).digest('hex') } };
   const args = ['--mode', 'rpc', '-ns', '--session-dir', join(root, 'sessions')];
   const child = spawnSync(host.file, [...host.prefix, ...args], { encoding: 'utf8', timeout: 15000,
-    env: { ...process.env, NODE_OPTIONS: '--require=' + JSON.stringify(preload) + ' --import=' + JSON.stringify(sourcePreload) } });
+    env: { ...process.env, NODE_OPTIONS: '--require=' + JSON.stringify(preload) + ' --import=' + JSON.stringify(sourcePreload) + ' --import=' + JSON.stringify(sdkPreload) } });
   assert.equal(child.error, undefined); assert.equal(child.status, 0, child.stderr);
   const owned = [{ pid: child.pid, file: host.file, args: [...host.prefix, ...args], observed_close: true, exit_code: child.status, signal: child.signal }];
   const observed = (await Promise.all((await readdir(directory)).map(file => readFile(join(directory, file), 'utf8'))))
     .flatMap(text => text.trim().split('\n').filter(Boolean).map(JSON.parse));
-  return { host, args, owned, observed, sourceLedger, entry, loader };
+  return { host, args, owned, observed, sourceLedger, entry, loader, sdkOwner, actualNode: child.stdout.trim() ? JSON.parse(child.stdout) : null };
 }
 
-for (const kind of ['native', 'wrapper']) test('ordinary ' + kind + ' binds the actual Pi package, Node and source observer to one exited process', async () => {
+for (const kind of ['native', 'wrapper', 'spawn-wrapper']) test('ordinary ' + kind + ' binds the actual Pi package, Node and source observer to one exited process', async () => {
   const f = await observedHostFixture(kind);
   const proof = observedDailyHostProcess(f.host, f.owned, f.observed, f.args);
   assert.equal(proof.entry.realpath, await realpath(f.entry));
-  assert.equal(proof.node.realpath, await realpath(process.execPath));
-  assert.equal(proof.node.version, process.versions.node);
+  assert.equal(f.host.file, f.host.path); assert.deepEqual(f.host.prefix, []);
+  assert.equal(proof.node.realpath, await realpath(f.actualNode.executable));
+  assert.equal(proof.node.version, f.actualNode.version);
   assert.equal(proof.package.version, '1.6.0'); assert.equal(proof.observed_exit, true);
-  assert.equal(proof.pid, f.owned[0].pid);
+  if (kind === 'spawn-wrapper') assert.notEqual(proof.pid, f.owned[0].pid);
+  assert.equal(JSON.parse(await readFile(f.sdkOwner, 'utf8')).pid, proof.pid);
   assert.equal(f.host.launcher.realpath === proof.entry.realpath, kind === 'native');
   const loader = await workflowHostLoader(f.host, f.owned, f.observed, f.args);
   assert.deepEqual(loader.hostProcess, proof);
@@ -81,6 +92,20 @@ for (const kind of ['native', 'wrapper']) test('ordinary ' + kind + ' binds the 
     rows => rows.map(row => row.event === 'process_start' ? { ...row, pid: row.pid + 1 } : row),
     rows => rows.map(row => row.event === 'process_start' ? { ...row, args_sha256: '0'.repeat(64) } : row),
   ]) assert.throws(() => observedDailyHostProcess(f.host, f.owned, change(f.observed), f.args));
+  if (proof.pid !== f.owned[0].pid) {
+    assert.ok(proof.os_ancestry.samples.length >= (kind === 'spawn-wrapper' ? 4 : 3), 'The actual launcher chain must remain observed');
+    for (const change of [
+      row => { delete row.os_ancestry; },
+      row => { row.os_ancestry.complete = false; },
+      row => { row.os_ancestry.stopPid++; },
+      row => { row.os_ancestry.confirmation.stdout = row.os_ancestry.confirmation.stdout.replace(/\d{2}:\d{2}:\d{2}/u, '99:99:99'); },
+      row => { row.monotonic_ns = '0'; },
+    ]) {
+      const rows = structuredClone(f.observed);
+      change(rows.find(row => row.event === 'process_start' && row.host_identity));
+      assert.throws(() => observedDailyHostProcess(f.host, f.owned, rows, f.args), 'Unproven or changed indirect ownership must fail');
+    }
+  }
   await assert.rejects(workflowHostLoader(f.host, f.owned.map(child => ({ ...child, pid: child.pid + 1 })), f.observed, f.args));
   await writeFile(f.entry, '# Changed after the observed launch\n');
   await assert.rejects(workflowHostLoader(f.host, f.owned, f.observed, f.args), /observed Pi entry or package changed/);

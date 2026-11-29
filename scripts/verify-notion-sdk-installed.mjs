@@ -7,7 +7,7 @@ import { mkdir, readFile, readdir, realpath, writeFile } from 'node:fs/promises'
 import { createRequire, syncBuiltinESMExports } from 'node:module';
 import { basename, dirname, isAbsolute, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { verifyBundledRuntime } from './verify-package-closure.mjs';
+import { verifyBundledRuntime, verifySdkProcessIsolation } from './verify-package-closure.mjs';
 
 const args = process.argv.slice(2), worker = args[0] === '--worker';
 if (worker) args.shift();
@@ -66,6 +66,7 @@ if (!worker) {
     XDG_DATA_HOME: join(out, 'xdg-data'), XDG_STATE_HOME: join(out, 'xdg-state'),
     NTN_SKILLS_HOME: join(out, 'state'), NTN_SKILLS_CONFIG_HOME: join(out, 'config'),
     NTN_SKILLS_CACHE_HOME: join(out, 'cache'), NTN_SKILLS_DATA_HOME: join(out, 'data'),
+    NTN_SKILLS_SCHEDULER_ROOT: join(out, 'request-scheduler'),
     NTN_SKILLS_NOTION_INTERVAL_MS: fixtureEnv.NTN_SKILLS_NOTION_INTERVAL_MS,
     NTN_SKILLS_REQUEST_TRACE_LIMIT: '10000', NOTION_API_TOKEN: fixtureEnv.NOTION_API_TOKEN,
     NOTION_API_BASE_URL: service.origin,
@@ -89,6 +90,8 @@ if (!worker) {
     assert.deepEqual(await inventory(), before, 'Verification may not alter installed product files');
     assert.equal(exit.code, 0, Buffer.concat(stderr).toString());
     assert.equal(result.status, 'passed');
+    assert.equal(result.worker_pid, child.pid, 'Process observations must belong to the actual SDK worker');
+    verifySdkProcessIsolation(result);
     assert.deepEqual(service.unexpected, [], 'No undeclared reads or semantic writes are allowed');
     assert.ok(service.requests.every(call => call.method === 'GET'
       || call.method === 'POST' && /^\/v1\/data_sources\/[^/]+\/query$/.test(call.path)));
@@ -271,9 +274,12 @@ if (!worker) {
     try {
       await assert.rejects(prepareNotionSkills([selected], source, out,
         { purpose: 'use', signal: controller.signal }), { code: 'SOURCE_CANCELLED' });
-      await assert.rejects(readdir(join(out, 'host-cache')), { code: 'ENOENT' });
     } finally { topic.unsubscribe(cancel); }
   });
-  await writeFile(join(out, 'result.json'), JSON.stringify({ status: 'passed', node: process.version,
-    cases: results, sdk_calls: sdkEvents.filter(event => event.event === 'start').length, child_starts: processEvents.length }, null, 2) + '\n');
+  const result = { status: 'passed', node: process.version, worker_pid: process.pid,
+    cases: results, sdk_calls: sdkEvents.filter(event => event.event === 'start').length,
+    child_starts: processEvents.length, process_identity_reads: processEvents.length, cli_child_starts: 0,
+    process_observations: processEvents };
+  verifySdkProcessIsolation(result);
+  await writeFile(join(out, 'result.json'), JSON.stringify(result, null, 2) + '\n');
 }

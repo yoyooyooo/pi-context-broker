@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -20,8 +20,7 @@ function store() {
   db.exec('PRAGMA application_id=1314147907;\n'
     + 'CREATE TABLE catalogs(scope TEXT,selection TEXT,generation INTEGER,payload TEXT,PRIMARY KEY(scope,selection));\n'
     + 'CREATE TABLE cache_fences(scope TEXT,identity TEXT,generation INTEGER,retired_through INTEGER,PRIMARY KEY(scope,identity));\n'
-    + 'CREATE TABLE identities(id TEXT PRIMARY KEY,scope TEXT);\n'
-    + 'CREATE TABLE snapshots(id TEXT PRIMARY KEY);');
+    + 'CREATE TABLE identities(id TEXT PRIMARY KEY,scope TEXT);');
   db.prepare('INSERT INTO identities VALUES(?,?)').run('auth', scope);
   db.prepare('INSERT INTO catalogs VALUES(?,?,?,?)').run(scope, selection, 1, JSON.stringify(current));
   db.prepare('INSERT INTO cache_fences VALUES(?,?,?,?)').run(scope, 'catalog-' + selection, 1, 0);
@@ -31,36 +30,64 @@ function store() {
 function evidence() {
   const f = store(), seed = seedMetadataRetirement(f), piPid = 700;
   seed.seeded_monotonic_ns = '50';
-  const afterRetire = structuredClone(seed.after);
-  const affected = [...seed.inserted.filter(row => row.role.startsWith('affected-')), seed.target];
+  const closed = structuredClone(seed.after), target = closed.catalogs.find(row => row.selection === f.selection);
+  const advanced = { ...f.current, generation: 2, fetched_at: '2026-11-27T00:00:01.000Z' };
+  target.generation = 2; target.payload = JSON.stringify(advanced); target.payload_sha256 = hash(target.payload);
+  closed.fences.find(row => row.identity === 'catalog-' + f.selection).generation = 2;
+  const afterRetire = structuredClone(closed);
+  const affected = [...seed.inserted.filter(row => row.role.startsWith('affected-')), { ...seed.target, generation: 2 }];
   for (const row of affected) {
     afterRetire.catalogs = afterRetire.catalogs.filter(item => item.scope !== row.scope || item.selection !== row.selection);
     afterRetire.fences.find(item => item.scope === row.scope && item.identity === 'catalog-' + row.selection).retired_through = row.generation;
   }
-  const rebuilt = structuredClone(afterRetire), payload = JSON.stringify({ ...f.current, generation: 2 });
-  rebuilt.catalogs.push({ scope: f.scope, selection: f.selection, generation: 2, payload, payload_sha256: hash(payload) });
-  rebuilt.fences.find(row => row.scope === f.scope && row.identity === 'catalog-' + f.selection).generation = 2;
+  const rebuiltAt = generation => {
+    const state = structuredClone(afterRetire), payload = JSON.stringify({ ...f.current, generation });
+    state.catalogs.push({ scope: f.scope, selection: f.selection, generation, payload, payload_sha256: hash(payload) });
+    state.fences.find(row => row.scope === f.scope && row.identity === 'catalog-' + f.selection).generation = generation;
+    return state;
+  };
   const snapshot = (kind, event, time, state) => ({ observer_pid: piPid, observer_monotonic_ns: String(time), kind,
     event: { ...event, kind, observer_pid: piPid, observer_monotonic_ns: String(time - 1) }, state });
   const snapshots = [
-    snapshot('manager_transport', { event: 'close', child_pid: 800, code: 0, signal: null }, 100, structuredClone(seed.after)),
+    snapshot('manager_transport', { event: 'close', child_pid: 800, code: 0, signal: null }, 100, closed),
     snapshot('context-broker.notion-materialization', { event: 'result', status: 'ready', phase: 'management' }, 200, afterRetire),
-    snapshot('context-broker.notion-sdk', { operation: 'service-sync', event: 'end', id: 'service-sync', status: 'completed' }, 240, structuredClone(afterRetire)),
-    snapshot('context-broker.notion-sdk-result', { operation: 'list', id: 'complete-list', value: structuredClone(f.current) }, 400, rebuilt),
+    snapshot('context-broker.notion-sdk', { operation: 'service-sync', event: 'end', id: 'service-sync', status: 'completed' }, 240, rebuiltAt(3)),
+    snapshot('context-broker.notion-sdk-result', { operation: 'list', id: 'complete-list', value: { ...structuredClone(f.current), generation: 4,
+      freshness: { policy: 'refresh', stale: false } } }, 400, rebuiltAt(4)),
   ];
-  return { seed, piPid, snapshots, events: [...snapshots.map(row => row.event), { kind: 'context-broker.notion-sdk-result', operation: 'consume', observer_pid: piPid, observer_monotonic_ns: '300', value: { status: 'ready' } }],
+  return { seed, piPid, snapshots, events: [...snapshots.slice(0, 3).map(row => row.event),
+    { kind: 'context-broker.notion-sdk-result', operation: 'consume', observer_pid: piPid, observer_monotonic_ns: '300', value: { status: 'ready' } },
+    { kind: 'context-broker.notion-sdk', operation: 'list', event: 'start', id: 'complete-list', observer_pid: piPid, observer_monotonic_ns: '350' },
+    snapshots[3].event,
+    { kind: 'context-broker.notion-sdk', operation: 'list', event: 'end', id: 'complete-list', status: 'completed', observer_pid: piPid, observer_monotonic_ns: '410' }],
+  frames: [{ type: 'message_start', message: { role: 'user', content: '$root Apply this Skill.' } },
+    { type: 'agent_end' }, { type: 'agent_settled', aborted: false },
+    { type: 'message_start', message: { role: 'user', content: 'Refresh the explicit directory.' } },
+    { type: 'tool_execution_start', toolCallId: 'post-retirement-list', toolName: 'notion_list', args: { refresh: true } },
+    { type: 'tool_execution_end', toolCallId: 'post-retirement-list', isError: false }],
   source: [{ phase: 'materialize', method: 'GET', status: 200, terminal: 'finished', request_bytes_complete: true, response_bytes_complete: true,
-    started_monotonic_ns: '220', ended_monotonic_ns: '280' }] };
+    started_monotonic_ns: '355', ended_monotonic_ns: '380' }] };
 }
 
 test('metadata seed keeps the current row, no body, two other current selections and independent canaries', () => {
   const f = store(), seed = seedMetadataRetirement(f);
   assert.equal(seed.before.catalogs.length, 1); assert.equal(seed.after.catalogs.length, 5);
-  assert.equal(seed.after.snapshots, 0);
+  assert.deepEqual(seed.after.packages, []);
   assert.deepEqual(seed.after.catalogs.find(row => row.selection === f.selection), seed.before.catalogs[0]);
   assert.equal(seed.inserted.filter(row => row.role.startsWith('affected-')).length, 2);
   assert.throws(() => seedMetadataRetirement(f));
   assert.deepEqual(metadataRetirementState(f.path), seed.after);
+});
+
+test('metadata-only seeding detects actual published core packages without a retired body table', () => {
+  const f = store(), artifact = 's_' + 'a'.repeat(64), directory = join(f.base, 'packages', artifact);
+  mkdirSync(join(directory, 'tree'), { recursive: true });
+  writeFileSync(join(directory, 'tree', 'SKILL.md'), 'Original body\n');
+  const manifest = Buffer.from(JSON.stringify({ snapshot_id: artifact }));
+  writeFileSync(join(directory, 'manifest.json'), manifest);
+  assert.deepEqual(metadataRetirementState(f.path).packages,
+    [{ artifact_id: artifact, manifest_bytes: manifest.length, manifest_sha256: hash(manifest) }]);
+  assert.throws(() => seedMetadataRetirement(f), /must not preload installed bodies/);
 });
 
 test('passive snapshots retain complete original state bytes and independently reject tampering', () => {
@@ -74,8 +101,11 @@ test('passive snapshots retain complete original state bytes and independently r
   assert.throws(() => readMetadataRetirementEvidence(f.base));
 });
 
-test('metadata retirement evidence requires service synchronization and selected consumption before an explicit catalog rebuild', () => {
-  assert.equal(assertMetadataRetirementEvidence(evidence()).affected_catalogs_retired, 2);
+test('metadata retirement fences the actual latest generation while the service rebuilds one catalog and later explicit refresh remains independent', () => {
+  const result = assertMetadataRetirementEvidence(evidence());
+  assert.equal(result.affected_catalogs_retired, 2);
+  assert.equal(result.seed_generation, 1); assert.equal(result.prior_generation, 2);
+  assert.equal(result.synchronized_generation, 3); assert.equal(result.refreshed_generation, 4);
 });
 const mutations = [
   ['missing old row at actual manager close', value => { value.snapshots[0].state.catalogs = []; }],
@@ -86,9 +116,20 @@ const mutations = [
   ['unrelated same-scope fence modified', value => { value.snapshots[1].state.fences.find(row => row.identity === 'catalog-' + value.seed.inserted[2].selection).retired_through = 13; }],
   ['missing complete refresh', value => { value.snapshots.pop(); }],
   ['refresh before finalization', value => { value.snapshots[3].observer_monotonic_ns = '150'; }],
-  ['consume before service synchronization', value => { value.events.at(-1).observer_monotonic_ns = '220'; }],
-  ['consume waits for an implicit catalog barrier', value => { value.events.at(-1).observer_monotonic_ns = '450'; }],
-  ['service rebuilds explicit catalog implicitly', value => { value.snapshots[2].state.catalogs.push(value.seed.before.catalogs[0]); }],
+  ['consume before service synchronization', value => { value.events.find(row => row.operation === 'consume').observer_monotonic_ns = '220'; }],
+  ['explicit refresh before selected consumption', value => { value.events.find(row => row.operation === 'consume').observer_monotonic_ns = '450'; }],
+  ['service republishes a retired catalog generation', value => {
+    value.snapshots[2].state.catalogs = value.snapshots[2].state.catalogs.filter(row => row.selection !== value.seed.target.selection);
+    value.snapshots[2].state.catalogs.push(value.seed.before.catalogs[0]);
+  }],
+  ['fence retires only the seed instead of the actual manager-close generation', value => {
+    value.snapshots[1].state.fences.find(row => row.identity === 'catalog-' + value.seed.target.selection).retired_through = 1;
+  }],
+  ['explicit refresh silently replaced with a cached observation', value => { value.snapshots[3].event.value.freshness.policy = 'max_age'; }],
+  ['stale explicit refresh', value => { value.snapshots[3].event.value.freshness.stale = true; }],
+  ['returned record from another Library', value => { value.snapshots[3].event.value.records.push({ locator: { library_id: 'foreign' } }); }],
+  ['missing explicit RPC', value => { value.frames.splice(4, 1); }],
+  ['same-activity continuation instead of the next input', value => { value.frames[2].type = 'agent_end'; }],
   ['nonzero actual manager exit', value => { value.snapshots[0].event.code = 1; }],
   ['signal pretending to be exit zero', value => { value.snapshots[0].event.signal = 'SIGTERM'; }],
   ['failed finalization pretending to be ready', value => { value.snapshots[1].event.status = 'failed'; }],
@@ -97,7 +138,7 @@ const mutations = [
   ['snapshot detached from actual SDK events', value => { value.events.shift(); }],
   ['partial returned catalog', value => { value.snapshots[3].event.value.coverage.exhaustive = false; }],
   ['HTTP before retirement', value => { value.source[0].started_monotonic_ns = '150'; }],
-  ['body prewarming', value => { value.seed.before.snapshots = 1; }],
+  ['body prewarming', value => { value.seed.before.packages = [{ artifact_id: 's_' + 'a'.repeat(64) }]; }],
 ];
 for (const [name, mutate] of mutations) test('metadata retirement evidence rejects ' + name, () => {
   const value = evidence(); mutate(value); assert.throws(() => assertMetadataRetirementEvidence(value));

@@ -3,11 +3,13 @@ import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
-import { access, mkdir, mkdtemp, readFile, realpath, rename, symlink, writeFile } from 'node:fs/promises';
+import { access, cp, mkdir, mkdtemp, readFile, realpath, rename, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join, relative } from 'node:path';
-import { agentWorkflowArgs, agentWorkflowEnvironment, agentWorkflowProjectSettings, agentWorkflowSourceConfig, selectWorkflowLibrary, workflowSelectedLibrary, bindPairedWorkflowEvidence, prepareWorkflowTemporaryEnvironment, prepareWorkflowMcpAuthorization, workflowImplementationEvidence, workflowSourceSlice, workflowCatalogFault, awaitWorkflowCatalog, workflowToolHistory, workflowLocalViews } from './notion-agent-workflow-runtime.mjs';
+import { agentWorkflowArgs, agentWorkflowEnvironment, agentWorkflowProjectSettings, agentWorkflowSourceConfig, selectWorkflowLibrary, workflowSelectedLibrary, bindPairedWorkflowEvidence, prepareWorkflowTemporaryEnvironment, prepareWorkflowMcpAuthorization, workflowImplementationEvidence, workflowSourceSlice, workflowCatalogFault, awaitWorkflowCatalog, workflowToolHistory, workflowLocalViews, verifyWorkflowInstallation } from './notion-agent-workflow-runtime.mjs';
 import { validateCandidateTurn } from './verify-pi-daily-candidate.mjs';
+import { fileInventory, selectedCliInputs } from './next-build-identity.mjs';
+import { verifyArchiveInstallation } from './verify-package-closure.mjs';
 
 const execute = promisify(execFile);
 const rootA = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', rootB = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
@@ -52,6 +54,93 @@ async function temporaryFixture(t) {
   const projectRoot = join(root, 'project'); await mkdir(projectRoot);
   return { root, runId: ownership.runId, ownership, projectRoot };
 }
+
+async function installedWorkflowFixture(t) {
+  const { root } = await temporaryFixture(t), config = { verification: { sources: {}, archives: {} } };
+  const digest = bytes => createHash('sha256').update(bytes).digest('hex');
+  const pair = { version: 1, kind: 'paired-build', sources: {}, candidate: { mode: 'packed', packages: {} } };
+  const git = async (cwd, ...args) => (await execute('git', ['-C', cwd, ...args])).stdout.trim();
+  const commit = async cwd => {
+    await git(cwd, 'add', '.');
+    await git(cwd, '-c', 'user.name=Workflow fixture', '-c', 'user.email=fixture@example.invalid', '-c', 'commit.gpgsign=false', 'commit', '-m', 'owned fixture');
+    await git(cwd, 'push', 'origin', 'next');
+    return git(cwd, 'rev-parse', 'HEAD');
+  };
+  for (const repository of ['cli', 'broker']) {
+    const source = join(root, repository + '-source'), installed = join(root, repository + '-installed');
+    await mkdir(join(source, 'src'), { recursive: true });
+    await writeFile(join(source, 'src/current.ts'), 'export const value = 1;\n');
+    if (repository === 'cli') {
+      await mkdir(join(source, 'verification'));
+      await writeFile(join(source, 'verification/skill-domains.json'), '{"version":1}\n');
+      await writeFile(join(source, 'verification/run-receipt.mjs'), 'export const assertRunReceipt = () => {};\n');
+    }
+    await git(source, 'init', '--initial-branch=next');
+    const origin = join(root, repository + '-origin.git');
+    await git(root, 'init', '--bare', '--initial-branch=next', origin);
+    await git(source, 'remote', 'add', 'origin', origin);
+    const revision = await commit(source);
+    config.verification.sources[repository] = { root: source, commit: revision, remote: 'origin', url: origin };
+    pair.sources[repository] = { commit: revision, ...await fileInventory(source, repository === 'cli' ? ['src', 'verification'] : ['src']) };
+    config[repository + 'Root'] = installed;
+    await mkdir(join(installed, 'dist'), { recursive: true });
+    await writeFile(join(installed, 'package.json'), JSON.stringify({ name: repository === 'cli' ? 'ntn-skills' : 'pi-context-broker', version: '1.0.0' }) + '\n');
+  }
+  for (const name of ['ntn-skills.js', 'sdk.js', 'management.js', 'ref.cjs'])
+    await writeFile(join(config.cliRoot, 'dist', name), 'actual installed ' + name + '\n');
+  await mkdir(join(config.cliRoot, 'skills'));
+  await writeFile(join(config.cliRoot, 'skills/SKILL.md'), '# Actual installed skill\n');
+  await writeFile(join(config.cliRoot, 'THIRD_PARTY_NOTICES.md'), 'complete notices\n');
+  await mkdir(join(config.brokerRoot, 'src'));
+  await writeFile(join(config.brokerRoot, 'src/index.ts'), 'export default {};\n');
+  await writeFile(join(config.brokerRoot, 'dist/ntn-skills-sdk.mjs'), 'actual paired SDK\n');
+  const selected = await fileInventory(config.cliRoot, selectedCliInputs);
+  const build = { version: 1, kind: 'broker-build', input_roots: ['src'],
+    source: await fileInventory(config.verification.sources.broker.root, ['src']), selected_cli: selected,
+    artifacts: await fileInventory(config.brokerRoot, ['src', 'dist/ntn-skills-sdk.mjs']) };
+  await writeFile(join(config.brokerRoot, 'dist/next-build.json'), JSON.stringify(build) + '\n');
+  pair.selected_cli_sha256 = selected.sha256;
+  for (const repository of ['cli', 'broker']) {
+    const installed = config[repository + 'Root'], stage = join(root, repository + '-archive'), archive = join(root, repository + '.tgz');
+    await mkdir(stage); await cp(installed, join(stage, 'package'), { recursive: true });
+    await execute('tar', ['-czf', archive, '-C', stage, 'package']);
+    const closure = await verifyArchiveInstallation(installed, archive, digest(await readFile(archive)));
+    config.verification.archives[repository] = archive;
+    pair.candidate.packages[repository] = { name: repository === 'cli' ? 'ntn-skills' : 'pi-context-broker', closure };
+  }
+  const path = join(root, 'paired-build.json'); await writeFile(path, JSON.stringify(pair) + '\n');
+  config.verification.build = { path, sha256: digest(await readFile(path)) };
+  return { root, config, pair, git, commit };
+}
+
+test('installed natural workflows bind exact archives to separate real next sources without a package Git checkout', async t => {
+  const fixture = await installedWorkflowFixture(t), { config } = fixture;
+  for (const path of [config.cliRoot, config.brokerRoot]) await assert.rejects(fixture.git(path, 'rev-parse', '--show-toplevel'));
+  const proof = await verifyWorkflowInstallation(config);
+  assert.deepEqual(proof.sources.map(source => source.commit), ['cli', 'broker'].map(role => config.verification.sources[role].commit));
+  assert.equal(proof.packages.broker.root, config.brokerRoot);
+  assert.equal(proof.contractIndex.realpath, join(config.verification.sources.cli.root, 'verification/skill-domains.json'));
+  const relocated = join(fixture.root, 'relocated-cli'); await cp(config.cliRoot, relocated, { recursive: true });
+  assert.equal((await verifyWorkflowInstallation({ ...config, cliRoot: relocated })).packages.cli.sha256, proof.packages.cli.sha256,
+    'A cross-machine installation is bound by original archive bytes, not the builder absolute path');
+  await writeFile(join(relocated, 'dist/sdk.js'), 'same-version different SDK\n');
+  await assert.rejects(verifyWorkflowInstallation({ ...config, cliRoot: relocated }), /Installed package differs/u);
+});
+
+test('natural installed provenance rejects a new next commit and mutable contract source even when package versions stay equal', async t => {
+  const fixture = await installedWorkflowFixture(t), { config } = fixture;
+  const cli = config.verification.sources.cli.root, index = join(cli, 'verification/skill-domains.json');
+  const original = await readFile(index);
+  await writeFile(index, '{"version":999}\n');
+  await assert.rejects(verifyWorkflowInstallation(config), /unfinished work/u);
+  await writeFile(index, original);
+  await writeFile(join(cli, 'src/current.ts'), 'export const value = 2;\n');
+  const newer = await fixture.commit(cli);
+  config.verification.sources.cli.commit = newer;
+  await assert.rejects(verifyWorkflowInstallation(config), /not the paired package source/u);
+  await writeFile(config.verification.build.path, JSON.stringify({ ...fixture.pair, kind: 'counterfeit' }) + '\n');
+  await assert.rejects(verifyWorkflowInstallation(config), /paired build receipt changed/u);
+});
 
 test('connected and offline workflow assertions bind only the actual paired package bodies without prompt injection', async t => {
   const fixture = await temporaryFixture(t), brokerRoot = join(fixture.root, 'broker');

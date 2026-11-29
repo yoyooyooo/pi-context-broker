@@ -14,20 +14,20 @@ import { blockedMaterializationScenario, blockedMaterializationFacts, captureBlo
 // These cases are part of notion-sdk-pi, with the same installed artifact and
 // actual Pi provider serializer. There is no alternate test runner or mock SDK.
 export const materializationScenarios = Object.freeze([
-  'source-materialize-legacy', 'source-materialize-first',
-  'source-materialize-legacy-source', 'source-materialize-growth',
+  'source-materialize-unprepared-members', 'source-materialize-first',
+  'source-materialize-unprepared-source', 'source-materialize-growth',
   'source-materialize-native-root', 'source-materialize-cancel-late', 'source-materialize-cold-budget', 'source-materialize-metadata-retirement', blockedMaterializationScenario,
 ]);
 const initialFor = name => ({
-  'source-materialize-legacy': 'legacy-members', 'source-materialize-first': 'source-only',
-  'source-materialize-legacy-source': 'legacy-source', 'source-materialize-growth': 'manifest-growth',
+  'source-materialize-unprepared-members': 'unprepared-members', 'source-materialize-first': 'source-only',
+  'source-materialize-unprepared-source': 'unprepared-source', 'source-materialize-growth': 'manifest-growth',
   'source-materialize-native-root': 'native-root', 'source-materialize-cancel-late': 'source-only',
-  'source-materialize-cold-budget': 'legacy-source', 'source-materialize-metadata-retirement': 'legacy-source',
+  'source-materialize-cold-budget': 'unprepared-source', 'source-materialize-metadata-retirement': 'unprepared-source',
   [blockedMaterializationScenario]: 'source-only',
 })[name];
 const hash = value => createHash('sha256').update(value).digest('hex');
 const processIdentityRead = row => row.api === 'spawnSync' && row.command === '/bin/ps'
-  && Array.isArray(row.args) && row.args.length === 4 && row.args[0] === '-p' && /^\d+$/u.test(row.args[1])
+  && Array.isArray(row.args) && row.args.length === 4 && row.args[0] === '-p' && row.args[1] === String(row.observer_pid)
   && row.args[2] === '-o' && row.args[3] === 'lstart=';
 const save = (path, value) => writeFile(path, JSON.stringify(value, null, 2) + '\n', { mode: 0o600 });
 const rows = async path => (await readFile(path, 'utf8').catch(error => {
@@ -702,6 +702,9 @@ syncBuiltinESMExports();
         ...(name === 'source-materialize-metadata-retirement' && number === 1 ? { CURRENT_METADATA_RETIREMENT_CONFIG: join(base, 'metadata-retirement-config.json') } : {}) });
       await mkdir(env.NTN_SKILLS_CONFIG_HOME, { recursive: true, mode: 0o700 });
       await save(join(env.NTN_SKILLS_CONFIG_HOME, 'config.json'), { default_library: source.library });
+      if (name === 'source-materialize-cold-budget') await save(join(env.NTN_SKILLS_CONFIG_HOME, 'consumer-service.json'), {
+        version: 1, libraries: [], observe_interval_ms: 300000, preparation_concurrency: 2,
+      });
       await save(join(env.NTN_SKILLS_CONFIG_HOME, 'source-manager.json'), manager.binding);
       const empty = {};
       for (const path of [env.NTN_SKILLS_HOME, env.NTN_SKILLS_CACHE_HOME]) {
@@ -727,6 +730,10 @@ syncBuiltinESMExports();
       service.setPhase(phase); git.setPhase(phase);
       const serviceEnv = { ...client.env }; delete serviceEnv.NODE_OPTIONS;
       client.consumer = await service.startConsumer(serviceEnv, { entrypoint: join(info.packageRoot, 'dist/ntn-skills.mjs') });
+      if (name === 'source-materialize-cold-budget') {
+        assert.deepEqual(client.consumer.status.configuration.libraries, [], 'Cold Source discovery must explicitly exclude background library prewarming');
+        assert.equal(client.consumer.status.configuration.preparation_concurrency, 2);
+      }
       await save(join(client.root, phase + '-consumer-service.json'), { pid: client.consumer.pid, status: client.consumer.status,
         entry: join(info.packageRoot, 'dist/ntn-skills.mjs'), cli_sha256: info.identity.broker.runtime.cli_sha256 });
       rpc = await startRpc({ host: info.host, args: client.args, cwd: client.root, env: client.env, timeoutMs: 360000 });
@@ -780,7 +787,7 @@ syncBuiltinESMExports();
       assert.ok(completed.every(row => ['none', 'management'].includes(row.effects.remote_writes) && row.effects.projection === 'none'));
       assert.ok(consumeValues(events, processes[0].pid).length > 0, 'Management receipt is not a consumption receipt');
     });
-    if (name === 'source-materialize-metadata-retirement') await step('an explicit remote list rebuilds only after service synchronization and selected consumption', async () => {
+    if (name === 'source-materialize-metadata-retirement') await step('a later independent explicit list refreshes the service catalog after complete selected consumption', async () => {
       plan = { mode: 'call', call: { type: 'toolCall', id: 'post-retirement-list', name: 'notion_list', arguments: { query: alias, limit: 100, refresh: true } } };
       await rpc.prompt('Refresh the explicit remote directory for this selected Skill.');
       const result = rpc.frames.find(row => row.type === 'tool_execution_end' && row.toolCallId === 'post-retirement-list');
@@ -794,7 +801,7 @@ syncBuiltinESMExports();
       session: firstFinal, piPid: processes[0].pid,
     })));
     if (name === 'source-materialize-metadata-retirement') await save(join(base, 'metadata-retirement-result.json'),
-      assertMetadataRetirementEvidence({ ...readMetadataRetirementEvidence(base), events: await rows(join(base, 'sdk.jsonl')), source: service.requests, piPid: processes[0].pid }));
+      assertMetadataRetirementEvidence({ ...readMetadataRetirementEvidence(base), events: await rows(join(base, 'sdk.jsonl')), source: service.requests, frames: rpc.frames, piPid: processes[0].pid }));
     const initialManagement = management(await rows(join(base, 'sdk.jsonl'))).filter(row => row.event === 'result');
     const sessionManagement = firstFinal.branch.filter(entry => entry.customType === 'context-broker-materialization');
     assert.equal(sessionManagement.length, initialManagement.length);
@@ -862,10 +869,13 @@ syncBuiltinESMExports();
       if (!rpc.lifecycle.some(row => row.event === 'close')) await rpc.stop().catch(error => { failure ??= error; });
       await save(join(base, 'rpc.json'), rpc.frames); await save(join(base, 'rpc-lifecycle.json'), rpc.lifecycle);
     }
-    if (provider) await provider.close(); if (service) await service.close(); await git.close();
+    const cleanup = await Promise.allSettled([provider?.close(), service?.close(), git.close()]);
+    const cleanupError = cleanup.find(result => result.status === 'rejected')?.reason;
+    failure ??= cleanupError;
     await save(join(base, 'wire-source-assertions.json'), proofs);
     await save(join(base, 'provider-index.json'), wire.map(({ file, sha256, record }) => ({ file, sha256, ...record })));
     await save(join(base, 'scenario.json'), { name, status: failure ? 'failed' : 'passed', steps, ...(failure ? { error: failure.message, stack: failure.stack } : {}) });
+    if (cleanupError) throw failure;
   }
 }
 
@@ -1044,6 +1054,11 @@ export async function verifyMaterializationEvidence({ base, entry, source, event
   assert.notEqual(credentialScopes.clients[0].path, credentialScopes.clients[1].path);
   assert.equal(manager.binding.kind, 'local'); assert.equal(manager.config.projection, 'none'); assert.equal(manager.config.notion_api_origin.startsWith('http://127.0.0.1:'), true);
   const clients = await Promise.all([1, 2].map(async n => JSON.parse(await readFile(join(base, 'client-' + n + '/launch.json'), 'utf8'))));
+  if (entry.name === 'source-materialize-cold-budget') for (const [number, phase] of [[1, 'discovery'], [2, 'independent-client']]) {
+    const consumer = JSON.parse(await readFile(join(base, 'client-' + number, phase + '-consumer-service.json'), 'utf8'));
+    assert.deepEqual(consumer.status.configuration.libraries, []);
+    assert.equal(consumer.status.configuration.preparation_concurrency, 2);
+  }
   for (const client of clients) {
     assert.equal(client.copied_consumer_state, false); assert.deepEqual(client.manager_binding, manager.binding);
     assert.notEqual(client.consumer_credential_sha256, manager.config.credentials.notion_token_sha256);
@@ -1117,7 +1132,8 @@ export async function verifyMaterializationEvidence({ base, entry, source, event
   });
   if (entry.name === 'source-materialize-metadata-retirement') assert.deepEqual(
     JSON.parse(await readFile(join(base, 'metadata-retirement-result.json'), 'utf8')),
-    assertMetadataRetirementEvidence({ ...readMetadataRetirementEvidence(base), events, source, piPid: receipt.processes[0].pid }));
+    assertMetadataRetirementEvidence({ ...readMetadataRetirementEvidence(base), events, source,
+      frames: JSON.parse(await readFile(join(base, 'materialize-rpc.json'), 'utf8')), piPid: receipt.processes[0].pid }));
   const sessionManagement = session.branch.filter(row => row.customType === 'context-broker-materialization');
   assert.equal(sessionManagement.length, starts.length);
   for (const row of sessionManagement) {

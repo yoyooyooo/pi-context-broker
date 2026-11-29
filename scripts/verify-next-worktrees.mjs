@@ -30,10 +30,10 @@ export async function machineFingerprint() {
     sha256: createHash('sha256').update('context-broker:daily-machine:v1\0' + platform + '\0' + identity.toLowerCase()).digest('hex') };
 }
 
-/** Query the real origin, never a possibly stale refs/remotes/origin/next. */
-async function originNext(root) {
+/** Query the declared remote, never a possibly stale local tracking ref. */
+async function remoteNext(root, remote) {
   return new Promise((resolve, reject) => {
-    const child = spawn('git', ['-C', root, 'ls-remote', '--exit-code', 'origin', 'refs/heads/next'],
+    const child = spawn('git', ['-C', root, 'ls-remote', '--exit-code', remote, 'refs/heads/next'],
       { detached: true, stdio: ['ignore', 'pipe', 'pipe'],
         env: { ...process.env, GIT_TERMINAL_PROMPT: '0', GIT_ASKPASS: '', SSH_ASKPASS_REQUIRE: 'never' } });
     let output = '', settled = false, timer;
@@ -47,7 +47,7 @@ async function originNext(root) {
       child.stdout.destroy(); child.stderr.destroy();
       if (error) reject(error); else resolve(commit);
     };
-    const unavailable = () => blocked('ORIGIN_NEXT_UNAVAILABLE', 'Could not verify the real origin/next within the 10-second non-interactive query budget.');
+    const unavailable = () => blocked('REMOTE_NEXT_UNAVAILABLE', 'Could not verify the real ' + remote + '/next within the 10-second non-interactive query budget.');
     timer = setTimeout(() => finish(unavailable()), ORIGIN_TIMEOUT_MS);
     child.stdout.on('data', chunk => {
       output += chunk.toString('utf8');
@@ -64,18 +64,27 @@ async function originNext(root) {
     });
   });
 }
-async function checkout(spec, packageRoot, packagePath) {
+export async function verifyNextSource(spec) {
   assert.ok(spec && isAbsolute(spec.root) && /^[a-f0-9]{40}$/.test(spec.commit), 'Bind each next checkout to a complete target commit');
   const root = await realpath(spec.root);
+  const remote = spec.remote ?? 'origin';
+  assert.ok(typeof remote === 'string' && /^[a-zA-Z0-9][a-zA-Z0-9._-]*$/u.test(remote), 'Select one configured Git remote');
+  const url = git(root, 'remote', 'get-url', remote);
+  assert.ok(url && !/^https?:\/\/[^/]*@/iu.test(url), 'Use a credential-free Git remote URL');
+  if (spec.url !== undefined) assert.equal(url, spec.url, 'The declared authoritative Git remote URL changed');
   assert.equal(await realpath(git(root, 'rev-parse', '--show-toplevel')), root, 'The selected path must be the checkout root');
   assert.equal(git(root, 'branch', '--show-current'), 'next', 'Daily delivery must use the next branch');
   const commit = git(root, 'rev-parse', 'HEAD');
   assert.equal(commit, spec.commit, 'The machine has not reached the target next commit');
   assert.equal(git(root, 'status', '--porcelain', '--untracked-files=all'), '', 'Commit or isolate unfinished work before daily delivery');
-  assert.equal(await realpath(packageRoot), await realpath(join(root, packagePath)), 'The daily package points outside the target next worktree');
-  const origin = await originNext(root);
-  assert.equal(origin, spec.commit, 'The real origin/next no longer matches the declared target');
-  return { root, commit, branch: 'next', origin_next: origin, package_root: await realpath(packageRoot) };
+  const remoteCommit = await remoteNext(root, remote);
+  assert.equal(remoteCommit, spec.commit, 'The real ' + remote + '/next no longer matches the declared target');
+  return { root, commit, branch: 'next', remote: { name: remote, url, next: remoteCommit } };
+}
+async function checkout(spec, packageRoot, packagePath) {
+  const source = await verifyNextSource(spec);
+  assert.equal(await realpath(packageRoot), await realpath(join(source.root, packagePath)), 'The daily package points outside the target next worktree');
+  return { ...source, package_root: await realpath(packageRoot) };
 }
 export async function verifyCurrentBuild(sourceRoot, packageRoot, kind) {
   const receipt = await json(join(packageRoot, 'dist/next-build.json'));
@@ -118,7 +127,9 @@ plus worktrees.cli and worktrees.broker, each with an absolute root and complete
 
 Verification checks clean next branches, exact commits, current source/build
 bytes, the raw and embedded CLI/SDK, and a stable machine fingerprint. It queries
-the real origin/next with a 10-second non-interactive budget for each repository.
+the real configured remote/next with a 10-second non-interactive budget for each repository.
+Each worktree may declare remote and its exact credential-free url; otherwise
+the existing worktree delivery contract selects origin.
 Missing machine identity or unavailable remote access produces blocked.
 
 The version:2 receipt has scope:next-worktree-source-and-build and

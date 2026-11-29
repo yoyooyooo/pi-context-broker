@@ -51,7 +51,7 @@ test('current command boundary rejects retired or ambiguous invocation before I/
   assert.equal(parseArgs(['run', ...options, '--out', '/owned/result', '--scenario', 'http-cache-recovery'])['--scenario'], 'http-cache-recovery');
   assert.equal(parseArgs(['run', ...options, '--out', '/owned/result', '--scenario', 'http-warm-restart'])['--scenario'], 'http-warm-restart');
   assert.equal(parseArgs(['run', ...options, '--out', '/owned/result', '--scenario', 'http-warm-directory-expired'])['--scenario'], 'http-warm-directory-expired');
-  for (const scenario of ['http-smart-revalidate', 'http-smart-current', 'source-materialize-legacy', 'source-materialize-first', 'source-materialize-legacy-source', 'source-materialize-growth', 'source-materialize-native-root', 'source-materialize-cancel-late', 'source-materialize-cold-budget', 'source-materialize-metadata-retirement', 'source-materialize-blocked-member'])
+  for (const scenario of ['http-smart-revalidate', 'http-smart-current', 'source-materialize-unprepared-members', 'source-materialize-first', 'source-materialize-unprepared-source', 'source-materialize-growth', 'source-materialize-native-root', 'source-materialize-cancel-late', 'source-materialize-cold-budget', 'source-materialize-metadata-retirement', 'source-materialize-blocked-member'])
     assert.equal(parseArgs(['run', ...options, '--out', '/owned/result', '--scenario', scenario])['--scenario'], scenario);
   for (const args of [
     ['cleanup', '--evidence', '/owned/result'], ['run', ...options], ['run', ...options, '--out', 'relative'],
@@ -442,7 +442,7 @@ async function smartRevalidationEvidence() {
     observations: owners.map(owner => ({ id: owner, payload: { snapshot_id: 'snapshot-' + owner, validated_at: validatedAt, shared_body_valid_until: bodyTime + day } })),
     snapshots: structuredClone(snapshots), objects: structuredClone(objects), protected_sqlite: { current_facts: { rows: 2, sha256: hash('original facts') } },
   });
-  const receipt = { version: 1, fixture_sha256: hash(JSON.stringify(facts)), owners, full_body_max_age_ms: day,
+  const receipt = { version: 2, fixture_sha256: hash(JSON.stringify(facts)), owners, full_body_max_age_ms: day,
     processes: [], costs: [], proofs: {}, states: { cold: state(now, now), 'full-warm': state(now, now), metadata: state(now, now + 4000), 'body-expiry': state(now + 7000, now + 7000) } };
   const agedAt = now + 5000, expiredAt = agedAt - day - 1000;
   receipt.aging = { mode: 'owned-cache-body-age', aged_at_ms: agedAt, expired_body_verified_at: expiredAt, full_body_max_age_ms: day,
@@ -454,20 +454,24 @@ async function smartRevalidationEvidence() {
     body_requests: { current_body: body, retained_body: 0, unclassified_body: 0 }, request_bytes: (metadata + body) * 4, response_bytes: (metadata + body) * 16,
     unknown_request_bytes: 0, unknown_response_bytes: 0, retry_wait_ms: 0, trace_enabled: true, trace_dropped: 0,
     trace: Array.from({ length: metadata + body }, () => ({ event: 'attempt' })) });
+  let previousService = null;
   for (const [index, phase] of phases.entries()) {
     const pid = 101 + index, maxAge = index < 2 ? 300000 : 1000, session = '/owned/' + phase + '.jsonl';
+    const servicePid = index === 3 ? 202 : 201, serviceRun = index === 3 ? 'second-service-run' : 'first-service-run';
     const lifecycle = [{ event: 'spawn', pid, monotonicNs: String(BigInt(index) * 20000000000n) },
       { event: 'close', pid, monotonicNs: String(BigInt(index) * 20000000000n + 10000000000n), code: 0, signal: null }];
     files[phase + '-rpc-lifecycle.json'] = lifecycle;
     files[phase + '-empty-session.json'] = { session_file: session, branch: [] };
-    receipt.processes.push({ phase, pid, session_file: session, max_age_ms: maxAge });
+    receipt.processes.push({ phase, pid, session_file: session, max_age_ms: maxAge, service_pid: servicePid, service_run_id: serviceRun });
     const wire = JSON.stringify({ messages: [{ role: 'user', content: texts.join('\n') }] }), providerFile = 'provider-00' + (index + 1) + '.json';
     files[providerFile] = wire; files['provider-index.json'].push({ file: providerFile, sha256: hash(wire), status: 200 });
     files['wire-source-assertions.json'].push({ provider_file: providerFile, present: content, absent: [] });
     receipt.proofs[phase] = providerFile;
     const paths = phase === 'cold' ? ['/v1/users/me', '/v1/pages/root/markdown', '/v1/pages/requires/markdown']
       : phase === 'full-warm' ? [] : ['/v1/users/me', '/v1/blocks/library/children', ...owners.map(owner => '/v1/pages/' + owner + (phase === 'metadata' ? '' : '/markdown'))];
-    files['source-http.jsonl'].push(...paths.map(path => ({ method: 'GET', path, phase, status: 200 })));
+    const backgroundPaths = index === 0 || index === 3 ? ['/v1/data_sources/skills'] : [];
+    files['source-http.jsonl'].push(...[...paths, ...backgroundPaths].map(path => ({ method: 'GET', path, phase, status: 200,
+      terminal: 'finished', request_bytes_complete: true, response_bytes_complete: true, request_bytes: 4, decoded_response_bytes: 16 })));
     const value = { status: 'ready', preparation: { nodes: owners.map((owner, ownerIndex) => ({ id: owner, state: 'prepared', source: phase === 'full-warm' ? 'local_cache' : 'notion',
       binding: { snapshot_id: 'snapshot-' + owner }, body_sha256: content[ownerIndex].sha256,
       freshness: { policy: 'max_age', max_age_ms: maxAge, validated_at: new Date(index < 2 ? now : phase === 'metadata' ? now + 4000 : now + 7000).toISOString(),
@@ -475,12 +479,30 @@ async function smartRevalidationEvidence() {
     })) } };
     const body = phase === 'cold' ? 2 : phase === 'metadata' ? 1 : phase === 'body-expiry' ? 3 : 0, metadata = paths.length - body;
     const requestMetrics = metrics(metadata, body), operationId = phase + '-consume';
+    const before = previousService?.run_id === serviceRun ? previousService : null;
+    const job = (id, method, count) => ({ id, method, state: 'complete', requests: count, request_bytes: count * 4,
+      response_bytes: count * 16, unknown_request_bytes: 0, unknown_response_bytes: 0, unknown_metrics: 0 });
+    const foregroundJob = job(phase + '-consume-job', 'consume', paths.length);
+    const backgroundJobs = backgroundPaths.length ? [job(phase + '-catalog-job', 'catalog', backgroundPaths.length)] : [];
+    const count = paths.length + backgroundPaths.length;
+    const after = { version: 1, pid: servicePid, run_id: serviceRun, active: 0,
+      results: [...(before?.results ?? []), foregroundJob, ...backgroundJobs],
+      totals: { total_requests: (before?.totals.total_requests ?? 0) + count,
+        request_bytes: (before?.totals.request_bytes ?? 0) + count * 4, response_bytes: (before?.totals.response_bytes ?? 0) + count * 16,
+        unknown_request_bytes: 0, unknown_response_bytes: 0, unknown_metrics: 0 } };
+    files[phase + '-consumer-costs.json'] = { before, after }; previousService = after;
     files['sdk.jsonl'].push({ kind: 'context-broker.notion-sdk', event: 'start', id: operationId, observer_pid: pid, operation: 'consume' },
       { kind: 'context-broker.notion-sdk-result', id: operationId, observer_pid: pid, operation: 'consume', value },
       { kind: 'context-broker.notion-sdk', event: 'end', id: operationId, observer_pid: pid, operation: 'consume', status: 'completed', request_metrics: requestMetrics });
     receipt.costs.push({ phase, pid, elapsed_ms: 2000, max_age_ms: maxAge, sample_count: 1, content: content.map(({ bytes, sha256 }) => ({ bytes, sha256 })),
-      total_requests: paths.length, requests: requestMetrics.requests, markdown_requests: phase === 'cold' || phase === 'body-expiry' ? 2 : 0,
-      request_bytes: requestMetrics.request_bytes, response_bytes: requestMetrics.response_bytes, unknown_request_bytes: 0, unknown_response_bytes: 0, retry_wait_ms: 0 });
+      total_requests: count, requests: { ...requestMetrics.requests, notion_metadata: metadata + backgroundPaths.length }, markdown_requests: phase === 'cold' || phase === 'body-expiry' ? 2 : 0,
+      request_bytes: count * 4, response_bytes: count * 16, unknown_request_bytes: 0, unknown_response_bytes: 0,
+      foreground: { total_requests: paths.length, request_bytes: requestMetrics.request_bytes, response_bytes: requestMetrics.response_bytes,
+        unknown_request_bytes: 0, unknown_response_bytes: 0, requests: requestMetrics.requests, retry_wait_ms: 0,
+        sdk_jobs: paths.length ? [{ sdk_id: operationId, service_job_id: foregroundJob.id, operation: 'consume' }] : [] },
+      background: { total_requests: backgroundPaths.length, request_bytes: backgroundPaths.length * 4, response_bytes: backgroundPaths.length * 16,
+        unknown_request_bytes: 0, unknown_response_bytes: 0, jobs: backgroundJobs.map(row => ({ id: row.id, method: row.method })) },
+      service: { pid: servicePid, run_id: serviceRun } });
     files['scenario.json'].steps.push({ label: phase + ': actual body read', status: 'passed', elapsed_ms: 2000 });
     if (index === 3) files['rpc-lifecycle.json'] = lifecycle;
   }
@@ -495,6 +517,13 @@ test('four-phase cost evidence requires original body times, actual expiry reads
   const fixture = await smartRevalidationEvidence();
   await verifyEvidence(fixture.directory);
   const cases = [
+    ['cold-consumer-costs.json', row => { row.after.results = row.after.results.filter(job => job.method !== 'catalog'); }],
+    ['cold-consumer-costs.json', row => { row.after.results.find(job => job.method === 'catalog').method = 'unclaimed-foreground'; }],
+    ['cold-consumer-costs.json', row => { row.after.active = 1; }],
+    ['cold-consumer-costs.json', row => { row.after.totals.unknown_metrics = 1; }],
+    ['full-warm-consumer-costs.json', row => { row.before.totals.total_requests--; }],
+    ['source-http.jsonl', rows => { rows[0].decoded_response_bytes--; }],
+    ['source-http.jsonl', rows => { rows[0].response_bytes_complete = false; }],
     ['sdk.jsonl', rows => { rows.find(row => row.id === 'metadata-consume' && row.value).value.preparation.nodes[0].freshness.validation = undefined; }],
     ['sdk.jsonl', rows => { rows.find(row => row.id === 'metadata-consume' && row.value).value.preparation.nodes[0].freshness.validated_at = new Date(1800000000000).toISOString(); }],
     ['sdk.jsonl', rows => { rows.find(row => row.id === 'metadata-consume' && row.value).value.preparation.nodes[0].body_sha256 = 'changed'; }],
@@ -523,13 +552,13 @@ async function smartEvidence() {
   await mkdir(base);
   const hash = value => createHash('sha256').update(value).digest('hex');
   const original = text => ({ text, bytes: Buffer.byteLength(text), sha256: hash(text) });
-  const bodies = { a1: 'Root v1 完整正文\n', b1: 'Required v1 完整正文\n', b2: 'Required v2 完整正文\n', a3: 'Root v3 完整正文\n', c1: 'Replacement Required 完整正文\n' };
+  const bodies = { a1: 'Root v1 完整正文\n', b1: 'Required v1 完整正文\n', cancelled: 'Required cancelled 完整正文\n', b2: 'Required v2 完整正文\n', a3: 'Root v3 完整正文\n', c1: 'Replacement Required 完整正文\n' };
   const labels = ['cold', 'cancelled', 'recovered', 'replacement'];
   const processes = labels.map((label, index) => ({ label, pid: 100 + index, session_file: '/owned/' + label + '.jsonl' }));
   const selection = { cold: ['a1', 'b1'], cancelled: [], recovered: ['a1', 'b2'], pinned: ['a1', 'b2'], replacement: ['a3', 'c1'] };
   const files = { 'scenario.json': { status: 'passed', steps: [{ status: 'passed' }] },
     'launch.json': { source: { activation: { maxAge: '5m' }, discovery: { maxAge: '0' } } },
-    'smart-current.json': { version: 1, max_age_ms: 300000, processes, proofs: {}, owners: { a: 'root', b: 'requires' } },
+    'smart-current.json': { version: 2, max_age_ms: 300000, processes, proofs: {}, owners: { a: 'root', b: 'requires' }, service: { pid: 200, active: 0, results: [] } },
     'provider-index.json': [], 'wire-source-assertions.json': [], 'sdk.jsonl': [],
     'source-http.jsonl': [
       { method: 'GET', path: '/v1/pages/root/markdown', phase: 'setup', status: 200 },
@@ -538,6 +567,20 @@ async function smartEvidence() {
       { method: 'GET', path: '/v1/pages/requires/markdown', phase: 'dirty-recovery', status: 200 },
       { method: 'GET', path: '/v1/pages/replacement/markdown', phase: 'membership-current', status: 200 },
     ] };
+  files['source-http.jsonl'].forEach((row, index) => {
+    Object.assign(row, { sequence: index + 1, closed_monotonic_ns: '100', terminal: 'finished',
+      request_bytes: 4, decoded_response_bytes: 16, request_bytes_complete: true, response_bytes_complete: true });
+  });
+  files['smart-current.json'].service = { pid: 200, active: 0,
+    totals: { total_requests: 5, request_bytes: 20, response_bytes: 80, unknown_metrics: 0 },
+    results: [{ state: 'complete', requests: 5, request_bytes: 20, response_bytes: 80, unknown_metrics: 0 }] };
+
+  files['smart-current.json'].controls = { cancelled: structuredClone(files['source-http.jsonl'][1]), retry: structuredClone(files['source-http.jsonl'][2]) };
+  files['smart-current.json'].changes = ['dirty-cancel', 'dirty-recovery'].map((phase, index) => ({
+    phase, monotonic_ns: String(index + 1), body: index ? bodies.b2 : bodies.cancelled,
+    sha256: hash(index ? bodies.b2 : bodies.cancelled), page: { id: 'requires', last_edited_time: new Date(1000 * (index + 1)).toISOString(),
+      properties: { Content: { id: 'content', rich_text: [{ plain_text: JSON.stringify({ frontmatter: '' }) }] } } },
+  }));
   for (const [index, [label, present]] of Object.entries(selection).entries()) {
     const file = `provider-${String(index + 1).padStart(3, '0')}.json`, wire = JSON.stringify({ messages: [{ content: present.map(key => bodies[key]).join('\n') }] });
     files[file] = wire; files['smart-current.json'].proofs[label] = file;
@@ -576,6 +619,11 @@ test('smart current evidence rejects missing dirty acquisition, incomplete closu
     ['sdk.jsonl', rows => { rows.find(row => row.id === 'cancelled' && row.event === 'end').status = 'completed'; }],
     ['recovered-empty-session.json', row => { row.branch.push({ customType: 'context-broker-selected-graph' }); }],
     ['smart-current.json', row => { row.processes[2].pid = row.processes[0].pid; }],
+    ['smart-current.json', row => { row.changes[1] = { ...row.changes[0], phase: 'dirty-recovery' }; }],
+    ['smart-current.json', row => { row.controls.retry.sequence = 999; }],
+    ['smart-current.json', row => { row.service.active = 1; }],
+    ['smart-current.json', row => { row.service.results.pop(); }],
+    ['source-http.jsonl', rows => { rows[0].decoded_response_bytes++; }],
   ];
   for (const [name, mutate] of cases) {
     const modified = structuredClone(fixture.files[name]); mutate(modified); await fixture.save(name, modified);

@@ -1605,7 +1605,8 @@ export default async function contextBroker(pi: ExtensionAPI, hostAdapter?: Host
       const key = JSON.stringify([source.id, source.library, refreshGeneration]);
       let pending = catalogs!.get(key);
       if (!pending) {
-        pending = ownCatalog(owned => discoverSourceCatalog({ sources: [source] }, cwd, { signal: owned }), signal);
+        pending = host.withExplicitDiscovery(ctx, [source.id], signal,
+          () => ownCatalog(owned => discoverSourceCatalog({ sources: [source] }, cwd, { signal: owned }), signal));
         catalogs!.set(key, pending);
       }
       return pending;

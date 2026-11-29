@@ -295,7 +295,7 @@ export function observeSourceProcess(settings) {
     }) };
   record('process_start', { owner: owner === true, node: process.versions.node, ...initial,
     ...(invocation === undefined ? {} : { invocation }),
-    osAncestry: captureSourceProcessAncestry({ execFileSync: settings.execFileSync, stopPid: settings.ownerParentPid }) });
+    osAncestry: settings.osAncestry ?? captureSourceProcessAncestry({ execFileSync: settings.execFileSync, stopPid: settings.ownerParentPid }) });
   const finish = code => {
     if (closed) return;
     try { record('process_end', { exitCode: code, ...capture() }); }
@@ -336,6 +336,28 @@ export function identifySourcePackageEntry({ fs, crypto, path, packageName, binN
   return null;
 }
 
+/** Match the real entry, then prove its relationship to the observing driver.
+ * Ordinary launchers may retain a shim process between the driver and Node. */
+export function observeSourceOwner(settings, identifyPackageEntry, captureAncestry) {
+  const unknown = { owned: false, identity: null, ancestry: null };
+  if (!settings.isMainThread || !Number.isSafeInteger(settings.ownerParentPid) || settings.ownerParentPid < 1) return unknown;
+  try {
+    const identity = settings.ownerPackage ? identifyPackageEntry({ ...settings.ownerPackage, fs: settings.fs, crypto: settings.crypto, path: settings.path }) : null;
+    const matches = settings.ownerPackage ? identity !== null
+      : typeof settings.ownerEntry === 'string' && settings.fs.realpathSync(process.argv[1]) === settings.fs.realpathSync(settings.ownerEntry);
+    if (!matches) return unknown;
+    const ancestry = captureAncestry({ execFileSync: settings.execFileSync, stopPid: settings.ownerParentPid });
+    return { owned: process.ppid === settings.ownerParentPid || ancestry.complete === true, identity, ancestry };
+  } catch { return unknown; }
+}
+
+/** Both ESM and CommonJS preload builders provide these actual Node modules. */
+export function sourceOwnerExpression(settings) {
+  return '(' + observeSourceOwner.toString() + ')({...'
+    + JSON.stringify(settings) + ',fs,crypto,path,execFileSync,isMainThread},('
+    + identifySourcePackageEntry.toString() + '),(' + captureSourceProcessAncestry.toString() + '))';
+}
+
 /** The transport observer stays in the driver-owned Pi. Optional per-process
  * identity records include real Node descendants without changing their env. */
 export function sourceObserverPreloadSource(settings) {
@@ -346,10 +368,10 @@ export function sourceObserverPreloadSource(settings) {
     + 'const reviewedDirectoryInventoryStartup = (' + reviewedDirectoryInventoryStartup.toString() + ');\n'
     + 'const reviewedDirectoryInventoryProgram = (' + reviewedDirectoryInventoryProgram.toString() + ');\n'
     + 'const captureDirectoryInventorySpawn = (' + captureDirectoryInventorySpawn.toString() + ');\n'
-    + 'let owned=false; try { owned=isMainThread && process.ppid===settings.ownerParentPid && (settings.ownerPackage ? Boolean(identifyPackageEntry({...settings.ownerPackage,fs,crypto,path})) : fs.realpathSync(process.argv[1])===fs.realpathSync(settings.ownerEntry)); } catch {}\n'
+    + 'const ownerObservation = ' + sourceOwnerExpression(settings) + ';const owned=ownerObservation.owned;\n'
     + 'if(owned) { try { const safeRequestMetrics = (' + safeRequestMetrics.toString() + '); (' + observeSourceTransport.toString() + ')( {...settings,diagnostics,fs,crypto,path,errorMonitor,safeRequestMetrics,captureDirectoryInventorySpawn} ); } catch { /* Missing observation is reported by the driver. */ } }\n'
     + 'const captureSourceProcessAncestry = (' + captureSourceProcessAncestry.toString() + ');\n'
-    + 'if(isMainThread&&settings.processDirectory) { try { (' + observeSourceProcess.toString() + ')({...settings,fs,crypto,path,execFileSync,owner:owned}); } catch { /* Missing process identity remains unknown. */ } }\n';
+    + 'if(isMainThread&&settings.processDirectory) { try { (' + observeSourceProcess.toString() + ')({...settings,fs,crypto,path,execFileSync,owner:owned,osAncestry:ownerObservation.ancestry}); } catch { /* Missing process identity remains unknown. */ } }\n';
 }
 
 /** Invalid or partial observations remain available to the driver, but never

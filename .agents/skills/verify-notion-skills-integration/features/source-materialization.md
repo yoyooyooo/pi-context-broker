@@ -29,8 +29,8 @@ node scripts/notion-sdk-pi.mjs run --package /absolute/selected/broker \
   --fixture /absolute/owned/materialization-fixture/fixture.json \
   --source-http-helper /absolute/selected/cli/scripts/sdk-source-fixture.mjs \
   --pi /absolute/installed/pi/dist/bundle/cli.js \
-  --scenario source-materialize-legacy --out /absolute/owned/materialize-legacy
-node scripts/notion-sdk-pi.mjs evidence --evidence /absolute/owned/materialize-legacy
+  --scenario source-materialize-unprepared-members --out /absolute/owned/materialize-unprepared-members
+node scripts/notion-sdk-pi.mjs evidence --evidence /absolute/owned/materialize-unprepared-members
 
 node scripts/notion-sdk-pi.mjs run --package /absolute/selected/broker \
   --fixture /absolute/owned/materialization-fixture/fixture.json \
@@ -43,8 +43,8 @@ node scripts/notion-sdk-pi.mjs run --package /absolute/selected/broker \
   --fixture /absolute/owned/materialization-fixture/fixture.json \
   --source-http-helper /absolute/selected/cli/scripts/sdk-source-fixture.mjs \
   --pi /absolute/installed/pi/dist/bundle/cli.js \
-  --scenario source-materialize-legacy-source --out /absolute/owned/materialize-legacy-source
-node scripts/notion-sdk-pi.mjs evidence --evidence /absolute/owned/materialize-legacy-source
+  --scenario source-materialize-unprepared-source --out /absolute/owned/materialize-unprepared-source
+node scripts/notion-sdk-pi.mjs evidence --evidence /absolute/owned/materialize-unprepared-source
 
 node scripts/notion-sdk-pi.mjs run --package /absolute/selected/broker \
   --fixture /absolute/owned/materialization-fixture/fixture.json \
@@ -89,7 +89,7 @@ node scripts/notion-sdk-pi.mjs run --package /absolute/selected/broker \
 node scripts/notion-sdk-pi.mjs evidence --evidence /absolute/owned/materialize-blocked-member
 ~~~
 
-上述五个成功场景先运行实际模型工具的 readonly list，再提交用户字面 `$lazy-root`、growth 的 `$lazy-required`，或同名混合来源 first 场景的 `$lazy-root@current-sdk`。覆盖旧行 Content/Current State 属性存在且值为空、仅 Source 无 Skill、Source 的 Content/Contributions 全空、已 ready 集合扩展四种初态。legacy-source 保留真实旧注册形状：Status=applied、Operation 为空、Last Revision 是原 Git commit；旧 commit 仅冻结所选 Git 输入，不能充当 current plan authority。旧行保留 page、Main File ID、stable Skill ID 和人工字段；Members 中的 sibling 不展开，Source 声明集合不能被局部选择替换。legacy 两例用真实 Requires 关系证明完整闭包；source-only 不凭 frontmatter 发明不存在的依赖关系。native-root 另以真实 native 主文为明确根，沿实际 Requires 修复旧 Source 依赖，保留 native 权威和三篇完整正文；authorization_root 的 physical page、scope 和 requires_digest 必须保持，Members 不展开。
+上述五个成功场景先运行实际模型工具的 readonly list，再提交用户字面 `$lazy-root`、growth 的 `$lazy-required`，或同名混合来源 first 场景的 `$lazy-root@current-sdk`。覆盖已登记行 Content/Current State 属性存在且值为空、仅 Source 无 Skill、Source 的 Content/Contributions 全空、已 ready 集合扩展四种初态。unprepared-source 保留管理尚未准备的真实注册事实：Status=applied、Operation 为空、Last Revision 是原 Git commit；该 commit 仅冻结所选 Git 输入，不能充当 current plan authority。原行保留 page、Main File ID、stable Skill ID 和人工字段；Members 中的 sibling 不展开，Source 声明集合不能被局部选择替换。unprepared 两例用真实 Requires 关系证明完整闭包；两者都使用当前 Library、Source 管理与消费协议，没有旧 Store 或协议 reader；source-only 不凭 frontmatter 发明不存在的依赖关系。native-root 另以真实 native 主文为明确根，沿实际 Requires 修复旧 Source 依赖，保留 native 权威和三篇完整正文；authorization_root 的 physical page、scope 和 requires_digest 必须保持，Members 不展开。
 
 物化 ready 回执只覆盖这次 root/Requires，不构成完整目录或正文交付。Broker 请求现役 SDK serviceSync，由用户服务退休旧事实并观察当前 Library；随后普通只读 consume 精确证明所选闭包。记录管理、service-sync、consume 与 provider 的实际顺序，不恢复 Broker 全目录 reader 或第二份 Default View。同步失败、错 scope、消费不完整，或等待期间取消/切换 session 都须阻止本次交付；独立明确 metadata refresh 不应取消或改绑已接纳任务。服务的 Default 下载与其它后台 HTTP 同样计入本次窗口成本。
 
@@ -107,7 +107,9 @@ provider wire 要排除原主文和补丁后的整篇主文，原 Pi session 不
 
 ## 冷目录与真实慢请求
 
-`source-materialize-cold-budget` 使用独立的 legacy-source 远端事实与空客户端，第一次用户消息就是 `$lazy-root`。提交前不得执行 `notion_list`、consume 或来源发现，也不得产生 Notion HTTP。保留原五例的只读工具权限检查；这些先查目录的用例不能代替本例。
+`source-materialize-cold-budget` 使用独立的 unprepared-source 远端事实与空客户端，第一次用户消息就是 `$lazy-root`。 该预算切片明确配置私有消费服务 `libraries:[]`、默认并发 2；服务接收明确操作，但不在首条输入前自动观察 Library。原始启动 status 必须记录该配置，不能关闭正在运行的下载或清 Store 冒充冷启动。后台 Default 的并发和总成本另沿 local-distribution、http-smart-revalidate 与 cold50 实证核验。提交前不得执行 `notion_list`、consume 或来源发现，也不得产生 Notion HTTP。保留原五例的只读工具权限检查；这些先查目录的用例不能代替本例。
+
+启动时本地 scope 尚未知不能永久阻断这一条明确输入：它自己的服务请求通过原 input/session/Library/观察代次检查后，可以继续管理准备及完整 root/Requires 消费，native V 仍在原接纳边界内。服务按 freshness 合同返回的未过期缓存也可有效，不能把“新增 HTTP 为 0”当成缺少资格；过期、offline、旧输入迟到及没有新请求的旧记录另有消费者状态回归。此处真实 Pi 必须运行含该接力的实际安装包，不能用预热目录或仅修改观察脚本掩盖旧产品阻塞。
 
 沿现有 HTTP fixture 的精确 hold 复现发现、管理和消费收尾串联的路径。首次目录和初次 consume 仍是真实冷读，逐请求观察，但不再人为增加 48 秒等待；普通 read 的 60 秒边界由 core 回归覆盖。source-members 的 root GET 等 14 秒，children 和 Skills、Files、Records、Sources 四个 schema GET 各等 20 秒，共 114 秒。固定 manager 的 root、children、Skills 和 Files schema GET 各等 20 秒，共 80 秒。管理 ready 后，service-sync 的 root、children、Skills schema GET 各等 12 秒；最终普通 consume 的根与 Requires owner GET 各等 18 秒。post service-sync 与最终 consume 分别有 36 秒延迟，发现与它们合计 186 秒，全部人工延迟为 266 秒。每个请求由实际 SDK 或原 manager 发出，单次延迟低于 CLI 默认 30 秒期限；不改 SDK、产品时钟、manager 配置或 HTTP 事实。
 
@@ -121,11 +123,13 @@ provider wire 要排除原主文和补丁后的整篇主文，原 Pi session 不
 
 ## 当前多 selection 目录退休
 
-`source-materialize-metadata-retirement` 使用尚未就绪的登记 Source 事实、空客户端和真实只读发现。随后仅在场景自有 Store 增加当前 shared_library v2 的同 scope、同 Library 多 selection 目录，含完整与不完整两类。另保留同 scope 的另一 Library 目录、另一 scope 的目录及各自 fence，作为字节不变的对照。seed 不含正文、snapshot 或会话；不保留旧 schema reader 或旧目录升级场景。
+`source-materialize-metadata-retirement` 使用尚未就绪的登记 Source 事实、空客户端和真实只读发现。随后仅在场景自有 Store 增加当前 shared_library v2 的同 scope、同 Library 多 selection 目录，含完整与不完整两类。另保留同 scope 的另一 Library 目录、另一 scope 的目录及各自 fence，作为字节不变的对照。seed 不含已安装 package 或会话；通过真实 `packages/<artifact>/manifest.json` 清单核对，不读取已退役的 snapshots 表，也不保留旧目录升级场景。
 
-被动 observer 在真实 manager close、管理模块结果、service-sync 完成和后续明确 list 返回处同步保存 payload、generation 与退休 fence。成功依次证明：原 manager receipt 与 exit 0；受影响的同库 selection 退休；无关 Library 与跨 scope 对照字节不变；服务同步不假装重建显式 list 的完整目录；所选 consume 与完整 root＋Requires provider 交付；随后明确 list 才重建当前目录。不同 PID 的五分钟内暖读与独立空 client 继续验证，不用目录成功替代消费。
+被动 observer 在真实 manager close、管理模块结果、service-sync 完成和后续明确 list 返回处同步保存 payload、generation 与退休 fence。两份额外 seed selection 在 manager close 前须字节不变；实际被查询的当前 selection 可以提前由服务刷新。管理结果必须退休 close 时实际观察到的各 generation，不能只退休最初 seed 的数字。无关 Library 与跨 scope 对照的 payload、generation 和 fence 始终不变。
 
-`metadata-retirement/seed.json`、逐时点原件及索引和 `metadata-retirement-result.json` 由同一 evidence 入口独立复算。缺退休、fence 未推进、错 scope、无关字节变化、没有明确目录重建、消费先于服务同步完成、缺原始 stderr 或实际 close 均失败。Node 负例破坏这些原件，不能只测试作者摘要。旧包失败与新包复验保留不同输出目录，不修改冻结包、旧 Store 或失败标签。
+消费服务拥有唯一 CLI 目录事实，service-sync 可以重建这些事实；任何重建都必须严格新于实际退休的 generation，并保持完整 coverage、正确 scope／Library／物理数据库与记录身份。这个事实更新不表示 Broker 当前输入接纳了新的 V。所选 consume 仍须在服务同步后完成，并向真实 provider 交付完整 root＋Requires。随后明确 list 的 refresh 必须来自下一次独立用户请求：实际 Pi RPC 中先出现前一活动的 `agent_settled`，再出现新用户消息与 `notion_list(refresh:true)`；不能用同活动续跑代替。返回的新鲜目录须与该次服务事实及真实 HTTP 对应。不同 PID 的五分钟内暖读与独立空 client 继续验证。
+
+`metadata-retirement/seed.json`、逐时点原件及索引和 `metadata-retirement-result.json` 由同一 evidence 入口独立复算。缺退休、fence 只覆盖旧 seed、错 scope／记录、无关字节变化、重新发布已退役 generation、没有明确刷新、消费先于服务同步完成、同活动伪装独立输入、缺原始 stderr 或实际 close 均失败。Node 负例破坏这些原件，不能只测试作者摘要。旧包失败与新包复验保留不同输出目录，不修改冻结包、旧 Store 或失败标签。
 
 ## 管理结果与消费者失败
 

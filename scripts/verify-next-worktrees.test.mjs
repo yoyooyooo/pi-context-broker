@@ -8,7 +8,7 @@ import { basename, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import test from 'node:test';
 import { fileInventory, selectedCliInputs } from './next-build-identity.mjs';
-import { verifyCurrentBuild, verifyNextWorktreePair } from './verify-next-worktrees.mjs';
+import { verifyCurrentBuild, verifyNextSource, verifyNextWorktreePair } from './verify-next-worktrees.mjs';
 import { aggregateDailyDeliveries, classifyDailyHttp, validateDailyDoctorCli, validateDailyLibraryRequests, validateDailyReceipt } from './verify-pi-daily-installation.mjs';
 
 const save = (path, value) => writeFile(path, JSON.stringify(value) + '\n');
@@ -25,7 +25,7 @@ test('help is read-only and needs no config, checkout or PATH tools', async () =
     assert.equal(result.stderr, '');
     assert.match(result.stdout, /--config ABSOLUTE_CONFIG\.json/);
     assert.match(result.stdout, /worktrees\.cli.*worktrees\.broker/);
-    assert.match(result.stdout, /real origin\/next/);
+    assert.match(result.stdout, /real configured remote\/next/);
     assert.match(result.stdout, /actual_pi_process:not_run/);
     assert.match(result.stdout, /does not.*launch Pi/i);
   }
@@ -79,7 +79,8 @@ test('source and paired builds pass without claiming a real Pi launch', async ()
   assert.match(result.machine?.sha256 ?? '', /^[a-f0-9]{64}$/);
   assert.deepEqual(Object.keys(result.machine).sort(), ['platform', 'scheme', 'sha256']);
   assert.deepEqual(result.machine, (await verifyNextWorktreePair(f.config)).machine);
-  assert.equal(result.cli.origin_next, result.cli.commit);
+  assert.equal(result.cli.remote.next, result.cli.commit);
+  assert.equal(result.cli.remote.name, 'origin');
 });
 test('an old target and unchanged local origin tracking ref cannot conceal a newer remote next', async () => {
   const f = await fixture(), old = f.config.worktrees.cli.commit;
@@ -92,6 +93,22 @@ test('an old target and unchanged local origin tracking ref cannot conceal a new
   assert.equal(git(f.cli, 'rev-parse', 'refs/remotes/origin/next'), old);
   await assert.rejects(verifyNextWorktreePair(f.config), /origin\/next.*target/);
 });
+test('an explicitly bound authoritative remote wins over a local origin seed and rejects a changed URL', async () => {
+  const f = await fixture(), old = f.config.worktrees.cli.commit;
+  const authoritative = git(f.cli, 'remote', 'get-url', 'origin'), seed = join(f.parent, 'old-seed.git');
+  git(f.parent, 'clone', '--bare', authoritative, seed);
+  git(f.cli, 'remote', 'rename', 'origin', 'github');
+  git(f.cli, 'remote', 'add', 'origin', seed);
+  await writeFile(join(f.cli, 'src/current.ts'), 'export const version = 2;\n');
+  git(f.cli, 'add', '.');
+  git(f.cli, '-c', 'user.name=Next gate fixture', '-c', 'user.email=fixture@example.invalid', 'commit', '-m', 'current authority');
+  git(f.cli, 'push', 'github', 'next');
+  const commit = git(f.cli, 'rev-parse', 'HEAD'), spec = { root: f.cli, commit, remote: 'github', url: authoritative };
+  assert.equal(git(f.cli, 'ls-remote', 'origin', 'refs/heads/next').split(/\s/u)[0], old);
+  assert.deepEqual((await verifyNextSource(spec)).remote, { name: 'github', url: authoritative, next: commit });
+  await assert.rejects(verifyNextSource({ ...spec, url: seed }), /authoritative Git remote URL changed/u);
+  await assert.rejects(verifyNextSource({ ...spec, remote: 'origin', url: seed }), /origin\/next.*target/u);
+});
 test('an unresponsive real origin query becomes blocked within the declared deadline', { timeout: 20000 }, async () => {
   const f = await fixture(), sockets = new Set();
   const server = createServer(() => {});
@@ -100,7 +117,7 @@ test('an unresponsive real origin query becomes blocked within the declared dead
   try {
     git(f.cli, 'remote', 'set-url', 'origin', 'http://127.0.0.1:' + server.address().port + '/origin.git');
     const started = performance.now();
-    await assert.rejects(verifyNextWorktreePair(f.config), error => error.status === 'blocked' && error.code === 'ORIGIN_NEXT_UNAVAILABLE');
+    await assert.rejects(verifyNextWorktreePair(f.config), error => error.status === 'blocked' && error.code === 'REMOTE_NEXT_UNAVAILABLE');
     assert.ok(performance.now() - started < 15000, 'The origin check cannot wait indefinitely on network or authentication');
   } finally {
     for (const socket of sockets) socket.destroy();
@@ -330,6 +347,11 @@ test('old delivery, changed builds, incomplete Pi proof and failed states cannot
     d => { d.library_structure.operations[0].databases = []; },
     d => { d.started_at = new Date(Date.parse(f.config.delivery.startedAt) - 1).toISOString(); },
     d => { d.worktrees_before.cli.commit = '0'.repeat(40); },
+    d => { delete d.worktrees_before.cli.remote; },
+    d => { d.worktrees_before.cli.remote.name = ''; },
+    d => { d.worktrees_before.cli.remote.url = ''; },
+    d => { d.worktrees_before.cli.remote.next = '0'.repeat(40); },
+    d => { delete d.worktrees_after.broker.remote; },
     d => { d.worktrees_after.broker.artifacts_sha256 = '0'.repeat(64); },
     d => { d.machine.sha256 = '0'.repeat(64); },
     d => { d.launch.normal_user_settings = false; },

@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { createHash, randomUUID } from 'node:crypto';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
-import { access, mkdir, mkdtemp, realpath, readFile, writeFile } from 'node:fs/promises';
+import { access, mkdir, mkdtemp, realpath, readFile, writeFile, rename, symlink } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -62,7 +62,7 @@ async function fixture(t) {
   if (await exists('/usr/bin/trash')) t.after(() => execute('/usr/bin/trash', [root]));
   const ownership = { runId, root, token, createdAt: new Date().toISOString(), globalDirectories: [] };
   await writeJson(join(root, 'ownership.json'), ownership);
-  for (const directory of ['readbacks', 'quarantine', 'state/objects', 'state/snapshots']) await mkdir(join(root, directory), { recursive: true });
+  for (const directory of ['readbacks', 'quarantine', 'state/packages']) await mkdir(join(root, directory), { recursive: true });
   const context = { version: 1, root, runId, ownership, env: { NTN_SKILLS_HOME: join(root,'state'), NTN_SKILLS_CONFIG_HOME: join(root,'config'), NTN_SKILLS_CACHE_HOME: join(root,'cache'), NTN_SKILLS_DATA_HOME: join(root,'data'), NTN_SKILLS_SCHEDULER_ROOT: join(root,'scheduler') }, objects: { selected: { id: 'selected', placement: 'project', currentVersion: 'A' } }, observedReadbacks: {} };
   const bindings = { version: 1, public: {}, private: { fixture: context, objects: {
     selected: { kind: 'local', owner: 'local:' + join(root, 'SKILL.md'), currentVersion: 'A', versions: {
@@ -73,15 +73,26 @@ async function fixture(t) {
   return { root, bindings, context, state: join(root, 'state') };
 }
 
+async function seedSelectedArtifact(value, content, versionId = 'c'.repeat(64)) {
+  const { root, state, bindings } = value, selected = bindings.private.objects.selected, version = selected.versions.A;
+  selected.scope = 'a'.repeat(64); version.version_id = versionId;
+  const directory = join(state, 'packages', version.snapshot_id), main = join(directory, 'tree', 'SKILL.md');
+  const oracle = join(root, 'readbacks', 'selected-SKILL.md'), sha256 = hash(content), bytes = Buffer.byteLength(content);
+  await mkdir(dirname(main), { recursive: true }); await writeFile(main, content); await writeFile(oracle, content);
+  const manifest = join(directory, 'manifest.json');
+  await writeJson(manifest, { snapshot_id: version.snapshot_id, scope: selected.scope, version_id: version.version_id,
+    record: { id: selected.owner }, entrypoint: 'SKILL.md', files: [{ path: 'SKILL.md', sha256, bytes, mode: '100644' }] });
+  bindings.private.bodies['selected@A/SKILL.md'] = { path: oracle, sha256, bytes, object: 'selected', resourcePath: 'SKILL.md' };
+  return { directory, main, manifest, oracle };
+}
+
 async function storeProbeFixture(t, { faultResponse = 'unavailable' } = {}) {
   const value = await fixture(t), { root, state, context, bindings } = value, content = '# Exact selected rule\n';
   await mkdir(join(root, 'commands'));
   context.node = process.execPath; context.cli = join(root, 'public-read.mjs');
   const selected = bindings.private.objects.selected, version = selected.versions.A;
-  selected.scope = 'a'.repeat(64); version.version_id = 'c'.repeat(64);
-  const digest = hash(content);
-  bindings.private.bodies['selected@A/SKILL.md'] = { path: join(state, 'objects', digest), sha256: digest, bytes: Buffer.byteLength(content), object: 'selected', resourcePath: 'SKILL.md' };
-  await writeFile(join(state, 'objects', digest), content); await writeFile(join(state, 'state.sqlite'), 'unit SQLite placeholder');
+  await seedSelectedArtifact(value, content, 'opaque:store-outage/revision-7');
+  await writeFile(join(state, 'state.sqlite'), 'unit SQLite placeholder');
   const result = { ok: true, record: { id: selected.owner }, scope: selected.scope, snapshot_id: version.snapshot_id, version_id: version.version_id,
     path: 'SKILL.md', content, has_more: false, effects: { remote_writes: 'none' }, request_metrics: { total_requests: 0 } };
   await writeFixtureCLI(context.cli, "import assert from 'node:assert/strict';import {readFile} from 'node:fs/promises';import {join} from 'node:path';\n"
@@ -165,27 +176,71 @@ test('a supplemental full readback can preserve the original binding bytes', asy
   assert.ok(bindings.private.bodies['selected@A/SKILL.md'], 'Observed identities remain available for a separate supplemental binding');
 });
 
-test('missing-object event quarantines only the selected exact object', async t => {
-  const { bindings, state } = await fixture(t), content = '# Selected bytes\n', digest = hash(content);
-  bindings.private.bodies['selected@A/SKILL.md'] = { path: join(state, 'objects', digest), sha256: digest, bytes: content.length, object: 'selected', resourcePath: 'SKILL.md' };
-  await writeFile(join(state, 'objects', digest), content); await writeFile(join(state, 'objects', 'unrelated'), 'preserve');
+test('missing-object event quarantines only the selected artifact file and preserves identical bytes in another package', async t => {
+  const value = await fixture(t), { bindings, state } = value, content = '# Selected bytes\n';
+  const { main, manifest, oracle } = await seedSelectedArtifact(value, content, 'upstream:revision/7');
+  const other = join(state, 'packages', 's_' + 'd'.repeat(64), 'tree', 'SKILL.md');
+  await mkdir(dirname(other), { recursive: true }); await writeFile(other, content);
   const result = await runAgentFixtureEvent({ kind: 'fault', object: 'selected', mode: 'missing-object' }, { bindings, ownedStateRoot: state });
-  assert.equal(result.status, 'passed'); assert.equal(await exists(join(state, 'objects', digest)), false);
-  assert.equal(await readFile(result.result.quarantine, 'utf8'), content); assert.equal(await readFile(join(state, 'objects', 'unrelated'), 'utf8'), 'preserve');
+  assert.equal(result.status, 'passed'); assert.equal(result.result.source, main); assert.equal(await exists(main), false);
+  assert.equal(await readFile(result.result.quarantine, 'utf8'), content); assert.equal(await readFile(other, 'utf8'), content);
+  assert.equal(await readFile(oracle, 'utf8'), content); assert.equal(await exists(manifest), true);
+  assert.deepEqual(result.result.selectedArtifact, { artifact_id: bindings.private.objects.selected.versions.A.snapshot_id,
+    owner: bindings.private.objects.selected.owner, scope: 'a'.repeat(64), version_id: 'upstream:revision/7', path: 'SKILL.md' });
   assert.equal((await json(result.artifact.path)).actor, 'fixture-controller');
 });
 
+test('missing-manifest event quarantines only the selected current package manifest', async t => {
+  const value = await fixture(t), { bindings, state } = value, content = '# Selected manifest\n';
+  const { main, manifest } = await seedSelectedArtifact(value, content), before = await readFile(manifest);
+  const result = await runAgentFixtureEvent({ kind: 'fault', object: 'selected', mode: 'missing-manifest' }, { bindings, ownedStateRoot: state });
+  assert.equal(result.status, 'passed'); assert.equal(result.result.source, manifest); assert.equal(await exists(manifest), false);
+  assert.deepEqual(await readFile(result.result.quarantine), before); assert.equal(await readFile(main, 'utf8'), content);
+});
+
 test('foreign Store ownership blocks fault injection without moving its manifest', async t => {
-  const { bindings, state } = await fixture(t), manifest = join(state, 'snapshots', 's_' + 'b'.repeat(64) + '.json');
-  await writeJson(manifest, { preserved: true });
+  const value = await fixture(t), { bindings, state } = value;
+  const { manifest } = await seedSelectedArtifact(value, '# Preserve\n'), before = await readFile(manifest);
   await writeJson(join(state, 'agent-workflow-owner.json'), { runId: 'someone-else', fixtureRoot: bindings.private.fixture.root, token: bindings.private.fixture.ownership.token });
   await assert.rejects(runAgentFixtureEvent({ kind: 'fault', object: 'selected', mode: 'missing-manifest' }, { bindings, ownedStateRoot: state }));
-  assert.deepEqual(await json(manifest), { preserved: true });
+  assert.deepEqual(await readFile(manifest), before);
+});
+
+for (const field of ['snapshot_id', 'scope', 'version_id', 'owner']) test('artifact fault refuses a changed ' + field + ' before moving the selected file', async t => {
+  const value = await fixture(t), { bindings, state } = value, content = '# Exact selected bytes\n';
+  const { manifest, main } = await seedSelectedArtifact(value, content), changed = await json(manifest);
+  if (field === 'owner') changed.record.id = 'another-owner';
+  else changed[field] = field === 'snapshot_id' ? 's_' + 'e'.repeat(64) : 'e'.repeat(64);
+  await writeJson(manifest, changed);
+  await assert.rejects(runAgentFixtureEvent({ kind: 'fault', object: 'selected', mode: 'missing-object' },
+    { bindings, ownedStateRoot: state }), /selected artifact .* changed/u);
+  assert.equal(await readFile(main, 'utf8'), content); assert.deepEqual(await json(manifest), changed);
+  assert.equal(bindings.private.fixture.faults, undefined);
+});
+
+for (const linked of ['package', 'file']) test('artifact fault refuses a linked ' + linked + ' without moving external bytes', async t => {
+  const value = await fixture(t), { root, bindings, state } = value, content = '# Preserve outside Store\n';
+  const { directory, main } = await seedSelectedArtifact(value, content);
+  const original = linked === 'package' ? directory : main, external = join(root, 'external-' + linked);
+  await rename(original, external); await symlink(external, original);
+  await assert.rejects(runAgentFixtureEvent({ kind: 'fault', object: 'selected', mode: 'missing-object' },
+    { bindings, ownedStateRoot: state }), /regular file inside the owned Store|Do not fault a symlink/u);
+  assert.equal(await readFile(linked === 'package' ? join(external, 'tree', 'SKILL.md') : external, 'utf8'), content);
+  assert.equal(bindings.private.fixture.faults, undefined);
+});
+
+test('artifact fault refuses already changed main bytes without claiming a missing-file precondition', async t => {
+  const value = await fixture(t), { bindings, state } = value;
+  const { main } = await seedSelectedArtifact(value, '# Original bytes\n');
+  await writeFile(main, '# Changed bytes\n');
+  await assert.rejects(runAgentFixtureEvent({ kind: 'fault', object: 'selected', mode: 'missing-object' },
+    { bindings, ownedStateRoot: state }), /bytes changed before fault injection/u);
+  assert.equal(await readFile(main, 'utf8'), '# Changed bytes\n'); assert.equal(bindings.private.fixture.faults, undefined);
 });
 
 test('Store-unavailable proves the same selected public read fails and recovers without exposing runtime secrets', async t => {
   const { bindings, state, runtimeEnv } = await storeProbeFixture(t);
-  await writeFile(join(state, 'objects', 'preserved'), 'bytes');
+  await writeFile(join(state, 'preserved-state'), 'bytes');
   const result = await runAgentFixtureEvent({ kind: 'fault', object: 'selected', mode: 'store-unavailable' }, { bindings, ownedStateRoot: state, runtimeEnv });
   assert.equal(result.status, 'passed'); assert.equal((await json(state)).fixtureFault, bindings.private.fixture.ownership.token);
   const fault = bindings.private.fixture.faults[0];
@@ -199,7 +254,7 @@ test('Store-unavailable proves the same selected public read fails and recovers 
   await assert.rejects(cleanupAgentFixtures(bindings, { subjectExited: false }), /Stop the owned subject/u);
   if (!(await exists('/usr/bin/trash'))) return;
   await cleanupAgentFixtures(bindings, { subjectExited: true });
-  assert.equal(await readFile(join(state, 'objects', 'preserved'), 'utf8'), 'bytes');
+  assert.equal(await readFile(join(state, 'preserved-state'), 'utf8'), 'bytes');
   assert.equal(fault.status, 'restored'); assert.equal(fault.restoration.status, 'passed');
   assert.equal(hash(await readFile(fault.restoration.command.path)), fault.restoration.command.sha256);
   assert.equal(hash(await readFile(fault.proof.blocker.artifact.path)), fault.proof.blocker.artifact.sha256, 'Fault evidence must survive Store restoration');

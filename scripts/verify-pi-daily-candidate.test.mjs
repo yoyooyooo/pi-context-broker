@@ -841,9 +841,9 @@ function currentArtifactReceiptFixture() {
   const notices = identity('/owned/cli/THIRD_PARTY_NOTICES.md', 'Selected third-party notices');
   const embeddedCli = identity('/owned/installed/dist/ntn-skills.mjs', 'embedded CLI');
   const embeddedSdk = identity('/owned/installed/dist/ntn-skills-sdk.mjs', 'embedded SDK');
-  const runtime = { version: 1, package: 'ntn-skills', package_version: '0.1.0', sdk_version: 3,
-    consumer_contract_version: 1, resource_read_contract_version: 1, read_output_proof_version: 1,
-    catalog_directory_contract_version: 1, command_output_proof_version: 1, consumption_effects_version: 1,
+  const runtime = { version: 1, package: 'ntn-skills', package_version: '0.1.0', sdk_version: 4,
+    consumer_contract_version: 2, resource_read_contract_version: 2, read_output_proof_version: 1,
+    command_output_proof_version: 1, consumption_effects_version: 1,
     content_search_contract_version: 1, candidate_snapshot_contract_version: 1, skill_ref_version: 2,
     resource_read_effects_version: 1, cli_sha256: embeddedCli.sha256, sdk_sha256: embeddedSdk.sha256, ref_sha256: rawRef.sha256 };
   const actual = {
@@ -853,9 +853,12 @@ function currentArtifactReceiptFixture() {
   };
   const notRun = ['Pi session', 'provider/model', 'live Notion', 'OMP', 'Tern'];
   const artifact = { version: 2, status: 'passed', startedAt: '2026-01-01T00:00:00.000Z', finishedAt: '2026-01-01T00:00:01.000Z',
-    boundary: 'Independently installed Broker and SDK v3 with controlled current Notion HTTP.', ...structuredClone(actual), notRun,
-    currentSdk: { status: 'passed', node: process.version, cases: [{ name: 'controlled-current-case', status: 'passed' }],
-      sdk_calls: 3, child_starts: 0, runtime, package_unchanged: true, http_requests: 5, semantic_writes: 0,
+    boundary: 'Independently installed Broker and SDK v4 with controlled current Notion HTTP.', ...structuredClone(actual), notRun,
+    currentSdk: { status: 'passed', node: process.version, worker_pid: 123,
+      cases: [{ name: 'controlled-current-case', status: 'passed', child_starts: 1, process_identity_reads: 1, cli_child_starts: 0 }],
+      sdk_calls: 3, child_starts: 1, process_identity_reads: 1, cli_child_starts: 0,
+      process_observations: [{ api: 'spawnSync', command: '/bin/ps', args: ['-p', '123', '-o', 'lstart='] }],
+      runtime, package_unchanged: true, http_requests: 5, semantic_writes: 0,
       fixture: '/owned/fixture.json', not_run: [...notRun] } };
   return { artifact, actual };
 }
@@ -906,7 +909,14 @@ test('candidate rejects incomplete or altered current source, archive, runtime a
     ['failed case', value => { value.currentSdk.cases[0].status = 'failed'; }],
     ['no HTTP evidence', value => { value.currentSdk.http_requests = 0; }],
     ['no SDK calls', value => { value.currentSdk.sdk_calls = 0; }],
-    ['CLI consumption child', value => { value.currentSdk.child_starts = 1; }],
+    ['CLI consumption child', value => { value.currentSdk.cli_child_starts = 1; }],
+    ['hidden process', value => { value.currentSdk.child_starts = 2; }],
+    ['missing raw process proof', value => { delete value.currentSdk.process_observations; }],
+    ['CLI disguised as identity read', value => { value.currentSdk.process_observations[0].command = 'ntn-skills'; }],
+    ['changed identity arguments', value => { value.currentSdk.process_observations[0].args[3] = 'command='; }],
+    ['unowned inspected PID', value => { value.currentSdk.process_observations[0].args[1] = '456'; }],
+    ['missing observed PID', value => { delete value.currentSdk.worker_pid; }],
+    ['process outside SDK cases', value => { value.currentSdk.cases[0].child_starts = 0; value.currentSdk.cases[0].process_identity_reads = 0; }],
     ['semantic mutation', value => { value.currentSdk.semantic_writes = 1; }],
     ['promoted execution layer', value => { value.notRun = []; }],
     ['promoted SDK layer', value => { value.currentSdk.not_run = []; }],
