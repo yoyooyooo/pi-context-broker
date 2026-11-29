@@ -77,7 +77,7 @@ export function validateConsumptionGates(config = consumptionGateConfiguration()
   for (const path of ['scripts/pack-target.test.mjs', 'scripts/skill-consumption-contract.test.mjs',
     'scripts/verification-skill-routing.test.mjs', 'scripts/context-once-evidence.test.mjs', 'scripts/notion-sdk-pi.test.mjs',
     'scripts/verify-pi-daily-cache.test.mjs',
-    'scripts/catalog-representation.test.mjs',
+    'scripts/notion-agent-metadata.test.mjs',
     'packages/context-broker/scripts/final-request-undici.test.ts'])
     check(config.rootScripts['test:verification']?.split(' ').includes(path), 'GATE_VERIFICATION_MISSING',
       'Required current check is absent: ' + path);

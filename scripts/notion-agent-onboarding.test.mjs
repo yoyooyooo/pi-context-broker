@@ -182,6 +182,23 @@ test('fresh grader wiring reads the explicit Library root and every supporting f
   server.listen(0, '127.0.0.1'); await once(server, 'listening'); t.after(() => new Promise(resolveClose => server.close(resolveClose)));
   await writeFile(cli, `import fs from 'node:fs';const args=process.argv.slice(2),sample=${JSON.stringify(sample)};let result;
 fs.appendFileSync(process.env.PAIRED_RUN_ROOT+'/calls.jsonl',JSON.stringify({args,entry:process.argv[1],state:process.env.NTN_SKILLS_HOME})+'\\n');
+const marker=process.env.NTN_SKILLS_HOME+'/consumer.json';
+if(args[0]==='service'){
+ const configuration=JSON.parse(fs.readFileSync(process.env.NTN_SKILLS_CONFIG_HOME+'/consumer-service.json','utf8'));
+ const state=fs.existsSync(marker)?JSON.parse(fs.readFileSync(marker,'utf8')):null;
+ if(args[1]==='status'){
+  if(!state||state.stopped){console.log(JSON.stringify({ok:false,error:{code:'SERVICE_UNAVAILABLE'}}));process.exit(1);}
+  process.kill(state.pid,0);result={pid:state.pid,active:0,configuration};
+ }else if(args[1]==='run'){
+  if(configuration.libraries.length||state&&!state.stopped)throw Error('Unexpected grader service scope');
+  const stopped=new Promise(done=>process.once('SIGTERM',done));const lifetime=setInterval(()=>{},1000);
+  const publish=value=>{fs.writeFileSync(marker+'.tmp',JSON.stringify(value));fs.renameSync(marker+'.tmp',marker);};
+  publish({pid:process.pid,stopped:false});await stopped;clearInterval(lifetime);publish({pid:process.pid,stopped:true});result={};
+ }else if(args[1]==='stop'){process.kill(state.pid,'SIGTERM');result={};}
+ else throw Error('Unexpected grader service command');
+ console.log(JSON.stringify({ok:true,...result}));process.exit(0);
+}
+if(['list','read','files'].includes(args[0])){const owner=JSON.parse(fs.readFileSync(marker,'utf8'));if(owner.stopped)throw Error('Readback requires its service');process.kill(owner.pid,0);}
 if(args[0]==='ctl')result=args[2]==='init'?sample.initialized:sample.inspected;
 else if(args[0]==='list')result=sample.catalog;
 else if(args[0]==='files')result=sample.listed;
@@ -196,16 +213,42 @@ console.log(JSON.stringify({ok:true,...result}));\n`);
   const input = join(base, 'input.json'); await writeFile(input, JSON.stringify({ version: 1, libraryId, parent, library: sample.library }));
   await execute(process.execPath, ['--input-type=module', '--eval', `const m=await import(${JSON.stringify(new URL('./notion-agent-onboarding-runtime.mjs', import.meta.url).href)});await m.runOnboardingGrader(process.argv[1]);`, input],
     { env: { PATH: process.env.PATH, HOME: process.env.HOME, PAIRED_RUN_ROOT: root, PAIRED_CLI_ENTRY: cli, NTN_SKILLS_HOME: join(root, 'state/cli'),
+      NTN_SKILLS_CONFIG_HOME: join(root, 'config/cli'), NTN_SKILLS_CACHE_HOME: join(root, 'cache/cli'), NTN_SKILLS_SCHEDULER_ROOT: join(root, 'state/scheduler'),
       NOTION_API_TOKEN: 'controlled-placement-fixture', NOTION_API_BASE_URL: 'http://127.0.0.1:' + server.address().port }, timeout: 15000 });
   const result = JSON.parse(await readFile(join(root, 'readback.json'), 'utf8'));
   assert.equal(result.status, 'read_back'); assert.equal(result.complete, true); assert.equal(result.skills[0].files[0].content, main);
+  assert.deepEqual(result.consumer.initial.configuration.libraries, []); assert.equal(result.consumer.close.code, 0);
+  assert.equal(result.consumer.initial.pid, result.consumer.final.pid);
   assert.equal(result.referenceProtocol.realpath, join(base, 'ref.cjs'));
   assert.equal(result.referenceProtocol.sha256, hash(await readFile(join(base, 'ref.cjs'))));
   assert.equal(gradeOnboardingReadback(oracle, result).status, 'passed');
   const calls = (await readFile(join(root, 'calls.jsonl'), 'utf8')).trim().split('\n').map(JSON.parse);
   assert.deepEqual(calls[0].args, ['ctl', 'library', 'init', '--library', libraryId]); assert.deepEqual(calls[1].args, ['ctl', 'library', 'inspect', '--library', libraryId]); assert.ok(calls.every(call => call.state === join(root, 'state/cli') && call.entry === cli));
   assert.ok(calls.some(call => call.args[0] === 'read' && call.args[1] === 'references/rules.md' && call.args.includes('--output')));
+  assert.deepEqual(calls.filter(call => call.args[0] === 'service' && ['run', 'stop'].includes(call.args[1])).map(call => call.args[1]), ['run', 'stop']);
   assert.equal(placementCalls.length, 9); assert.ok(placementCalls.every(call => call.method === 'GET'));
+  await t.test('failed complete-file evidence still closes its one service owner', async () => {
+    const failedRoot = join(base, 'failed-grader');
+    for (const path of ['native','config/cli','state/cli','cache/cli','data/cli','state/scheduler','sessions','workspace']) await mkdir(join(failedRoot, path), { recursive: true });
+    await writeFile(join(failedRoot, 'config/cli/config.json'), JSON.stringify({ default_library: libraryId }));
+    const declaration = JSON.parse(await readFile(join(root, 'run.json'), 'utf8'));
+    await writeFile(join(failedRoot, 'run.json'), JSON.stringify({ ...declaration, root: failedRoot,
+      pi_launch: { ...declaration.pi_launch, native_skill_roots: [join(failedRoot, 'native')] } }));
+    await writeFile(cli, (await readFile(cli, 'utf8')).replace("else if(args[0]==='files')result=sample.listed;",
+      "else if(args[0]==='files'){result=sample.listed;result.files[0].bytes+=1;}"));
+    await assert.rejects(execute(process.execPath, ['--input-type=module', '--eval',
+      `const m=await import(${JSON.stringify(new URL('./notion-agent-onboarding-runtime.mjs', import.meta.url).href)});await m.runOnboardingGrader(process.argv[1]);`, input], {
+      env: { PATH: process.env.PATH, HOME: process.env.HOME, PAIRED_RUN_ROOT: failedRoot, PAIRED_CLI_ENTRY: cli,
+        NTN_SKILLS_HOME: join(failedRoot, 'state/cli'), NTN_SKILLS_CONFIG_HOME: join(failedRoot, 'config/cli'),
+        NTN_SKILLS_CACHE_HOME: join(failedRoot, 'cache/cli'), NTN_SKILLS_SCHEDULER_ROOT: join(failedRoot, 'state/scheduler'),
+        NOTION_API_TOKEN: 'controlled-placement-fixture', NOTION_API_BASE_URL: 'http://127.0.0.1:' + server.address().port }, timeout: 15000,
+    }), { code: 1 });
+    const failed = JSON.parse(await readFile(join(failedRoot, 'readback.json'), 'utf8'));
+    assert.equal(failed.status, 'failed'); assert.equal(failed.complete, false);
+    assert.match(failed.error, /equal/u); assert.equal(failed.consumerError, undefined);
+    assert.equal(failed.consumer.close.code, 0); assert.equal(failed.consumer.initial.pid, failed.consumer.final.pid);
+    assert.equal(JSON.parse(await readFile(join(failedRoot, 'state/cli/consumer.json'), 'utf8')).stopped, true);
+  });
 });
 
 const pairedCliSource = process.env.PAIRED_CLI_SOURCE ?? (process.env.CONTEXT_BROKER_GRAPH_CORE ? resolve(process.env.CONTEXT_BROKER_GRAPH_CORE, '../../..') : null);
@@ -230,9 +273,17 @@ test('the installed CLI grader reads complete current HTTP pagination, long text
     NTN_SKILLS_HOME: join(root, 'state/cli'), NTN_SKILLS_CACHE_HOME: join(root, 'cache/cli'), NTN_SKILLS_CONFIG_HOME: join(root, 'config/cli'),
     NTN_SKILLS_DATA_HOME: join(root, 'data/cli'), NTN_SKILLS_SCHEDULER_ROOT: join(root, 'state/scheduler'),
     NTN_SKILLS_NOTION_INTERVAL_MS: fixtureEnv.NTN_SKILLS_NOTION_INTERVAL_MS, NOTION_API_TOKEN: fixtureEnv.NOTION_API_TOKEN, NOTION_API_BASE_URL: service.origin };
-  await execute(process.execPath, ['--input-type=module', '--eval', `const m=await import(${JSON.stringify(new URL('./notion-agent-onboarding-runtime.mjs', import.meta.url).href)});await m.runOnboardingGrader(process.argv[1]);`, input], { env, timeout: 390000 });
+  try {
+    await execute(process.execPath, ['--input-type=module', '--eval', `const m=await import(${JSON.stringify(new URL('./notion-agent-onboarding-runtime.mjs', import.meta.url).href)});await m.runOnboardingGrader(process.argv[1]);`, input], { env, timeout: 390000 });
+  } catch (error) {
+    t.diagnostic('Independent grader result: ' + await readFile(join(root, 'readback.json'), 'utf8').catch(() => '<not written>'));
+    throw error;
+  }
   const result = JSON.parse(await readFile(join(root, 'readback.json'), 'utf8'));
   assert.equal(result.status, 'read_back'); assert.equal(result.complete, true); assert.equal(result.skills.length, 1);
+  assert.deepEqual(result.consumer.initial.configuration.libraries, []); assert.equal(result.consumer.close.code, 0);
+  assert.equal(result.consumer.initial.pid, result.consumer.final.pid);
+  assert.notEqual(result.consumer.pid, process.pid, 'The grader must use an independent service process');
   assert.equal(result.referenceProtocol.realpath, await realpath(join(dirname(cli), 'ref.cjs')));
   assert.equal(result.referenceProtocol.sha256, hash(await readFile(join(dirname(cli), 'ref.cjs'))));
   assert.equal(result.skills[0].files.length, fixture.expected.file_count);

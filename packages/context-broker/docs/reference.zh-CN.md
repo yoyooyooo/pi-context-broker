@@ -208,7 +208,7 @@ sources:
 
 `maxAge` 接受 `0` 或整数加 `s`、`m`、`h`、`d`。`offline:true` 仅使用合格本地事实与文件，不可用时明确失败。[Schema](../examples/config.schema.json) 拒绝已退役的 `command`、`cacheDir`、`prefetch`、`default_view_id` 和 `profile_id`。Broker 没有远端刷新计时器或私有内容缓存。
 
-用户消费服务拥有远端发现、完整 Default 安装与发布，通过已安装配对 CLI 配置和运行。Default 根必须 Enabled、Default Context，且类型是 Skill 或 Router。根与全部 Requires 的完整文件安装后，服务才发布本地视图 V 和受管软链 S。取消 Default 撤下后续发现，已经接纳的固定版本保持。明确的 `notion_list(view=...)` 只是远端查询，不取代 V。
+用户消费服务拥有远端发现、完整 Default 安装与发布，通过已安装配对 CLI 配置和运行。Default 根必须 Enabled、Default Context，且类型是 Skill 或 Router。根与全部 Requires 的完整文件安装后，服务才发布本地视图 V 和受管软链 S。取消 Default 撤下后续发现，已经接纳的固定版本保持。经 CLI/SDK 发起的显式 View 查询不取代 V。
 
 session_start 与下一独立 input 在更新 Pi 原生目录前 reserve V 和仍有效的 pins，只有匹配的实际输入被接受时才 commit。过期、取消、被覆盖或迟到预约不能转为有效引用。Pi 1.6.0 的同一 ResourceLoader registry 提供模型目录、原生 `/skill:`、`get_commands` 和补全；bridge 排除 S 的重复发现并保留普通本地 Skill。同一 activity 的 steering、follow-up 和 retry 保持原目录直到 `agent_settled`。空闲轮询和同屏自动热接纳延期。
 
@@ -246,7 +246,7 @@ Pi 从已经接纳的原生 registry 构建模型 Skill 目录。Broker 不再�
 
 Notion 网页修改发生在 CLI 缓存之外。精确引用固定身份，不承诺每次联网：当前读取可以复用仍合格的观察，固定读取保留历史。Broker 保留 SDK 原始验证时间和 remote/cache 来源，metadata、read 与 use 共用同一 scoped 资格观察；旧缓存或历史 pin 不能清除较新的拒绝。精确依赖失败只更新实际依赖，不猜成根节点禁用。取消、旧代次与同代次迟到旧请求均不能覆盖已经接受的新验证。
 
-`notion_list({query?,source?,view?,limit?,cursor?,refresh?,search_in?})` 默认是明确的元数据查询；只有 content 模式启动全文搜索。`refresh:true` 请求准确来源的当前事实，省略 source 时使用已接受输入的 Library。服务持有 freshness 和远端工作，各 Broker waiter 保留自己的取消与时限；刷新不取消另一调用者，也不替换原生 V、selected 图或固定引用。缓存读取不更新原验证时间。`/context-broker refresh` 先明确请求服务同步，再刷新本地发现。
+`notion_list({query?,source?,limit?,cursor?,refresh?,search_in?})` 默认是明确的元数据查询；只有 content 模式启动全文搜索。`refresh:true` 请求准确来源的当前事实，省略 source 时使用已接受输入的 Library。服务持有 freshness 和远端工作，各 Broker waiter 保留自己的取消与时限；刷新不取消另一调用者，也不替换原生 V、selected 图或固定引用。缓存读取不更新原验证时间。`/context-broker refresh` 先明确请求服务同步，再刷新本地发现。
 
 ### 显式远程内容搜索
 

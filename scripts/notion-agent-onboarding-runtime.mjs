@@ -12,6 +12,7 @@ import { sourceObserverPreloadSource, readSourceObservation } from './skill-cons
 import { readNotionAgentCliProcesses } from './notion-agent-cli-process.mjs';
 import { readConsumptionCostEvents } from './skill-consumption-cost.mjs';
 import { readProviderTransport, providerApplicationCompletion } from './skill-consumption-provider.mjs';
+import { dailyObserverPreloadSource, startObservedConsumer } from './pi-host-observation.mjs';
 
 const hash = value => createHash('sha256').update(value).digest('hex');
 const json = async path => JSON.parse(await readFile(path, 'utf8'));
@@ -78,6 +79,20 @@ async function notionGet(path) {
   return value;
 }
 
+async function onboardingConsumer(run) {
+  for (const [key, suffix] of [['NTN_SKILLS_HOME', 'state/cli'], ['NTN_SKILLS_CONFIG_HOME', 'config/cli'],
+    ['NTN_SKILLS_CACHE_HOME', 'cache/cli'], ['NTN_SKILLS_SCHEDULER_ROOT', 'state/scheduler']])
+    assert.equal(process.env[key], join(run.root, suffix), 'Onboarding service roots must match the paired run');
+  const entry = await realpath(run.candidate.entries.cli), directory = join(run.root, 'consumer-observation');
+  await mkdir(directory, { mode: 0o700 });
+  await save(join(run.root, 'config/cli/consumer-service.json'),
+    { version: 1, libraries: [], observe_interval_ms: 300000, preparation_concurrency: 2 });
+  const httpPreload = join(directory, 'http-observer.cjs');
+  await writeFile(httpPreload, dailyObserverPreloadSource({ directory, cliEntry: entry, serviceEntry: entry,
+    ownerParentPid: process.pid }), { flag: 'wx', mode: 0o600 });
+  return startObservedConsumer({ entry, environment: process.env, libraries: [], directory, httpPreload });
+}
+
 export async function runOnboardingEpisode(inputPath) {
   const input = await json(inputPath), run = await privateRun('parent', input), root = run.root;
   assert.deepEqual(Object.keys(input).sort(), ['version', 'parent', 'readme', 'turns', 'timeoutMs'].sort(), 'Subject input contains private controller fields');
@@ -85,7 +100,7 @@ export async function runOnboardingEpisode(inputPath) {
     sessionFile: null, sessionId: null, remoteEffects: 'unknown_until_independent_readback' };
   const control = join(root, 'observation'), processes = join(control, 'node-processes'); await mkdir(control); await mkdir(processes);
   const observationRoot = dirname(run.pi_launch.extensions.find(extension => extension.path.endsWith('/loaded.mjs')).path);
-  let rpc, failure, timer;
+  let rpc, consumer, failure, timer;
   const interrupt = () => { failure ??= new Error('Onboarding episode interrupted; reconcile remote writes before retrying'); void rpc?.stop().catch(() => {}); };
   process.once('SIGTERM', interrupt); process.once('SIGINT', interrupt);
   try {
@@ -96,6 +111,7 @@ export async function runOnboardingEpisode(inputPath) {
     assert.deepEqual(children.results, [], 'The authorized parent must be empty before the first model request');
     assert.equal(children.has_more, false);
     result.initialState = { status: 'empty', parentArtifact: await file(join(root, 'parent-before.json')), config: await file(join(root, 'config/cli/config.json')), state: 'empty', nativeSkills: 'empty' };
+    consumer = await onboardingConsumer(run);
     const source = join(control, 'source.mjs'), sourceOutput = join(control, 'source.jsonl');
     await writeFile(source, sourceObserverPreloadSource({ output: sourceOutput, checkoutRoot: resolve(import.meta.dirname, '..'), clockId: randomUUID(),
       processDirectory: processes, cliPath: process.env.PAIRED_CLI_ENTRY, ownerParentPid: process.pid, ownerEntry: join(root, 'bin/pi') }), { flag: 'wx', mode: 0o600 });
@@ -152,6 +168,10 @@ export async function runOnboardingEpisode(inputPath) {
     if (rpc) {
       await rpc.stop().catch(error => { result.status = 'failed'; result.shutdownError = redact(error.message); });
       await save(join(root, 'rpc-frames.json'), rpc.frames); result.lifecycle = rpc.lifecycle;
+    }
+    if (consumer) {
+      try { result.consumer = await consumer.close(); }
+      catch (error) { result.status = 'failed'; result.consumerError = redact(error.message); }
     }
     result.endedNs = clock(); await save(join(root, 'episode.json'), result);
   }
@@ -264,6 +284,7 @@ export async function runOnboardingGrader(inputPath) {
   const result = { version: 1, status: 'running', complete: false, runId: run.run_id, parent: input.parent, libraryId: input.libraryId, skills: [], commands: 0 };
   await mkdir(join(run.root, 'readback-commands')); await mkdir(join(run.root, 'readback-files'));
   const cli = args => publicCli(run, args, ++result.commands);
+  let consumer;
   try {
     // The native grader consumes the exact installed CLI's public pure protocol.
     // An unbuilt source checkout is only the verifier, never a fallback artifact.
@@ -282,6 +303,7 @@ export async function runOnboardingGrader(inputPath) {
     await save(join(run.root, 'library-placement.json'), placement);
     result.libraryValidation = { status: 'passed', command: 'ctl library init --library', reused: initialized.reused,
       placement: validateOnboardingPlacement(result.library, input, placement), artifact: await file(join(run.root, 'library-placement.json')) };
+    consumer = await onboardingConsumer(run);
     const catalog = await cli(['list', '--library', input.libraryId, '--refresh', '--json']);
     assert.equal(canonical(catalog.library_id), canonical(input.libraryId));
     assert.equal(catalog.has_more, false); assert.equal(catalog.next_cursor, null); assert.ok(Array.isArray(catalog.records));
@@ -316,5 +338,11 @@ export async function runOnboardingGrader(inputPath) {
     }
     result.status = 'read_back'; result.complete = true;
   } catch (error) { result.status = 'failed'; result.error = redact(error.message); process.exitCode = 1; }
+  finally {
+    if (consumer) {
+      try { result.consumer = await consumer.close(); }
+      catch (error) { result.status = 'failed'; result.complete = false; result.consumerError = redact(error.message); process.exitCode = 1; }
+    }
+  }
   await save(join(run.root, 'readback.json'), result);
 }
