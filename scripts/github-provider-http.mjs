@@ -77,6 +77,7 @@ function sourceBinding(document, item, library) {
     repository: repository.href, commit: accepted.commit, source_path: content.source_path,
     git_oid: file.git_oid, bytes: file.bytes, sha256: file.sha256, mode: file.mode,
     url: `https://api.github.com/repos/${match[1]}/${match[2]}/git/blobs/${file.git_oid}`,
+    raw_url: `https://raw.githubusercontent.com/${match[1]}/${match[2]}/${accepted.commit}/${content.source_path.split('/').map(encodeURIComponent).join('/')}`,
     evidence: item.evidence, library_pointer: item.library_pointer, source_pointer: item.source_pointer, owner_pointer: item.owner_pointer };
 }
 
@@ -176,7 +177,8 @@ export function bindGithubProviderHttp(observed, events, attempts, hostPids, con
     const startNs = ns(operation.sourceMonotonicNs), endNs = ns(completed[0].sourceMonotonicNs); assert.ok(startNs < endNs);
     const bodies = consumedBodies(consumes, operation, proof.bindings);
     const candidates = [];
-    for (const request of observed.filter(row => row.event === 'http_start' && row.pid === operation.pid && row.origin === 'https://api.github.com')) {
+    for (const request of observed.filter(row => row.event === 'http_start' && row.pid === operation.pid
+      && ['https://api.github.com', 'https://raw.githubusercontent.com'].includes(row.origin))) {
       const created = observed.filter(row => row.event === 'http_created' && row.pid === request.pid && row.id === request.id);
       const terminals = observed.filter(row => ['http_end', 'http_error'].includes(row.event) && row.pid === request.pid && row.id === request.id);
       if (created.length !== 1 || terminals.length !== 1 || terminals[0].event !== 'http_end') continue;
@@ -195,17 +197,19 @@ export function bindGithubProviderHttp(observed, events, attempts, hostPids, con
         || terminal.ended_ms > attempt.started_ms + attempt.duration_ms) continue;
       if (startNs > ns(initial.monotonic_ns) || ns(initial.monotonic_ns) >= ns(body.ended_monotonic_ns)
         || ns(body.ended_monotonic_ns) > endNs) continue;
-      const owners = bodies.filter(owner => owner.url === body.url && owner.bytes === body.bytes
+      const owners = bodies.filter(owner => [owner.url, owner.raw_url].includes(body.url) && owner.bytes === body.bytes
         && owner.sha256 === body.sha256 && attempt.response_bytes === body.bytes);
       if (owners.length !== 1) continue;
       candidates.push({ request, terminal, owner: owners[0] });
     }
     assert.equal(candidates.length, 1, 'Provider attempt needs one complete independent GitHub body and owner match');
     const candidate = candidates[0], pid = operation.pid;
-    // Count failed/truncated requests for this blob too. Different independently
-    // bound Requires bodies may be fetched concurrently in the same operation.
+    // Both fixed transports belong to this owner. Count failed/truncated API or
+    // raw requests too; a transport switch cannot conceal a retry. Different
+    // independently bound Requires bodies may overlap in the same operation.
+    const ownerUrls = [candidate.owner.url, candidate.owner.raw_url].map(url => new URL(url));
     const creations = observed.filter(row => row.event === 'http_created' && row.pid === pid
-      && row.origin === 'https://api.github.com' && row.path === new URL(candidate.owner.url).pathname
+      && ownerUrls.some(url => row.origin === url.origin && row.path === url.pathname)
       && Number.isFinite(row.started_ms) && row.started_ms >= attempt.started_ms
       && row.started_ms <= attempt.started_ms + attempt.duration_ms);
     assert.equal(creations.length, 1, 'Provider attempt has ambiguous original GitHub requests, including failed retries');

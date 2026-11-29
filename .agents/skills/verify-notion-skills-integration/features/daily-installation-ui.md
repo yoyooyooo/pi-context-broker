@@ -71,18 +71,23 @@ loader 核实际 Library/Source/Skill 的父库、page、ready、双向 Origin/S
 多机映射须保留原 capture 字节与上层 custody；绑定文件及 capture 在运行前后重新核 bytes/SHA。
 该输入仅供验证器使用，普通 Pi 仍收到原 `$name@source`，不向模型注入正文，也不预植缓存。
 
-只有 `https://api.github.com/repos/<owner>/<repo>/git/blobs/<40-hex-oid>` 的 GET 原文响应
-可走此分支。被动 undici observer 保留完整 URL、实际 encoding、raw 和解压后 bytes/SHA，
+支持 SDK 的两条固定 GET 原文路径：`https://api.github.com/repos/<owner>/<repo>/git/blobs/<40-hex-oid>`，
+以及 `https://raw.githubusercontent.com/<owner>/<repo>/<40-hex-commit>/<source-path>`。
+两条预期 URL 都从独立 Source 事实构造；raw 路径按 SDK 对 `source_path` 的每段执行
+`encodeURIComponent`，不接受 branch、观察 URL 反填的 commit/path 或自定义 endpoint。
+被动 undici observer 保留完整 URL、实际 encoding、raw 和解压后 bytes/SHA，
 只在内存保留最多 16 MiB，支持 identity/gzip/deflate/br；不改请求、流或缓存，不落正文/凭据。
 验证器逐次核同 PID 的 SDK consume、完整实际 ready Source Main 正文及 owner/ref/snapshot，
 再以独立 Source repo/blob 和正文摘要绑定唯一 HTTP 200。实际 request creation/end 必须在该
 SDK operation 与 attempt 窗口内，HTTP/SDK/消费账本与原进程均已完整关闭。
+同一 owner 的 API 与 raw URL 共同计入唯一性：即使先前请求失败或截断，也不能隐藏一次
+transport 切换；不同 Requires 正文仍各自按独立 owner 归因。
 SDK 的 null request ID/status 原样保留，另列 `provider_binding`，请求仍计入 SDK/Source/consume
 成本，并单列 `provider_requests`。时间窗口只能收窄候选，不能代替正文与 Source 身份。
 
 缺输入、旧 raw 缺正文摘要、错 repo/owner/blob、截断/未知 encoding、重试歧义或未关闭证据
-均拒绝；保留旧失败，不补造缺失字段。custom JSON/base64 API、`raw.githubusercontent.com`
-及其他 provider 不在此窄回退范围。Notion 仍必须有独立匹配的 response request ID，B 的零
+均拒绝；保留旧失败，不补造缺失字段。custom JSON/base64 API 与其他 provider 不在此窄回退
+范围。Notion 仍必须有独立匹配的 response request ID，B 的零
 consume HTTP 和下节即时 A/B 的全目标零 HTTP 门不变。未归因的其他插件/host HTTP 单列，
 不声称全局 HTTP 或 Git 为零。
 
