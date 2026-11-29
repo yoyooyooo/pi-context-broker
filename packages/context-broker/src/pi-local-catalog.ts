@@ -122,4 +122,3 @@ export async function installPiLocalCatalog(): Promise<PiLocalCatalog> {
   const runtime = await import(pathToFileURL(join(root, "dist/bundle/index.js")).href) as Runtime;
   return bindPiLocalCatalog(runtime, state);
 }
-

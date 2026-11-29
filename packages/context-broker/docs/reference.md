@@ -707,5 +707,3 @@ The npm package exposes `context-broker-complete`. It reads one version 1 JSON r
 ```
 
 This response assumes the Skill exists at the example path in a configured root. The response carries the complete exact identity token while retaining the readable label. `edit: null` means no `$` prefix ends at the cursor. A cursor inside an emoji surrogate pair is rejected. Candidate aliases, fuzzy ordering and Router precedence are shared with the broker; consumers must check the draft is unchanged before applying an edit.
-
-

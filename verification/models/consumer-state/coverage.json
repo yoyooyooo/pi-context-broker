@@ -93,9 +93,9 @@
     "packages/context-broker/scripts/preparation-authority.test.ts": "96870fecd284160eef7b94d8217b0667372abe66b9e2a7a08646e6d59fb98da6",
     "packages/context-broker/src/source-materialization-contract.ts": "ebcd3d79e37b06c5c57e8eb87699506865c8bcb2c8c9e21bc92202ed00b6a259",
     "packages/context-broker/scripts/source-member-candidates.test.ts": "89fa0fecddceedc73758fad8d4bc7dac44d0fa2b2fcb3c00107e2d7a4bfce8fe",
-    "packages/context-broker/src/pi-local-catalog.ts": "f8d966112bf307c5dc34ac7af2df5d229bf74eccf113079190b1d5fe7342ae48",
-    "packages/context-broker/src/pi-native-body.ts": "8760b2d6e0e55f9bc8b527e241a4a5fcfd8f8f7ed2a4777c0d158151ad7de44c",
-    "packages/context-broker/src/installed-entry.ts": "8a8a19339b1a9591e82285affa25d03a534593a90a50079f3372ab9f3c73b8d4",
+    "packages/context-broker/src/pi-local-catalog.ts": "5fa625ca99e2fd203fd23396772b4de271e8c8c8a93ed102f99b6ee704a79cf0",
+    "packages/context-broker/src/pi-native-body.ts": "507301cbf5f4843d8ed4db5b4629f8a4f0de0a1812fb8c095787d2dc0b5f7623",
+    "packages/context-broker/src/installed-entry.ts": "e45a424c3bf28c91ee8bb4914f4341447b3e4290fed080db0f1af8723e0448b3",
     "packages/context-broker/src/host-adapter.ts": "88f2e569df59c695d87f56e09a697c2a39e654eee3c204493bb6b5ecd4a83945",
     "packages/context-broker/scripts/pi-local-catalog.test.ts": "f6c135190ab5900cd611f5f15d5c831b08d26d233918fd73cba902229b215b15",
     "packages/context-broker/scripts/installed-entry.test.ts": "22309c097249e2645ff1311ff7564cfa2d2f9ca2d34fdc487e629fc3dd08da54",
@@ -1363,5 +1363,25 @@
     "host_reload": "The actual Pi 1.6.0 bundle _buildRuntime is the single AgentSession capture boundary for startup and first reload. The earlier bindExtensions capture is removed. Unit and actual Pi startup/first-reload evidence check adoption and preserved session history; finite models do not prove runtime reload internals. External transcript conversion still requires an explicit session reopen boundary.",
     "receipt_protocol": "Current main read producers use numeric versions 2/3 and resource read producers use numeric version 2. Runtime v1 readers and string-coerced versions were removed. Three-machine session/dispatch inventories found two historical resource v1 receipts and no active v1; their one-time preview validates physical fixed bytes, manifest identity and exact raw UTF-16 spans while preserving author content and tool calls. Current reader tests check unsupported versions and source attribution; finite DeliveryBoundary does not enumerate protocol versions.",
     "post_integration03_review": "Reviewed the exact immutable integration-03-to-current source diff: index restoration retain groups preserve exact source/scope/Library, notion-source reserves and commits saved artifacts, session-recovery retains before reusing historical proof and withholds failed closures, and session-source-snapshot rejects retired receipt versions. Two real restoration guard mutations passed baseline/mutated/restored checks; receipt suites preserve raw-byte/ownership/Requires guards. Only these reviewed source/test and mutation-runner bytes were rebound; finite models/transitions/cases and expected rules are unchanged."
+  },
+  "delivery_whitespace_review": {
+    "changed_files": [
+      {
+        "path": "packages/context-broker/src/installed-entry.ts",
+        "before": "8a8a19339b1a9591e82285affa25d03a534593a90a50079f3372ab9f3c73b8d4",
+        "after": "e45a424c3bf28c91ee8bb4914f4341447b3e4290fed080db0f1af8723e0448b3"
+      },
+      {
+        "path": "packages/context-broker/src/pi-local-catalog.ts",
+        "before": "f8d966112bf307c5dc34ac7af2df5d229bf74eccf113079190b1d5fe7342ae48",
+        "after": "5fa625ca99e2fd203fd23396772b4de271e8c8c8a93ed102f99b6ee704a79cf0"
+      },
+      {
+        "path": "packages/context-broker/src/pi-native-body.ts",
+        "before": "8760b2d6e0e55f9bc8b527e241a4a5fcfd8f8f7ed2a4777c0d158151ad7de44c",
+        "after": "507301cbf5f4843d8ed4db5b4629f8a4f0de0a1812fb8c095787d2dc0b5f7623"
+      }
+    ],
+    "scope": "Remove only duplicate empty lines at EOF after the independent source/model run. No token, string, guard, model transition, configuration or expected rule changes. Cold receipts retain their exact original input hashes; current CI independently verifies the resulting files."
   }
 }

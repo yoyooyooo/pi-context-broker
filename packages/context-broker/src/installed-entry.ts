@@ -48,4 +48,3 @@ export function publicEntryMaterialization(record: SkillRecord) {
   return value ? { manifest_complete: true, local_files_ready: value.local_files_ready,
     materialized_paths: [...value.materialized_paths], loaded: false } : undefined;
 }
-
