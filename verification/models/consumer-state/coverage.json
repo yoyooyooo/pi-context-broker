@@ -17,7 +17,7 @@
     "packages/context-broker/src/session-active.ts": "24f9ae22f0ffbca303a29e0d6aabf48cef981922531ccb6a2c0108cb038a226b",
     "packages/context-broker/src/session-source-snapshot.ts": "3c0e9a71228f5d45b510b2d1f13c8ab6b75d7616df6e27d2fd907c5cd405995e",
     "packages/context-broker/scripts/consumer-observation.test.ts": "efe207fb99e5d7db8e2ee63f30e1a2c28914bbf3a3be446931a6076675cd9ffb",
-    "packages/context-broker/scripts/host-prepare.test.ts": "e318c29a35896e96964723bc2643ad0cbbbe2a86ba16dc335af47051b09c6b62",
+    "packages/context-broker/scripts/host-prepare.test.ts": "55420c33b7246c4d8bfe605c8e8a9a3862057a06ff1e65c849a4764d19953dfd",
     "packages/context-broker/scripts/session-active.test.ts": "c7df9439ba557f52db9b842fcb14f9abac6181a4721aaf4727a3cd72e7e0ad7b",
     "packages/context-broker/scripts/native-read-session.test.ts": "4d5a7ea7cd487a647b7bca54f2496544f4a0b4da526f2b283ace32c861a0ca21",
     "packages/context-broker/scripts/skill-context-session.test.ts": "f9917449d7af5c0f1c111b8966b8b98717bf8e2cd709f0ba9fd3eb9a7eb891c6",
