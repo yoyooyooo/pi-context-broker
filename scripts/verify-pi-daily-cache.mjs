@@ -12,6 +12,9 @@ import { startLoopbackMock, renderHttpWrapper, fixtureProviderId, fixtureModelId
 import { resolveInstalledPiSerializer, assertWireSources } from './notion-sdk-pi.mjs';
 import { fileInventory } from './next-build-identity.mjs';
 import { verifyBundledRuntime } from './verify-package-closure.mjs';
+import { cacheGraph, completeGraph, loadImmediateReuse, selectedWireBodies, validateImmediateConsumption, validateImmediateReuse,
+  validateImmediateReuseConfig, verifyImmediateReuseFiles } from './cache-reuse-proof.mjs';
+export { completeGraph } from './cache-reuse-proof.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const checkoutRoot = resolve(here, '..');
@@ -35,7 +38,8 @@ export function validateCacheConfig(config) {
   assert.ok(config.cwd === undefined || typeof config.cwd === 'string' && isAbsolute(config.cwd));
   return { package: resolve(config.brokerRoot), out: resolve(config.evidenceRoot), library: config.library,
     query: config.query, maxAgeMs: config.expectedMaxAgeMs, pi: config.pi ?? 'pi',
-    cwd: config.cwd ?? process.cwd(), home: userInfo().homedir };
+    cwd: config.cwd ?? process.cwd(), home: userInfo().homedir,
+    ...(Object.hasOwn(config, 'immediateReuse') ? { immediateReuse: validateImmediateReuseConfig(config.immediateReuse) } : {}) };
 }
 
 async function configFiles(agentDir) {
@@ -136,34 +140,6 @@ async function snapshot(rpc, phaseDir, label) {
   return json(join(phaseDir, 'session-' + label + '.json'));
 }
 
-export function completeGraph(event, target, opt) {
-  assert.equal(event.value?.status, 'ready', 'Skill consumption must complete');
-  const graph = event.value.preparation;
-  assert.equal(graph?.status, 'ready');
-  assert.equal(graph.roots.length, 1);
-  const prepared = graph.nodes.filter(node => node.state === 'prepared');
-  const root = prepared.find(node => node.id === graph.roots[0].id);
-  assert.ok(root);
-  assert.equal(root.record?.locator?.page_id, target.page, 'Actual graph root must match the live find record');
-  assert.equal(root.record?.locator?.library_id, opt.library);
-  const required = new Set([...graph.roots.map(node => node.id), ...graph.required_closure]);
-  assert.deepEqual([...new Set(prepared.map(node => node.id))].sort(), [...required].sort(), 'Every root and transitive Requires body must be prepared');
-  for (const edge of graph.required) assert.ok(required.has(edge.from) && required.has(edge.to));
-  for (const node of prepared) {
-    assert.ok(typeof node.content === 'string' && node.content.length > 0);
-    assert.equal(Buffer.byteLength(node.content), node.bytes);
-    assert.equal(hash(node.content), node.body_sha256);
-    assert.equal(node.binding.body_sha256, node.body_sha256);
-    assert.ok(node.binding.scope && node.binding.snapshot_id);
-    assert.ok(Number.isFinite(Date.parse(node.freshness?.validated_at)), 'Actual validation timestamp is required');
-    assert.equal(node.freshness.max_age_ms, opt.maxAgeMs);
-    assert.equal(node.freshness.stale, false);
-    assert.ok(node.freshness.age_ms >= 0 && node.freshness.age_ms < opt.maxAgeMs);
-    for (const child of node.required) assert.ok(required.has(child.id), 'An actual required edge is missing from the graph');
-  }
-  return { graph, prepared, root };
-}
-
 async function phase(name, opt, info, classifyDailyHttp, target, serializer) {
   const phaseDir = join(opt.out, name);
   await mkdir(phaseDir, { mode: 0o700 });
@@ -236,7 +212,8 @@ async function phase(name, opt, info, classifyDailyHttp, target, serializer) {
       assert.equal(initial.branch.some(entry => entry.customType === 'context-broker-selected-graph'), false, 'Fresh process must not inherit a selected graph');
       receipt.initial_branch = { pid: initial.pid, session_file: initial.session_file, selected_graphs: 0 };
       const started = performance.now();
-      await rpc.prompt('$' + target.selection + ' Apply this Skill to this task.');
+      receipt.input = opt.immediateInput ?? ('$' + target.selection + ' Apply this Skill to this task.');
+      await rpc.prompt(receipt.input);
       receipt.prompt_elapsed_ms = performance.now() - started;
       receipt.final_branch = await snapshot(rpc, phaseDir, 'final').then(value => ({ pid: value.pid, session_file: value.session_file, selected_graphs: value.branch.filter(entry => entry.customType === 'context-broker-selected-graph').length }));
     }
@@ -296,12 +273,14 @@ async function phase(name, opt, info, classifyDailyHttp, target, serializer) {
       const operation = operations.find(row => row.requestId === 'sdk:' + receipt.host.pid + ':' + event.id);
       assert.ok(operation && operation.operation === 'consume' && operation.library === opt.library && typeof operation.source_id === 'string');
       assert.ok(providerBodies.length > 0);
-      for (const body of providerBodies) assertWireSources(body.body, proof.prepared.map(node => node.content));
+      const bodies = opt.immediateReuse
+        ? selectedWireBodies(proof.prepared, (await json(join(phaseDir, 'session-final.json'))).branch)
+        : proof.prepared.map(node => node.content);
+      for (const body of providerBodies) assertWireSources(body.body, bodies);
       assert.ok(provider.requests.every(row => row.phase === 'responded' && row.status === 200));
       receipt.selection = target;
       receipt.consume = operation;
-      receipt.graph = { scope: proof.graph.scope, required: proof.graph.required, roots: proof.graph.roots, required_closure: proof.graph.required_closure,
-        nodes: proof.prepared.map(node => ({ id: node.id, source: node.source, bytes: node.bytes, body_sha256: node.body_sha256, binding_scope: node.binding.scope, snapshot_id: node.binding.snapshot_id, version_id: node.binding.version_id, freshness: node.freshness })) };
+      receipt.graph = cacheGraph(proof.graph, proof.prepared);
       receipt.provider = { kind: 'controlled-loopback', actual_pi_serializer: serializer, requests: providerBodies.map(({ body, ...record }) => record), all_complete_bodies_present: true };
       if (name === 'B') {
         assert.equal(operation.http_requests, 0, 'Warm consume issued HTTP');
@@ -383,7 +362,10 @@ function describePlan(opt, info) {
   return { version: 1, kind: 'ordinary-pi-cache-reuse', status: 'prepared_not_executed',
     installed_broker: info.packageRoot, pi: info.host.path, home: opt.home, library: opt.library,
     query: opt.query, evidence: opt.out,
-    phases: ['D ordinary Pi doctor/find, no model', 'A fresh ordinary Pi baseline body consumption', 'B fresh ordinary Pi same live alias, zero consumption HTTP'],
+    phases: opt.immediateReuse
+      ? ['A fresh ordinary Pi immediately reuses the completed first delivery', 'B fresh ordinary Pi reuses the same delivery', 'D ordinary Pi confirms the live alias and runs doctor']
+      : ['D ordinary Pi doctor/find, no model', 'A fresh ordinary Pi baseline body consumption', 'B fresh ordinary Pi same live alias, zero consumption HTTP'],
+    ...(opt.immediateReuse ? { immediate_reuse: opt.immediateReuse, immediate_source_http_budget: 0, first_to_B_max_ms: 300000 } : {}),
     expected_body_max_age_ms: opt.maxAgeMs, existing_cache: 'preserved',
     controlled_provider: 'loopback, actual installed Pi serializer; Notion remains live',
     observation: 'Complete root and transitive Requires bodies, original snapshot and validation time, independent HTTP from process start through close. Directory and root-structure refresh are counted separately; this action does not assert global Pi HTTP is zero.',
@@ -393,6 +375,30 @@ export async function cachePlan(config) {
   const opt = validateCacheConfig(config);
   return describePlan(opt, await inspect(opt));
 }
+
+/** Keep diagnostics outside the first-to-reuse interval; a failed phase never starts its successor. */
+export async function runCacheSequence({ delivery, runPhase, serializerFor, freezeSelection }) {
+  let d, a, b, selection, serializer;
+  if (delivery) {
+    selection = delivery.selection;
+    serializer = await serializerFor(delivery.first.observed_host);
+    assert.deepEqual(serializer, delivery.first.serializer, 'First and reuse must use the same actual serializer');
+    await freezeSelection(selection);
+    a = await runPhase('A', selection, serializer);
+    validateImmediateConsumption(delivery, a);
+    b = await runPhase('B', selection, serializer);
+    validateImmediateConsumption(delivery, b);
+    d = await runPhase('D');
+  } else {
+    d = await runPhase('D'); selection = d.selection;
+    await freezeSelection(selection);
+    serializer = await serializerFor(d.host);
+    a = await runPhase('A', selection, serializer);
+    b = await runPhase('B', selection, serializer);
+  }
+  return { d, a, b, serializer };
+}
+
 export async function runCache(config, { classifyDailyHttp }) {
   assert.equal(typeof classifyDailyHttp, 'function');
   const opt = validateCacheConfig(config), info = await inspect(opt);
@@ -400,12 +406,27 @@ export async function runCache(config, { classifyDailyHttp }) {
   const result = { version: 1, kind: 'ordinary-pi-cache-reuse', status: 'failed', started_at: new Date().toISOString(),
     evidence: opt.out, plan: describePlan(opt, info), identity: info, phases: [] };
   try {
-    const d = await phase('D', opt, info, classifyDailyHttp); result.phases.push(d);
-    await save(join(opt.out, 'frozen-selection.json'), d.selection);
-    const serializer = await resolveInstalledPiSerializer(d.host.package.root, d.host.package.version);
-    const a = await phase('A', opt, info, classifyDailyHttp, d.selection, serializer); result.phases.push(a);
-    const b = await phase('B', opt, info, classifyDailyHttp, d.selection, serializer); result.phases.push(b);
+    const delivery = opt.immediateReuse ? await loadImmediateReuse(opt.immediateReuse, opt) : undefined;
+    if (delivery) {
+      assert.deepEqual(delivery.first.host.launcher, info.host.launcher, 'First Pi launcher changed');
+      const loaded = info.files.find(file => file.realpath === delivery.first.autoload?.entry?.realpath);
+      assert.ok(loaded && loaded.sha256 === delivery.first.autoload.entry.sha256, 'First loaded a different Broker');
+      opt.immediateInput = delivery.prompt;
+      result.immediate_reuse = { first_result: delivery.files[0], evidence: delivery.files, order: ['F', 'A', 'B', 'D'] };
+    }
+    const { d, a, b, serializer } = await runCacheSequence({ delivery,
+      runPhase: async (name, target, selectedSerializer) => {
+        const receipt = await phase(name, opt, info, classifyDailyHttp, target, selectedSerializer);
+        result.phases.push(receipt); return receipt;
+      },
+      serializerFor: host => resolveInstalledPiSerializer(host.package.root, host.package.version),
+      freezeSelection: selection => save(join(opt.out, 'frozen-selection.json'), selection),
+    });
     validateCacheReuse(d, a, b, opt.maxAgeMs);
+    if (delivery) {
+      result.immediate_reuse.validation = validateImmediateReuse(delivery, d, a, b);
+      await verifyImmediateReuseFiles(delivery);
+    }
     for (const file of [info.host.launcher, d.host.entry, d.host.node, d.host.package.manifest, serializer.serializer]) {
       assert.equal(hash(await readFile(file.path)), file.sha256, 'Pi launcher, runtime or serializer changed during proof');
       assert.equal(await realpath(file.path), file.realpath ?? file.path, 'Pi runtime selection changed during proof');
