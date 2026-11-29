@@ -13,6 +13,7 @@ import { sourceObserverPreloadSource, readSourceObservation } from './skill-cons
 import { verifyNextWorktreePair } from './verify-next-worktrees.mjs';
 import { verifyArchiveInstallation as packageClosure } from './verify-package-closure.mjs';
 import { dailyObserverPreloadSource, observedDailyHostProcess, observedRows, ownedPiProcesses, validateDailyHostProcess } from './pi-host-observation.mjs';
+import { bindGithubProviderHttp } from './github-provider-http.mjs';
 export { dailyObserverPreloadSource, observedDailyHostProcess, observedRows, ownedPiProcesses, validateDailyHostProcess } from './pi-host-observation.mjs';
 
 // The run action is deliberately explicit. Merely importing/checking this file
@@ -368,7 +369,9 @@ function recoveredMetadataRateLimits(sdk, sdkAttempts, observed, sourceObservati
   return recoveries;
 }
 
-export function classifyDailyHttp(observed, sourcePids, hostPids, { sourceObservation, sdkAttemptPolicy = 'successful' } = {}) {
+export function classifyDailyHttp(observed, sourcePids, hostPids, {
+  sourceObservation, sdkAttemptPolicy = 'successful', githubProviderBindings, githubProviderConsumes,
+} = {}) {
   assert.ok(['successful', 'recovered-metadata-rate-limit'].includes(sdkAttemptPolicy));
   assert.ok(!observed.some(row => row.event === 'http_observer_error'), 'Independent HTTP observer contains invalid evidence');
   const parents = new Map();
@@ -376,7 +379,8 @@ export function classifyDailyHttp(observed, sourcePids, hostPids, { sourceObserv
     if (row.event === 'process_start' && Number.isInteger(row.ppid)) parents.set(row.pid, row.ppid);
     if (row.event === 'spawn' && Number.isInteger(row.child_pid)) parents.set(row.child_pid, row.pid);
   }
-  const sdkAttempts = new Map(), matchedSdk = new Set();
+  const sdkAttempts = new Map(), providerAttempts = [], matchedSdk = new Set();
+  let providerMatches = new Map();
   if (sourceObservation) {
     assert.equal(sourceObservation.complete, true, 'Incomplete SDK observation cannot attribute host HTTP');
     assert.deepEqual(sourceObservation.errors, [], 'SDK observation contains invalid or missing evidence');
@@ -391,6 +395,10 @@ export function classifyDailyHttp(observed, sourcePids, hostPids, { sourceObserv
       assert.ok(operation, 'An HTTP attempt has no original source operation');
       if (operation.kind !== 'sdk') continue;
       assert.ok(hostPids.has(operation.pid), 'SDK operation belongs to another process');
+      if (attempt.request_kind === 'provider' && attempt.request_id === null && githubProviderBindings) {
+        providerAttempts.push({ operation, attempt });
+        continue;
+      }
       assert.ok(typeof attempt.request_id === 'string' && attempt.request_id.length > 0,
         'SDK HTTP without a request ID remains unattributed');
       assert.ok(!sdkAttempts.has(attempt.request_id), 'An SDK request ID cannot identify multiple attempts');
@@ -416,6 +424,8 @@ export function classifyDailyHttp(observed, sourcePids, hostPids, { sourceObserv
           0, 'Local SDK operation cannot contain an HTTP trace');
       }
     }
+    providerMatches = bindGithubProviderHttp(observed, events, providerAttempts, hostPids,
+      githubProviderConsumes, githubProviderBindings);
   }
   const source = [], sdk = [], otherPlugins = [], unattributedHostHttp = [], proxyTunnels = [];
   const requests = observed.filter(row => row.event === 'http_start' || row.event === 'http_created' && row.transport === 'proxy-connect'
@@ -450,19 +460,21 @@ export function classifyDailyHttp(observed, sourcePids, hostPids, { sourceObserv
       assert.ok(['http:', 'https:'].includes(origin.protocol) && origin.origin === request.origin, 'Host HTTP has no exact origin');
       const outcomes = observed.filter(row => ['http_end', 'http_error'].includes(row.event) && row.id === request.id && row.pid === request.pid);
       const hasSdkAttempt = outcomes.some(row => sdkAttempts.has(row.response_request_id));
+      const providerMatch = providerMatches.get(`${request.pid}:${request.id}`);
       // The target includes every Notion request and every declared SDK attempt.
       // Other host traffic stays unknown; it cannot satisfy or hide an SDK attempt.
-      if (origin.hostname !== 'api.notion.com' && !hasSdkAttempt) {
+      if (origin.hostname !== 'api.notion.com' && !hasSdkAttempt && !providerMatch) {
         unattributedHostHttp.push({ ...request, outcomes });
         continue;
       }
       const terminal = observed.filter(row => row.event === 'http_end' && row.id === request.id && row.pid === request.pid);
       assert.equal(terminal.length, 1, 'Host HTTP needs one independent response');
-      const match = sdkAttempts.get(terminal[0].response_request_id);
+      const match = providerMatch ?? sdkAttempts.get(terminal[0].response_request_id);
       assert.ok(match && match.operation.pid === request.pid, 'Host HTTP has no exact SDK request ID match');
-      assert.ok(!matchedSdk.has(match.attempt.request_id), 'One SDK attempt cannot account for two HTTP requests');
+      const matchKey = providerMatch?.key ?? match.attempt.request_id;
+      assert.ok(!matchedSdk.has(matchKey), 'One SDK attempt cannot account for two HTTP requests');
       assert.equal(match.attempt.method, request.method);
-      assert.equal(match.attempt.http_status, terminal[0].status);
+      assert.equal(providerMatch ? providerMatch.providerBinding.response_status : match.attempt.http_status, terminal[0].status);
       assert.equal(match.attempt.request_bytes, request.request_bytes);
       if (sdkAttemptPolicy === 'successful') assert.equal(match.attempt.outcome, 'success');
       const attributed = { ...request, attribution: { kind: 'sdk', operation: match.operation.operation,
@@ -471,18 +483,21 @@ export function classifyDailyHttp(observed, sourcePids, hostPids, { sourceObserv
         request_kind: match.attempt.request_kind, response_bytes: match.attempt.response_bytes,
         outcome: match.attempt.outcome, http_status: match.attempt.http_status,
         rate_limit_reason: match.attempt.rate_limit_reason ?? null, retry_after_seconds: match.attempt.retry_after_seconds ?? null,
-        body_kind: match.attempt.body_kind ?? null, target: match.attempt.target ?? null },
+        body_kind: match.attempt.body_kind ?? null, target: match.attempt.target ?? null,
+        ...(providerMatch ? { provider_binding: providerMatch.providerBinding } : {}) },
         ...(Object.hasOwn(terminal[0], 'library_structure') ? { structure: terminal[0].library_structure } : {}) };
-      matchedSdk.add(match.attempt.request_id); sdk.push(attributed); source.push(attributed);
+      matchedSdk.add(matchKey); sdk.push(attributed); source.push(attributed);
     } else {
       assert.ok(role === 'source' || role === 'other-plugin', 'HTTP without a verified source or other-plugin process ancestry');
       if (role === 'source') source.push(completedDailyHttp(request, observed));
       else otherPlugins.push(request);
     }
   }
-  assert.equal(matchedSdk.size, sdkAttempts.size, 'An SDK attempt lacks independent HTTP evidence');
+  assert.equal(matchedSdk.size, sdkAttempts.size + providerMatches.size, 'An SDK attempt lacks independent HTTP evidence');
+  // The explicit provider fallback already requires a unique complete HTTP 200.
+  // Metadata retry accounting still uses only actual response request IDs.
   const recoveredRateLimits = sdkAttemptPolicy === 'recovered-metadata-rate-limit'
-    ? recoveredMetadataRateLimits(sdk, sdkAttempts, observed, sourceObservation) : [];
+    ? recoveredMetadataRateLimits(sdk.filter(row => !row.attribution.provider_binding), sdkAttempts, observed, sourceObservation) : [];
   return { source, sdk, otherPlugins, unattributedHostHttp, proxyTunnels, recoveredRateLimits };
 }
 

@@ -30,6 +30,7 @@ node scripts/verify-pi-daily-installation.mjs cache-run --config /absolute/owned
 保留正常 HOME、agentDir、配置和缓存，不清缓存或预植快照。`expectedMaxAgeMs` 校验实际正文策略，不改写策略；缓存已存在时，不把第一次读取称为冷读。
 
 D 进程先通过公开 find 和 doctor 诊断；A/B 使用两个独立 Pi 进程和空 session。
+A 是基线正文消费，允许如实计数的 Source HTTP；D 的目录诊断不等于正文预热。
 核 B 的 Skill 根与实际 Requires 来自 `local_cache`，consume HTTP 为 0，snapshot 和 `validated_at` 沿用 A，完整正文进入实际 provider 请求。
 分别记录目录、consume、其他 HTTP 和阶段时延；目录过期可刷新，Library 根结构 children 请求保留真实物理分类，不能隐去或改报成零正文请求。
 本动作不判断目录刷新是否必要；目录仍有效时总 HTTP 为 0、目录过期后只刷新目录的边界，由前述两个受控 Pi 场景证明。
@@ -38,6 +39,52 @@ A/B 都通过实际 Pi RPC 提交 D 的公开 `find` 结果中的同一个 `$nam
 
 `cache-plan` 只准备输入；`cache-run --live` 证明普通安装、真实 Notion 与实际 Pi serializer 的缓存链路，受控 provider 不证明模型理解或自然任务。
 两者不替代 next 交付或下面的 metadata `run/aggregate`；后者仍要求 provider/tool/body 为 0，不将缓存正文复验混入其成绩。
+
+### GitHub Source 正文的 HTTP 归因
+
+普通 SDK 的 canonical GitHub blob 读取使用原文响应，metrics 可能没有 response request ID
+或 HTTP status。若本次基线可能读取此正文，配置可增加 `githubProviderBindings`，其值严格为
+`{path,bytes,sha256}`，三字段均必需，路径为实际 canonical 绝对路径。它指向下列独立证据索引：
+
+```json
+{
+  "version": 1,
+  "kind": "ordinary-pi-github-provider-bindings",
+  "library": "REPLACE_WITH_CANONICAL_LIBRARY_ROOT_UUID",
+  "bindings": [{
+    "evidence": {
+      "path": "/absolute/owned/actual-capture/state.json",
+      "bytes": 1234,
+      "sha256": "REPLACE_WITH_64_HEX_ACTUAL_CAPTURE_SHA256"
+    },
+    "library_pointer": "/library_binding",
+    "source_pointer": "/source",
+    "owner_pointer": "/new_owner"
+  }]
+}
+```
+
+三个 JSON pointers 指向同一份已捕获原件；已有 owner 可以用 `/existing_owners/0` 等实际位置。
+loader 核实际 Library/Source/Skill 的父库、page、ready、双向 Origin/Skills 关系、Skill/Main ID，
+以及 Source accepted 的 upstream/commit/revision 和 `plan.base.source.files` 中唯一 Main
+的 path/Git OID/bytes/SHA/mode。必须先取得这些独立事实，不能从待归因 HTTP URL 反填仓库。
+多机映射须保留原 capture 字节与上层 custody；绑定文件及 capture 在运行前后重新核 bytes/SHA。
+该输入仅供验证器使用，普通 Pi 仍收到原 `$name@source`，不向模型注入正文，也不预植缓存。
+
+只有 `https://api.github.com/repos/<owner>/<repo>/git/blobs/<40-hex-oid>` 的 GET 原文响应
+可走此分支。被动 undici observer 保留完整 URL、实际 encoding、raw 和解压后 bytes/SHA，
+只在内存保留最多 16 MiB，支持 identity/gzip/deflate/br；不改请求、流或缓存，不落正文/凭据。
+验证器逐次核同 PID 的 SDK consume、完整实际 ready Source Main 正文及 owner/ref/snapshot，
+再以独立 Source repo/blob 和正文摘要绑定唯一 HTTP 200。实际 request creation/end 必须在该
+SDK operation 与 attempt 窗口内，HTTP/SDK/消费账本与原进程均已完整关闭。
+SDK 的 null request ID/status 原样保留，另列 `provider_binding`，请求仍计入 SDK/Source/consume
+成本，并单列 `provider_requests`。时间窗口只能收窄候选，不能代替正文与 Source 身份。
+
+缺输入、旧 raw 缺正文摘要、错 repo/owner/blob、截断/未知 encoding、重试歧义或未关闭证据
+均拒绝；保留旧失败，不补造缺失字段。custom JSON/base64 API、`raw.githubusercontent.com`
+及其他 provider 不在此窄回退范围。Notion 仍必须有独立匹配的 response request ID，B 的零
+consume HTTP 和下节即时 A/B 的全目标零 HTTP 门不变。未归因的其他插件/host HTTP 单列，
+不声称全局 HTTP 或 Git 为零。
 
 ### 首次物化后的即时复用
 

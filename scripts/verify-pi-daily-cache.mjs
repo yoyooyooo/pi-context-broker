@@ -14,6 +14,7 @@ import { fileInventory } from './next-build-identity.mjs';
 import { verifyBundledRuntime } from './verify-package-closure.mjs';
 import { cacheGraph, completeGraph, loadImmediateReuse, selectedWireBodies, validateImmediateConsumption, validateImmediateReuse,
   validateImmediateReuseConfig, verifyImmediateReuseFiles } from './cache-reuse-proof.mjs';
+import { loadGithubProviderBindings, validateGithubProviderBindingsRef, verifyGithubProviderBindingFiles } from './github-provider-http.mjs';
 export { completeGraph } from './cache-reuse-proof.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -39,7 +40,8 @@ export function validateCacheConfig(config) {
   return { package: resolve(config.brokerRoot), out: resolve(config.evidenceRoot), library: config.library,
     query: config.query, maxAgeMs: config.expectedMaxAgeMs, pi: config.pi ?? 'pi',
     cwd: config.cwd ?? process.cwd(), home: userInfo().homedir,
-    ...(Object.hasOwn(config, 'immediateReuse') ? { immediateReuse: validateImmediateReuseConfig(config.immediateReuse) } : {}) };
+    ...(Object.hasOwn(config, 'immediateReuse') ? { immediateReuse: validateImmediateReuseConfig(config.immediateReuse) } : {}),
+    ...(Object.hasOwn(config, 'githubProviderBindings') ? { githubProviderBindings: validateGithubProviderBindingsRef(config.githubProviderBindings) } : {}) };
 }
 
 async function configFiles(agentDir) {
@@ -231,8 +233,13 @@ async function phase(name, opt, info, classifyDailyHttp, target, serializer) {
     for (const row of observed.filter(row => row.event === 'child_close' && sourcePids.has(row.child_pid))) {
       assert.equal(row.code, 0); assert.equal(row.signal, null); assert.equal(row.receipt?.ok, true);
     }
+    const consumeRows = await readLines(resultLedger);
+    assert.equal(consumeRows[0]?.event, 'start'); assert.equal(consumeRows.at(-1)?.event, 'end'); assert.equal(consumeRows.at(-1)?.complete, true);
+    assert.ok(consumeRows.every(row => row.pid === receipt.host.pid));
+    if (opt.githubProviderProof) await verifyGithubProviderBindingFiles(opt.githubProviderProof);
     const partition = classifyDailyHttp(observed, sourcePids, new Set([receipt.host.pid]), {
       sourceObservation, sdkAttemptPolicy: 'recovered-metadata-rate-limit',
+      githubProviderBindings: opt.githubProviderProof, githubProviderConsumes: consumeRows,
     });
     const sourceEvents = sourceObservation.events;
     const operations = sourceEvents.filter(row => row.phase === 'started' && row.kind === 'sdk').map(row => ({
@@ -247,8 +254,9 @@ async function phase(name, opt, info, classifyDailyHttp, target, serializer) {
     receipt.operations = operations;
     receipt.http = { sdk_requests: partition.sdk.length, doctor_cli_requests: partition.source.length - partition.sdk.length,
       directory_requests: partition.sdk.filter(row => row.attribution.operation === 'list').length,
-      metadata_requests: partition.sdk.filter(row => row.attribution.request_kind !== 'notion_body').length,
+      metadata_requests: partition.sdk.filter(row => row.attribution.request_kind === 'notion_metadata').length,
       notion_body_requests: partition.sdk.filter(row => row.attribution.request_kind === 'notion_body').length,
+      provider_requests: partition.sdk.filter(row => row.attribution.request_kind === 'provider').length,
       library_root_structure_requests: partition.sdk.filter(row => row.attribution.request_kind === 'notion_body'
         && row.attribution.target?.block_id === opt.library && row.structure?.kind === 'root-children' && row.structure.root === opt.library).length,
       consumption_requests: partition.sdk.filter(row => !['library-selection', 'candidates', 'library', 'list'].includes(row.attribution.operation)).length,
@@ -258,11 +266,8 @@ async function phase(name, opt, info, classifyDailyHttp, target, serializer) {
       recovered_rate_limits: partition.recoveredRateLimits,
       other_plugin_requests: partition.otherPlugins.length, unattributed_host_requests: partition.unattributedHostHttp.length,
       proxy_tunnels: partition.proxyTunnels.length, host_transport_end: terminal[0],
-      scope: 'Actual owned Pi SDK plus bundled doctor CLI; independent HTTP matched by PID and response request ID. Other plugins, non-Notion host HTTP and proxy CONNECT are separate. Worker transport is outside this observer.' };
+      scope: 'Actual owned Pi SDK plus bundled doctor CLI; independent HTTP matched by PID and response request ID, or an explicit fixed Source/blob/full-body binding for GitHub provider reads. Other plugins, unmatched host HTTP and proxy CONNECT remain separate. Worker transport is outside this observer.' };
     await save(join(phaseDir, 'http-partition.json'), partition);
-    const consumeRows = await readLines(resultLedger);
-    assert.equal(consumeRows[0]?.event, 'start'); assert.equal(consumeRows.at(-1)?.event, 'end'); assert.equal(consumeRows.at(-1)?.complete, true);
-    assert.ok(consumeRows.every(row => row.pid === receipt.host.pid));
     const consumes = consumeRows.filter(row => row.event === 'result' && row.operation === 'consume');
     if (name === 'D') assert.equal(consumes.length, 0);
     else {
@@ -366,6 +371,7 @@ function describePlan(opt, info) {
       ? ['A fresh ordinary Pi immediately reuses the completed first delivery', 'B fresh ordinary Pi reuses the same delivery', 'D ordinary Pi confirms the live alias and runs doctor']
       : ['D ordinary Pi doctor/find, no model', 'A fresh ordinary Pi baseline body consumption', 'B fresh ordinary Pi same live alias, zero consumption HTTP'],
     ...(opt.immediateReuse ? { immediate_reuse: opt.immediateReuse, immediate_source_http_budget: 0, first_to_B_max_ms: 300000 } : {}),
+    ...(opt.githubProviderBindings ? { github_provider_bindings: opt.githubProviderBindings } : {}),
     expected_body_max_age_ms: opt.maxAgeMs, existing_cache: 'preserved',
     controlled_provider: 'loopback, actual installed Pi serializer; Notion remains live',
     observation: 'Complete root and transitive Requires bodies, original snapshot and validation time, independent HTTP from process start through close. Directory and root-structure refresh are counted separately; this action does not assert global Pi HTTP is zero.',
@@ -373,6 +379,7 @@ function describePlan(opt, info) {
 }
 export async function cachePlan(config) {
   const opt = validateCacheConfig(config);
+  if (opt.githubProviderBindings) await loadGithubProviderBindings(opt.githubProviderBindings, opt.library);
   return describePlan(opt, await inspect(opt));
 }
 
@@ -414,6 +421,10 @@ export async function runCache(config, { classifyDailyHttp }) {
   const result = { version: 1, kind: 'ordinary-pi-cache-reuse', status: 'failed', started_at: new Date().toISOString(),
     evidence: opt.out, plan: describePlan(opt, info), identity: info, phases: [] };
   try {
+    if (opt.githubProviderBindings) {
+      opt.githubProviderProof = await loadGithubProviderBindings(opt.githubProviderBindings, opt.library);
+      result.github_provider_bindings = opt.githubProviderProof;
+    }
     const delivery = opt.immediateReuse ? await loadImmediateReuse(opt.immediateReuse, opt) : undefined;
     if (delivery) {
       opt.immediateInput = delivery.prompt;
@@ -432,6 +443,7 @@ export async function runCache(config, { classifyDailyHttp }) {
       result.immediate_reuse.validation = validateImmediateReuse(delivery, d, a, b);
       await verifyImmediateReuseFiles(delivery);
     }
+    if (opt.githubProviderProof) await verifyGithubProviderBindingFiles(opt.githubProviderProof);
     for (const file of [info.host.launcher, d.host.entry, d.host.node, d.host.package.manifest, serializer.serializer]) {
       assert.equal(hash(await readFile(file.path)), file.sha256, 'Pi launcher, runtime or serializer changed during proof');
       assert.equal(await realpath(file.path), file.realpath ?? file.path, 'Pi runtime selection changed during proof');
