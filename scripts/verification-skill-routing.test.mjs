@@ -232,3 +232,17 @@ test("natural workflow ownership has one executable route and keeps the subject 
   assert.ok(map.includes("agent-workflows 拥有 C08"))
   assert.ok(!map.includes("context-broker 拥有 C08"))
 })
+
+test("provider byte oracles share the actual contract and current feature routes", async () => {
+  const central = await import("./provider-body-contract.mjs")
+  const sdk = await import("./notion-sdk-pi.mjs")
+  const candidate = await import("./verify-pi-daily-candidate.mjs")
+  assert.equal(sdk.assertWireSources, central.assertWireSources)
+  assert.equal(candidate.candidatePayloadBodies, central.providerBodyOccurrences)
+  for (const path of [
+    ".agents/skills/verify-notion-skills-integration/SKILL.md",
+    materializationFeature,
+    ".agents/skills/verify-notion-skills-integration/features/session-cache-recovery.md",
+    ".agents/skills/verify-context-broker/features/injection.md",
+  ]) assert.ok(read(path).includes("provider-body-contract.mjs"), path + ": missing actual provider byte contract")
+})

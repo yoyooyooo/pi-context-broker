@@ -2,6 +2,8 @@
 
 当前回归沿 [integration Skill](../SKILL.md)、[consumer-state Skill](../../verify-notion-consumer-state/SKILL.md) 与 session-active、session-short-ref、host-prepare、native-read-session。实际 Pi 用保留的 SDK/日用助手，不走旧跨宿主 CLI fixture 缓存流程。
 
+所有新进程正文证明沿 [Provider 正文契约](source-materialization.md#provider-正文契约)，由 `scripts/provider-body-contract.mjs` 对完整 root + Requires 逐一核真实 body span。缓存命中、consume ready 或 provider 200 均不代替字节证明；转义正文与原文按明确编码比较。旧失败和未启动的 warm 保持原状态，新一轮实际首引与即时复用使用新运行身份。
+
 ## 新进程复用
 
 修改缓存、变化证据、TTL、库选择、启动或 SDK 调用次序、会话复用时，必须运行下面四个实际 Pi 场景。
