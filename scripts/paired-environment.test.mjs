@@ -774,9 +774,8 @@ process.exit(0);`;
     assert.equal(receipt.status, 'passed');
     assert.deepEqual((await readJson(receipt.stdout)).args, ['--help']);
     const broker = await readJson(join(receipt.root, 'config/broker.json'));
-    assert.equal(broker.sources[0].library, entry);
+    assert.deepEqual(broker.sources, [{ id: 'notion', type: 'notion', namespace: 'notion', library: entry }]);
     assert.equal((await readJson(join(receipt.root, 'config/cli/config.json'))).default_library, entry);
-    assert.ok(inside(receipt.root, broker.sources[0].cacheDir));
     assert.equal((await readJson(join(receipt.root, 'run.json'))).remote.library, entry);
     for (const [name, args] of [
       ['consume', ['list', '--library', entry, '--json']],

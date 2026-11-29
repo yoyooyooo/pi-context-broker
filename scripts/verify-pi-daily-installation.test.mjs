@@ -255,12 +255,12 @@ async function installationFixture() {
   };
 }
 
-test('daily plan and launched host receive -ns without replacing normal HOME or settings', async () => {
+test('daily plan preserves normal HOME and settings and refuses an unavailable service before Pi starts', async () => {
   const f = await installationFixture(), digest = value => createHash('sha256').update(value).digest('hex');
   const settingsPath = join(f.agent, 'settings.json'), sourcePath = join(f.agent, 'context-broker/config.json');
   const skillPath = join(f.agent, 'skills/kept/SKILL.md'), skill = '# Existing global skill\n';
   const settings = { packages: ['npm:kept-plugin', relative(f.agent, f.broker)], defaultModel: 'kept-model' };
-  const source = { sources: [{ id: 'notion', type: 'notion', library: '44444444-4444-4444-8444-444444444444', prefetch: false }] };
+  const source = { sources: [{ id: 'notion', type: 'notion', library: '44444444-4444-4444-8444-444444444444' }] };
   await Promise.all([dirname(sourcePath), dirname(skillPath), join(f.broker, 'dist')].map(path => mkdir(path, { recursive: true })));
   await writeFile(settingsPath, JSON.stringify(settings));
   await writeFile(sourcePath, JSON.stringify(source));
@@ -274,12 +274,12 @@ test('daily plan and launched host receive -ns without replacing normal HOME or 
   const embeddedRef = 'throw new Error("Fixture pure module must not execute");\n';
   await writeFile(join(f.broker, 'dist/ntn-skills-ref.cjs'), embeddedRef);
   await writeFile(join(f.cliRoot, 'dist/ref.cjs'), embeddedRef);
-  await writeFile(join(f.broker, 'dist/ntn-skills-runtime.json'), JSON.stringify({ version: 1, package: 'ntn-skills', cli_sha256: digest(embeddedCli), sdk_sha256: digest(embeddedSdk), sdk_version: 3, skill_ref_version: 2, ref_sha256: digest(embeddedRef), source_materialization_version: 1, management_sha256: digest(embeddedManagement) }));
+  await writeFile(join(f.broker, 'dist/ntn-skills-runtime.json'), JSON.stringify({ version: 1, package: 'ntn-skills', cli_sha256: digest(embeddedCli), sdk_sha256: digest(embeddedSdk), sdk_version: 4, skill_ref_version: 2, ref_sha256: digest(embeddedRef), source_materialization_version: 1, management_sha256: digest(embeddedManagement) }));
   const config = { ...f.config, version: 1, library: source.sources[0].library, packageCount: 2, packageIndex: 1, brokerRoot: f.broker,
     delivery: { id: randomUUID(), startedAt: new Date().toISOString() },
     embeddedCliSha256: digest(embeddedCli), embeddedSdkSha256: digest(embeddedSdk), evidenceRoot: join(f.root, 'evidence') };
   // This public run crosses the real current-worktree boundary using owned local origins.
-  // The controlled Pi still exits before any extension, RPC or service operation.
+  // An unavailable service must stop the run before Pi, extensions or RPC start.
   config.worktrees = {};
   await mkdir(join(f.cliRoot, 'skills'));
   await writeFile(join(f.cliRoot, 'skills/SKILL.md'), '# Controlled skill\n');
@@ -330,14 +330,8 @@ process.exit(17);\n`, { mode: 0o755 });
   assert.equal(launched.error, undefined);
   assert.equal(launched.status, 1, launched.stderr);
   const result = JSON.parse(launched.stdout);
-  assert.match(result.error.message, /RPC exited \(code=17,/);
-  const observed = JSON.parse(await readFile(receipt, 'utf8'));
-  assert.deepEqual(observed.args, ['--mode', 'rpc', '-ns', '--session-dir', join(result.evidence, 'sessions')]);
-  assert.equal(observed.home, f.root);
-  assert.equal(observed.agentOverride, null);
-  assert.equal(observed.sourceOverride, null);
-  assert.equal(observed.settingsPath, settingsPath);
-  assert.deepEqual(observed.settings, settings);
+  assert.equal(result.error.message, 'CONSUMER_COMMAND_FAILED');
+  await assert.rejects(readFile(receipt, 'utf8'), { code: 'ENOENT' });
   assert.equal(await readFile(settingsPath, 'utf8'), JSON.stringify(settings));
   assert.equal(await readFile(sourcePath, 'utf8'), JSON.stringify(source));
   assert.equal(await readFile(skillPath, 'utf8'), skill);
@@ -523,6 +517,56 @@ const sdkHttp = [
   { event: 'http_start', pid: 10, id: '10:1', method: 'POST', origin: 'https://api.notion.com', path: '/v1/views/view/queries', request_bytes: 2 },
   { event: 'http_end', pid: 10, id: '10:1', status: 200, response_request_id: sdkRequestId },
 ];
+
+function serviceHttpFixture() {
+  const consumer = { pid: 40, entry: '/retained/cli.js', entry_sha256: 'a'.repeat(64), node: process.execPath,
+    initial: { pid: 40, run_id: 'owned-run' }, final: { pid: 40, run_id: 'owned-run', active: 0 }, close: { code: 0, signal: null } };
+  const observed = [
+    { event: 'process_start', pid: 40, ppid: process.pid, real_entry: consumer.entry, entry_sha256: consumer.entry_sha256,
+      executable: consumer.node, args_sha256: createHash('sha256').update(JSON.stringify(['service', 'run'])).digest('hex') },
+    ...sdkHttp.map(row => ({ ...row, pid: 40, id: '40:1' })),
+    { event: 'process_exit', pid: 40, code: 0 },
+    { event: 'http_observer_end', pid: 40, complete: true, errors: 0, pending: [] },
+  ];
+  return { consumer, observed, sourceObservation: sdkObservation() };
+}
+
+test('independent service HTTP keeps client attribution and counts shared work once', () => {
+  const f = serviceHttpFixture();
+  const second = sdkObservation().events.map(row => ({ ...row, ...(row.pid ? { pid: 11 } : {}),
+    ...(row.requestId ? { requestId: 'sdk:11:two' } : {}) }));
+  f.sourceObservation.events.push(...second);
+  const result = classifyDailyHttp(f.observed, new Set(), new Set([10, 11]), f);
+  assert.equal(result.source.length, 1); assert.equal(result.service.length, 1); assert.equal(result.sdk.length, 1);
+  assert.equal(result.background.length, 0); assert.equal(result.serviceWindowComplete, true);
+  assert.deepEqual(result.sdk[0].attribution.callers.map(row => row.pid), [10, 11]);
+  f.sourceObservation.events.find(row => row.requestId === 'sdk:11:two' && row.phase === 'attempt').response_bytes++;
+  assert.throws(() => classifyDailyHttp(f.observed, new Set(), new Set([10, 11]), f), /identical physical attempt/u);
+});
+
+test('unattributed background service failures remain in total physical cost', () => {
+  const f = serviceHttpFixture();
+  f.observed.push({ event: 'http_start', pid: 40, id: '40:background', method: 'GET', origin: 'https://api.notion.com', path: '/v1/pages/background', request_bytes: 0 },
+    { event: 'http_end', pid: 40, id: '40:background', status: 503, response_request_id: 'background-response' });
+  const result = classifyDailyHttp(f.observed, new Set(), new Set([10]), f);
+  assert.equal(result.source.length, 2); assert.equal(result.service.length, 2); assert.equal(result.sdk.length, 1);
+  assert.equal(result.background.length, 1); assert.equal(result.background[0].response.status, 503);
+  for (const consumer of [{ ...f.consumer, pid: 41 }, { ...f.consumer, entry_sha256: 'b'.repeat(64) },
+    { ...f.consumer, final: { ...f.consumer.final, run_id: 'another-run' } }])
+    assert.throws(() => classifyDailyHttp(f.observed, new Set(), new Set([10]), { ...f, consumer }));
+  assert.throws(() => classifyDailyHttp(f.observed, new Set(), new Set([10]), { sourceObservation: f.sourceObservation }));
+});
+
+test('a live phase cannot stand in for the complete service observation window', () => {
+  const f = serviceHttpFixture();
+  f.observed = f.observed.filter(row => !['process_exit', 'http_observer_end'].includes(row.event));
+  f.consumer.current = f.consumer.final;
+  const result = classifyDailyHttp(f.observed, new Set(), new Set([10]), { ...f, consumerComplete: false });
+  assert.equal(result.serviceWindowComplete, false); assert.equal(result.service.length, 1);
+  assert.throws(() => classifyDailyHttp(f.observed, new Set(), new Set([10]), f));
+  f.consumer.current = { ...f.consumer.current, active: 1 };
+  assert.throws(() => classifyDailyHttp(f.observed, new Set(), new Set([10]), { ...f, consumerComplete: false }), /work is active/u);
+});
 
 for (const operation of ['library', 'list', 'files', 'resolve']) test(operation + ' host SDK HTTP needs an exact complete operation and independent response request ID', () => {
   const observation = sdkObservation();
@@ -760,15 +804,15 @@ test('doctor cannot borrow SDK structure or authorize missing, foreign, partial 
   }
 });
 
-test('daily SDK3 selection is local and remote metadata keeps the exact expected root', () => {
-  const operations = ['library-selection', 'candidates', 'library', 'list'].map(operation => ({ operation, source_id: 'same-source-name', library: operation === 'library-selection' ? null : libraryRoot }));
+test('daily SDK4 admission is local and explicit remote metadata keeps the exact expected root', () => {
+  const operations = ['local-reserve', 'local-view', 'local-release', 'library-selection', 'candidates', 'library', 'list'].map(operation => ({ operation, source_id: 'same-source-name', library: operation === 'library-selection' ? null : libraryRoot }));
   assert.doesNotThrow(() => validateDailySdkOperations(operations, libraryRoot));
   for (const operation of ['candidates', 'library', 'list']) assert.throws(() => validateDailySdkOperations(
     operations.map(row => row.operation === operation ? { ...row, library: foreignRoot } : row), libraryRoot), /another Library/u);
   assert.throws(() => validateDailySdkOperations(operations.map(row => row.operation === 'candidates' ? { ...row, library: null } : row), libraryRoot), /another Library/u);
-  assert.throws(() => validateDailySdkOperations(operations.filter(row => row.operation !== 'list'), libraryRoot), /Actual SDK catalog discovery/u);
+  assert.throws(() => validateDailySdkOperations(operations.filter(row => row.operation !== 'local-reserve'), libraryRoot), /Actual local catalog admission/u);
   for (const operation of ['consume', 'read', 'files', 'read-resources', 'resolve', 'content-search', 'future-operation'])
-    assert.throws(() => validateDailySdkOperations([...operations, { operation, library: libraryRoot }], libraryRoot), /cannot consume/u);
+    assert.throws(() => validateDailySdkOperations([...operations, { operation, library: libraryRoot }], libraryRoot), /cannot deliver/u);
 });
 
 for (const operation of ['library-selection', 'candidates']) test(operation + ' cannot attribute HTTP to a local operation', () => {

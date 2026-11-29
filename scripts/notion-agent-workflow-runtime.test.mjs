@@ -6,19 +6,19 @@ import { promisify } from 'node:util';
 import { access, mkdir, mkdtemp, readFile, realpath, rename, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join, relative } from 'node:path';
-import { agentWorkflowArgs, agentWorkflowEnvironment, agentWorkflowProjectSettings, agentWorkflowSourceConfig, selectWorkflowLibrary, workflowSelectedLibrary, bindPairedWorkflowEvidence, prepareWorkflowTemporaryEnvironment, prepareWorkflowMcpAuthorization, workflowImplementationEvidence, workflowSourceSlice, workflowCatalogFault, awaitWorkflowCatalog, workflowToolHistory } from './notion-agent-workflow-runtime.mjs';
+import { agentWorkflowArgs, agentWorkflowEnvironment, agentWorkflowProjectSettings, agentWorkflowSourceConfig, selectWorkflowLibrary, workflowSelectedLibrary, bindPairedWorkflowEvidence, prepareWorkflowTemporaryEnvironment, prepareWorkflowMcpAuthorization, workflowImplementationEvidence, workflowSourceSlice, workflowCatalogFault, awaitWorkflowCatalog, workflowToolHistory, workflowLocalViews } from './notion-agent-workflow-runtime.mjs';
 import { validateCandidateTurn } from './verify-pi-daily-candidate.mjs';
 
 const execute = promisify(execFile);
 const rootA = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', rootB = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
 
 test('dual-library workflow configuration adds only the reviewed second source without touching the ordinary config', () => {
-  const original = { sources: [{ id: 'notion', type: 'notion', library: rootA, prefetch: false }], skillRoots: ['/normal/skills'] };
-  const frozen = structuredClone(original), options = { sourceId: 'notion', library: rootA, cacheDir: '/owned/cache' };
+  const original = { sources: [{ id: 'notion', type: 'notion', library: rootA }], skillRoots: ['/normal/skills'] };
+  const frozen = structuredClone(original), options = { sourceId: 'notion', library: rootA };
   const extra = { sourceId: 'notion-b', library: rootB };
   const config = agentWorkflowSourceConfig(original, options, extra);
   assert.deepEqual(original, frozen); assert.equal(config.sources.length, 2);
-  assert.deepEqual(config.sources[1], { id: 'notion-b', type: 'notion', library: rootB, cacheDir: '/owned/cache/notion-b', prefetch: false });
+  assert.deepEqual(config.sources[1], { id: 'notion-b', type: 'notion', library: rootB });
   assert.throws(() => agentWorkflowSourceConfig(original, options, { ...extra, library: rootA }), /distinct/u);
   assert.throws(() => agentWorkflowSourceConfig(original, options, { ...extra, sourceId: 'notion' }), /replace/u);
   assert.throws(() => agentWorkflowSourceConfig({ ...original, sources: [...original.sources, { id: 'unreviewed', type: 'notion', library: rootB }] }, options, extra), /reviewed scope/u);
@@ -216,7 +216,7 @@ test('negative notion_use means zero actual attempts, including a failed or guar
 test('catalog barriers require the actual owned SDK failure and never turn cancellation or an unrelated failure into readiness', async () => {
   const root = await mkdtemp(join(tmpdir(), 'workflow-catalog-')), file = join(root, 'source.jsonl');
   const options = { sourceId: 'selected', library: '01234567-89ab-cdef-0123-456789abcdef' };
-  const start = { phase: 'started', kind: 'sdk', operation: 'list', requestId: 'request', monotonicNs: '1',
+  const start = { phase: 'started', kind: 'sdk', operation: 'local-reserve', requestId: 'request', monotonicNs: '1',
     source_id: options.sourceId, library: options.library };
   const end = { phase: 'completed', requestId: start.requestId, monotonicNs: '2', status: 'failed', sdkStarted: true, errorCode: 'STATE_UNAVAILABLE' };
   const put = async (first = start, last = end) => writeFile(file, [first, last].map(JSON.stringify).join('\n') + '\n');
@@ -384,4 +384,28 @@ test('tool history seals original task, source and SDK response artifacts per se
     }
     assert.deepEqual(segment.responses.map(row => row.requestId), ['read-' + (index + 1), 'list-' + (index + 1)]);
   }
+});
+
+test('native catalog evidence retains the exact local V response and original SDK caller', async () => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'workflow-local-view-'))), directory = join(root, 'sdk-responses');
+  await mkdir(directory);
+  const sdk = join(root, 'sdk.jsonl'), response = join(directory, 'call.json');
+  const value = { version: 2, transport: 'sdk', requestId: 'call', operation: 'local-reserve', status: 'completed',
+    resultObserved: true, value: { view: { version: 1, scope: 'a'.repeat(64), library_id: rootA, entries: [] } } };
+  await writeFile(response, JSON.stringify(value));
+  const end = { phase: 'sdk-end', requestId: 'call', operation: 'local-reserve', status: 'completed', resultObserved: true,
+    pid: 42, responseFile: 'call.json', monotonic_ns: '200' };
+  await writeFile(sdk, JSON.stringify(end) + '\n');
+  const start = { phase: 'started', kind: 'sdk', requestId: 'sdk:42:call', operation: 'local-reserve', pid: 42,
+    source_id: 'notion', library: rootA };
+  const segment = { observer: { files: { sdk } }, source: { events: [start] } };
+  const [observed] = await workflowLocalViews(segment);
+  assert.equal(observed.completedNs, '200'); assert.equal(observed.sourceId, 'notion'); assert.equal(observed.library, rootA);
+  assert.equal(observed.pid, 42); assert.equal(observed.artifact.path, response);
+  assert.equal(observed.artifact.sha256, createHash('sha256').update(await readFile(response)).digest('hex'));
+  start.pid = 43;
+  await assert.rejects(workflowLocalViews(segment));
+  start.pid = 42;
+  await writeFile(sdk, JSON.stringify({ ...end, responseFile: '../foreign.json' }) + '\n');
+  await assert.rejects(workflowLocalViews(segment));
 });

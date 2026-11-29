@@ -9,7 +9,7 @@ import { fileURLToPath } from 'node:url';
 import test from 'node:test';
 import { fileInventory, selectedCliInputs } from './next-build-identity.mjs';
 import { verifyCurrentBuild, verifyNextWorktreePair } from './verify-next-worktrees.mjs';
-import { aggregateDailyDeliveries, validateDailyDoctorCli, validateDailyLibraryRequests, validateDailyReceipt } from './verify-pi-daily-installation.mjs';
+import { aggregateDailyDeliveries, classifyDailyHttp, validateDailyDoctorCli, validateDailyLibraryRequests, validateDailyReceipt } from './verify-pi-daily-installation.mjs';
 
 const save = (path, value) => writeFile(path, JSON.stringify(value) + '\n');
 const selectedRefBytes = await readFile(new URL('../packages/context-broker/dist/ntn-skills-ref.cjs', import.meta.url));
@@ -164,6 +164,7 @@ async function dailyFixture() {
   f.config.delivery = { id: randomUUID(), startedAt: new Date(started).toISOString() };
   f.config.library = '11111111-1111-4111-8111-111111111111';
   f.config.embeddedCliSha256 = 'a'.repeat(64);
+  f.config.cliEntrySha256 = 'c'.repeat(64);
   const harnessSha = createHash('sha256').update(await readFile(new URL('./verify-pi-daily-installation.mjs', import.meta.url))).digest('hex');
   function receipt(machineSha) {
     const bound = structuredClone(pair); bound.machine.sha256 = machineSha;
@@ -204,10 +205,11 @@ async function dailyFixture() {
     for (const [index, request] of doctorHttp.entries()) {
       const { structure, attribution, ...metadata } = request;
       const sent = { ...metadata, event: 'http_start', pid: doctorPid, id: doctorPid + ':' + (index + 1),
+        request_bytes: metadata.method === 'POST' ? 2 : 0,
         at: new Date(started + 1300 + index * 10).toISOString() };
       observations.push({ ...sent, event: 'http_created' }, sent,
         { event: 'http_end', pid: doctorPid, id: sent.id, at: new Date(started + 1301 + index * 10).toISOString(),
-          status: 200, ...(structure ? { library_structure: structure } : {}) });
+          status: 200, response_bytes: 100, ...(structure ? { library_structure: structure } : {}) });
     }
     observations.push({ event: 'process_exit', pid: doctorPid, at: new Date(started + 1750).toISOString(), code: 0 },
       { event: 'http_observer_end', pid: doctorPid, at: new Date(started + 1750).toISOString(), complete: true, errors: 0, pending: [] },
@@ -216,6 +218,40 @@ async function dailyFixture() {
           notion_api_version: '2026-03-11', authentication: 'available', skill_read: { checked: false } } });
     const doctor = validateDailyDoctorCli(observations, { library, hostPid: 101, entry: doctorEntry,
       sha256: f.config.embeddedCliSha256, executable: '/controlled/node', phase: doctorPhase });
+    const servicePid = 103, serviceEntry = join(bound.cli.package_root, 'dist/ntn-skills.js');
+    const configuration = { version: 1, libraries: [library] };
+    const consumer = { pid: servicePid, entry: serviceEntry, entry_sha256: f.config.cliEntrySha256, node: '/controlled/node', supervised: true,
+      before: { pid: 99, configuration }, initial: { pid: servicePid, run_id: 'controlled-service' },
+      final: { pid: servicePid, run_id: 'controlled-service', active: 0,
+        http_accounting: { included: ['notion_rest'], unmetered: ['notion_mcp', 'oauth'] } }, close: { code: 0, signal: null },
+      restored_status: { pid: 104, configuration } };
+    const sourceObservation = { complete: true, errors: [], events: [
+      { phase: 'source_observer_start', pid: 101 },
+      { phase: 'started', kind: 'sdk', pid: 101, operation: 'local-reserve', requestId: 'reserve', source_id: 'notion', library },
+      { phase: 'metrics', requestId: 'reserve', observed: true, complete: true, total_requests: 0 },
+      { phase: 'completed', pid: 101, operation: 'local-reserve', requestId: 'reserve', status: 'completed', sdkStarted: true },
+      { phase: 'started', kind: 'sdk', pid: 101, operation: 'list', requestId: 'controlled-list', source_id: 'notion', library },
+    ] };
+    const serviceObservations = [{ event: 'process_start', pid: servicePid, ppid: 100, executable: consumer.node,
+      real_entry: serviceEntry, entry_sha256: consumer.entry_sha256, args_sha256: createHash('sha256').update(JSON.stringify(['service', 'run'])).digest('hex') }];
+    for (const [index, request] of http.entries()) {
+      const id = 'service:' + index, requestId = 'notion-response:' + index;
+      serviceObservations.push({ ...request, event: 'http_start', id, pid: servicePid, request_bytes: 0 },
+        { event: 'http_end', id, pid: servicePid, status: 200, response_request_id: requestId, response_bytes: 100,
+          library_structure: request.structure });
+      sourceObservation.events.push({ phase: 'attempt', kind: 'http', requestId: 'controlled-list', attempt: index + 1,
+        request_id: requestId, request_kind: request.attribution.request_kind, method: 'GET', http_status: 200, outcome: 'success',
+        request_bytes: 0, response_bytes: 100, ...(request.attribution.target ? { target: request.attribution.target } : {}) });
+    }
+    sourceObservation.events.push({ phase: 'metrics', requestId: 'controlled-list', observed: true, complete: true, total_requests: 3 },
+      { phase: 'completed', pid: 101, operation: 'list', requestId: 'controlled-list', status: 'completed', sdkStarted: true },
+      { phase: 'source_observer_end', complete: true });
+    serviceObservations.push({ event: 'http_start', id: 'background', pid: servicePid, origin: 'https://api.notion.com', method: 'GET', path: '/v1/pages/skill/markdown', request_bytes: 0 },
+      { event: 'http_end', id: 'background', pid: servicePid, status: 200, response_bytes: 100 },
+      { event: 'process_exit', pid: servicePid, code: 0 },
+      { event: 'http_observer_end', pid: servicePid, complete: true, errors: 0, pending: [] });
+    const allObservations = [...observations, ...serviceObservations];
+    const partition = classifyDailyHttp(allObservations, new Set([doctorPid]), new Set([101]), { sourceObservation, consumer });
     return {
       version: 2, kind: 'actual-daily-pi-autoload-and-diagnostics', scope: 'ordinary-pi-startup-and-metadata', status: 'passed',
       evidence: 'controlled-receipt-fixture', delivery: { ...f.config.delivery }, library,
@@ -233,10 +269,15 @@ async function dailyFixture() {
       initial_session: { sessionId: 'controlled-session', isStreaming: false, isCompacting: false },
       final_session: { sessionId: 'controlled-session', isStreaming: false, isCompacting: false },
       owned_pi: [{ pid: 101, file: host.file, args: [...host.prefix, ...args], observed_close: true, exit_code: 0, signal: null }],
-      actual_default_sdk: { source_observation_complete: true, source_command_overridden: false, owner_pid: 101, operations: [{ operation: 'list', pid: 101, library }], http },
-      library_structure: validateDailyLibraryRequests(http, library), notion_body_requests: 2,
+      actual_default_sdk: { source_observation_complete: true, source_command_overridden: false, owner_pid: 101,
+        operations: sourceObservation.events.filter(row => row.phase === 'started' && row.kind === 'sdk'), http: partition.sdk },
+      source_window: { consumer, observations: allObservations, sourceObservation, partition },
+      library_structure: validateDailyLibraryRequests(partition.sdk, library, doctor), notion_body_requests: 3,
       explicit_doctor_cli: doctor, phases: [doctorPhase], metadata_http_requests: 6,
-      provider_invocations: 0, tool_invocations: 0, remote_mutations: 0, skill_body_reads: 0, harness: { sha256: harnessSha },
+      physical_http_requests: 9, service_http_requests: 4, background_http_requests: 1, sdk_attributed_requests: 3,
+      library_root_structure_requests: 2, provider_http_requests: 0,
+      http_request_body_bytes: 2, http_response_body_bytes: 900, unknown_request_body_sizes: 0, unknown_response_body_sizes: 0,
+      provider_invocations: 0, tool_invocations: 0, remote_mutations: 0, harness: { sha256: harnessSha },
     };
   }
   const pro = receipt(pair.machine.sha256), mini = receipt(pair.machine.sha256 === 'a'.repeat(64) ? 'b'.repeat(64) : 'a'.repeat(64));
@@ -271,6 +312,12 @@ test('old delivery, changed builds, incomplete Pi proof and failed states cannot
     d => { d.notion_body_requests = 0; },
     d => { d.notion_body_requests = 1; },
     d => { d.metadata_http_requests++; },
+    d => { d.service_http_requests = 0; },
+    d => { d.background_http_requests = 0; },
+    d => { d.http_response_body_bytes++; },
+    d => { d.source_window.consumer.final.run_id = 'replacement'; },
+    d => { d.source_window.consumer.restored_status.pid = d.source_window.consumer.pid; },
+    d => { d.source_window.observations = d.source_window.observations.filter(row => row.id !== 'background'); },
     d => { delete d.explicit_doctor_cli.observations; },
     d => { d.explicit_doctor_cli.processes[0].pid++; },
     d => { d.explicit_doctor_cli.http[0].pid++; },

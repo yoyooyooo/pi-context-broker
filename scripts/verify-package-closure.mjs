@@ -46,10 +46,13 @@ export function verifyBundledRuntime({ manifest, cliBytes, sdkBytes, managementB
   assert.equal(manifest.version, 1, "Unknown bundled runtime manifest");
   assert.equal(manifest.package, "ntn-skills", "Unexpected bundled package identity");
   assert.equal(manifest.package_version, expectedVersion, "Bundled runtime must match its frozen build input version");
-  assert.equal(manifest.sdk_version, 3, "Only the current SDK v3 is supported");
+  assert.equal(manifest.sdk_version, 4, "Only the current SDK v4 is supported");
   assert.equal(manifest.skill_ref_version, 2, "Only the current Skill reference protocol is supported");
+  assert.equal(manifest.consumer_contract_version, 2, "Only the complete local-path consumer contract is supported");
+  assert.equal(manifest.resource_read_contract_version, 2, "Only the core Store resource contract is supported");
+  assert.equal(manifest.catalog_directory_contract_version, undefined, "The retired combined directory contract is not supported");
   assert.ok(refBytes instanceof Uint8Array && refBytes.length > 0, "The selected pure reference artifact is required");
-  for (const capability of ["consumer_contract_version", "consumption_effects_version", "catalog_directory_contract_version", "read_output_proof_version", "resource_read_contract_version", "resource_read_effects_version", "content_search_contract_version", "candidate_snapshot_contract_version", "source_materialization_version"])
+  for (const capability of ["consumption_effects_version", "read_output_proof_version", "resource_read_effects_version", "content_search_contract_version", "candidate_snapshot_contract_version", "source_materialization_version"])
     assert.equal(manifest[capability], 1, `Current runtime capability is required: ${capability}`);
   assert.ok(managementBytes instanceof Uint8Array && managementBytes.length > 0, "The paired management artifact is required");
   const hashes = { management: createHash("sha256").update(managementBytes).digest("hex"), cli: createHash("sha256").update(cliBytes).digest("hex"), sdk: createHash("sha256").update(sdkBytes).digest("hex"), ref: createHash("sha256").update(refBytes).digest("hex") };

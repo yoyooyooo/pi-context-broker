@@ -3,18 +3,20 @@ import { createHash } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { setTimeout as delay } from 'node:timers/promises';
 
-export function observeOwnedObjectReads({ fs, fsPromises, objects, record, hash }) {
+export function observeOwnedArtifactReads({ fs, fsPromises, packages, record, hash }) {
   let next = 0, pending = 0, errors = 0, ended = false;
   const emit = fields => { try { record(fields); } catch { errors++; } };
   const start = (api, path) => {
-    if (ended || typeof path !== 'string' || !path.startsWith(objects + '/')) return;
-    const objectSha256 = path.slice(objects.length + 1), id = String(process.pid) + ':object:' + (++next);
+    if (ended || typeof path !== 'string' || !path.startsWith(packages + '/')) return;
+    const relative = path.slice(packages.length + 1), match = /^(s_[a-f0-9]{64})\/tree\/(.+)$/u.exec(relative);
+    if (!match || !match[2].split('/').every(part => part && part !== '.' && part !== '..')) return;
+    const artifactId = match[1], filePath = match[2], id = String(process.pid) + ':file:' + (++next);
     pending++;
-    emit({ kind: 'object_read', event: 'start', id, api, object_sha256: objectSha256 });
+    emit({ kind: 'artifact_read', event: 'start', id, api, artifact_id: artifactId, path: filePath });
     return (error, bytes) => {
       pending--;
       const value = bytes === undefined ? undefined : Buffer.from(bytes);
-      emit({ kind: 'object_read', event: 'end', id, api, object_sha256: objectSha256,
+      emit({ kind: 'artifact_read', event: 'end', id, api, artifact_id: artifactId, path: filePath,
         code: error?.code ?? null, bytes: value?.length ?? null, content_sha256: value ? hash(value) : null });
     };
   };
@@ -36,10 +38,10 @@ export function observeOwnedObjectReads({ fs, fsPromises, objects, record, hash 
     const result = promiseRead.apply(this, args);
     return !end ? result : result.then(bytes => { end(null, bytes); return bytes; }, error => { end(error); throw error; });
   };
-  emit({ kind: 'object_observer_start', objects, coverage: ['node:fs.readFile', 'node:fs.readFileSync', 'node:fs/promises.readFile'] });
+  emit({ kind: 'artifact_observer_start', packages, coverage: ['node:fs.readFile', 'node:fs.readFileSync', 'node:fs/promises.readFile'] });
   return { finish() {
     if (!ended) {
-      emit({ kind: 'object_observer_end', reads: next, pending_reads: pending, errors });
+      emit({ kind: 'artifact_observer_end', reads: next, pending_reads: pending, errors });
       ended = true; fs.readFile = callbackRead; fs.readFileSync = syncRead; fsPromises.readFile = promiseRead;
     }
     return { reads: next, pending_reads: pending, errors };

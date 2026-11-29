@@ -849,7 +849,7 @@ export async function runEnvironment(options) {
   if (options.target === 'command' && commandSource === 'none') {
     delete env.PAIRED_CLI_SOURCE; delete env.PAIRED_BROKER_SOURCE;
   }
-  for (const path of ['bin', 'tmp', 'config/cli', 'state/cli', 'cache/cli', 'data/cli', 'state/scheduler', 'cache/broker',
+  for (const path of ['bin', 'tmp', 'config/cli', 'state/cli', 'cache/cli', 'data/cli', 'state/scheduler',
     'xdg/config', 'xdg/state', 'xdg/cache', 'xdg/data', 'pi-agent', 'sessions', 'skills', 'workspace']) await mkdir(join(root, path), { recursive: true });
   await writeFile(env.npm_config_userconfig, '', { mode: 0o600, flag: 'wx' });
   await save(join(root, 'config/cli/config.json'), options.library ? { default_library: options.library } : {});
@@ -861,8 +861,7 @@ export async function runEnvironment(options) {
     await copyTree(options.skills, destination, selected);
     skillRoots.push(destination);
   }
-  const sources = options.library ? [{ id: 'notion', type: 'notion', namespace: 'notion', library: options.library,
-    cacheDir: join(root, 'cache/broker'), prefetch: false }] : [];
+  const sources = options.library ? [{ id: 'notion', type: 'notion', namespace: 'notion', library: options.library }] : [];
   const pi = environment.tools.pi;
   const piLaunch = await piLaunchDefinition(options, root, buildRoot, pi, env.PAIRED_BROKER_ENTRY);
   await save(env.CONTEXT_BROKER_CONFIG, { sources, skillRoots, extraSkillRoots: [], ruleRoots: [], discoveryCatalogs: [], extraDiscoveryCatalogs: [], requireAutoload: false });

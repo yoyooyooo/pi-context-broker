@@ -470,14 +470,16 @@ async function reviewedHelperFixture(t, { helper = '(' + controlledLoopbackFeatu
   return { root, evidence: output, reviewPath, review, result, project: actualProject, originalResult, generatedPlan, entry };
 }
 
-test('reviewed generated helper drives real loopback HTTP; available system Trash completes CLI ECE', async t => {
+test('reviewed generated helper drives real loopback HTTP; available system Trash completes ECE', async t => {
   const value = await reviewedHelperFixture(t);
-  const driver = new URL('./notion-skill-graph-model.mjs', import.meta.url).pathname;
-  const invoke = (action, args) => spawnSync(process.execPath, [driver, action, ...args], { encoding: 'utf8', timeout: 30000,
-    env: { ...process.env, GENERATED_HELPER_TEST_SECRET: 'controlled-secret-must-not-be-inherited' } });
-  const exercised = invoke('exercise', ['--evidence', value.evidence, '--review', value.reviewPath]);
-  assert.equal(exercised.status, 0, exercised.stderr);
-  const result = JSON.parse(exercised.stdout);
+  const previousSecret = process.env.GENERATED_HELPER_TEST_SECRET;
+  let result;
+  process.env.GENERATED_HELPER_TEST_SECRET = 'controlled-secret-must-not-be-inherited';
+  try { result = await graphProject.exerciseReviewedGeneratedHelper(value.evidence, value.reviewPath); }
+  finally {
+    if (previousSecret === undefined) delete process.env.GENERATED_HELPER_TEST_SECRET;
+    else process.env.GENERATED_HELPER_TEST_SECRET = previousSecret;
+  }
   t.diagnostic('Owned generated-helper exercise: ' + JSON.stringify({ evidence: result.evidence, scratch: result.scratch }));
   assert.equal(result.kind, 'generated-helper-exercise'); assert.equal(result.status, 'completed');
   assert.notEqual(result.project.root, value.project.root); assert.equal(result.project.sha256, value.project.sha256);
@@ -498,8 +500,8 @@ test('reviewed generated helper drives real loopback HTTP; available system Tras
   await assert.rejects(graphProject.verifyGeneratedExerciseAcceptance(value.result, reference), /requires owned exercise cleanup/);
   const lifecycle = [];
   for (const action of systemTrashAvailable ? ['evidence', 'cleanup', 'evidence'] : ['evidence']) {
-    const run = invoke(action, ['--evidence', result.evidence]); assert.equal(run.status, 0, run.stderr);
-    lifecycle.push({ action, result: JSON.parse(run.stdout) });
+    const observed = await (action === 'cleanup' ? graphProject.cleanupGeneratedExercise : graphProject.inspectGeneratedExercise)(result.evidence);
+    lifecycle.push({ action, result: observed });
   }
   await writeFile(join(value.root, 'exercise-ece.json'), JSON.stringify({ systemTrash: systemTrashAvailable ? 'completed' : 'not_run', lifecycle }, null, 2) + '\n');
   assert.ok(lifecycle.every(row => row.result.status === 'preserved'));
@@ -581,11 +583,10 @@ test('a setup copy failure retains a not-run receipt; available system Trash com
   assert.equal(result.error.stage, 'install-generated-files'); assert.equal(result.execution.status, 'not_run');
   assert.equal(result.execution.spawnObserved, false); assert.equal(result.execution.closeObserved, false);
   const before = await readFile(join(result.evidence, 'result.json'));
-  const driver = new URL('./notion-skill-graph-model.mjs', import.meta.url).pathname;
   const lifecycle = [];
   for (const action of systemTrashAvailable ? ['evidence', 'cleanup', 'evidence'] : ['evidence']) {
-    const run = spawnSync(process.execPath, [driver, action, '--evidence', result.evidence], { encoding: 'utf8', timeout: 10000 });
-    assert.equal(run.status, 0, run.stderr); lifecycle.push({ action, result: JSON.parse(run.stdout) });
+    const observed = await (action === 'cleanup' ? graphProject.cleanupGeneratedExercise : graphProject.inspectGeneratedExercise)(result.evidence);
+    lifecycle.push({ action, result: observed });
   }
   await writeFile(join(value.root, 'setup-failure-ece.json'), JSON.stringify({ systemTrash: systemTrashAvailable ? 'completed' : 'not_run', lifecycle }, null, 2) + '\n');
   if (!systemTrashAvailable) trashNotRun(t, result);

@@ -157,7 +157,7 @@ function preparedFixture() {
   const id = 'actual-read', scope = 'a'.repeat(64), owner = 'skill://skill-test?library=aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
   const snapshot = 's_' + 'b'.repeat(64), version = 'c'.repeat(64), fileId = 'file-' + 'd'.repeat(64);
   const original = { path: 'sr:Cl_Zoi4sBM-mbsLglJeO1BA' }, body = Buffer.from('完整正文\n');
-  const path = '/cache/notion/scopes/' + scope + '/records/' + sha(owner) + '/entries/' + snapshot + '/tree/SKILL.md';
+  const path = '/state/ntn-skills/packages/' + snapshot + '/tree/SKILL.md';
   const input = { path }, ref = owner, fixed = skillFileRef(owner, 'SKILL.md', snapshot);
   const locator = { type: 'shared_skill', database_id: 'database', data_source_id: 'source', page_id: 'page', library_id: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', skill_id: 'skill-test' };
   const record = { id: owner, kind: 'skill', locator, entrypoint: 'SKILL.md', ref: skillFileRef(owner, 'SKILL.md') };
@@ -175,7 +175,7 @@ function preparedFixture() {
   const brokerSource = { path: '/current/broker/src/index.ts', baseDir: '/current/broker', source: '/current/broker', scope: 'user', origin: 'package' };
   const observation = { phase: 'prepared_read', version: 1, toolName: 'read', toolCallId: id, receiptSequence: 3,
     originalInputSha256: argsHash(original), preparedInputSha256: argsHash(input), brokerSource,
-    file: { path, realpath: path }, manifest: { path: path.replace('/tree/SKILL.md', '/.broker-entry.json'), realpath: path.replace('/tree/SKILL.md', '/.broker-entry.json') } };
+    file: { path, realpath: path }, manifest: { path: path.replace('/tree/SKILL.md', '/manifest.json'), realpath: path.replace('/tree/SKILL.md', '/manifest.json') } };
   const tasks = [
     { phase: 'tool_call', toolName: 'read', toolCallId: id, inputSha256: argsHash(original), selectors: original, toolSource, toolImplementation },
     { phase: 'tool_result', toolName: 'read', toolCallId: id, inputSha256: argsHash(input), isError: false },
@@ -192,9 +192,8 @@ function preparedFixture() {
     { type: 'message', id: 'result', message: { role: 'toolResult', toolCallId: id, toolName: 'read', isError: false,
       content: [{ type: 'text', text: rendered }], details: { contextBrokerRead: proof } } },
   ] };
-  const manifest = { version: 1, projection: 'entry', manifest_complete: true, scope, id: owner, snapshot_id: snapshot,
-    version_id: version, entrypoint: 'SKILL.md', ref: fixed,
-    files: [{ path: 'SKILL.md', bytes: body.length, sha256: sha(body), ref: fixed }],
+  const manifest = { scope, record, snapshot_id: snapshot, version_id: version, entrypoint: 'SKILL.md',
+    files: [{ path: 'SKILL.md', bytes: body.length, sha256: sha(body), mode: '100644' }],
     file_bindings: [{ path: 'SKILL.md', file_id: fileId, page_id: locator.page_id }] };
   // Artifact I/O is the analyzer's existing verifiedArtifact boundary. These
   // are its verified byte values, not a caller-supplied 'passed' declaration.
@@ -300,7 +299,7 @@ test('local read lineage cannot borrow a name, partial implementation, changed i
   }
 });
 
-function selectedPreparedFixture({ resource = false, storage = 'entry', refresh = false, inspect = false, canonical = false } = {}) {
+function selectedPreparedFixture({ resource = false, refresh = false, inspect = false, canonical = false } = {}) {
   const value = preparedFixture(), { evidence, tasks, session, native } = value;
   const binding = value.proof.binding, owner = binding.record.id, scope = binding.scope;
   const main = evidence.manifest.files[0], mainBinding = evidence.manifest.file_bindings[0];
@@ -310,7 +309,7 @@ function selectedPreparedFixture({ resource = false, storage = 'entry', refresh 
     entrypoint: 'SKILL.md', ref: binding.ref, file_id: mainBinding.file_id };
   const body = Buffer.from('精确资源\n'), fileId = 'file-' + 'f'.repeat(64), relative = 'references/rates.md';
   const fixed = skillFileRef(owner, relative, binding.snapshot_id);
-  const file = { path: relative, bytes: body.length, sha256: sha(body), ref: fixed };
+  const file = { path: relative, bytes: body.length, sha256: sha(body), mode: '100644' };
   const fileBinding = { path: relative, file_id: fileId, page_id: 'resource-page' };
   evidence.manifest.files = [main, file]; evidence.manifest.file_bindings = [mainBinding, fileBinding];
   const priorOwner = { type: 'custom', id: 'selected-owner', customType: 'context-broker-short-ref',
@@ -335,12 +334,8 @@ function selectedPreparedFixture({ resource = false, storage = 'entry', refresh 
     const rendered = body.toString() + '\n<notion-effects>readonly</notion-effects>';
     message.content = [{ type: 'text', text: rendered }]; message.details = { contextBrokerResource: proof };
     tasks[2].content = { bytes: Buffer.byteLength(rendered), sha256: sha(rendered) };
-    const path = '/cache/notion/scopes/' + scope + '/records/' + sha(owner) + '/' +
-      (storage === 'entry' ? 'entries' : 'resources') + '/' + binding.snapshot_id + '/tree/' + relative;
+    const path = '/state/ntn-skills/packages/' + binding.snapshot_id + '/tree/' + relative;
     evidence.input = { path }; evidence.observation.file = { path, realpath: path };
-    if (storage === 'resource') {
-      evidence.observation.projection = 'resource'; delete evidence.observation.manifest; delete evidence.manifest;
-    }
   } else if (refresh) {
     selected.snapshot_id = 's_' + 'e'.repeat(64); selected.version_id = 'f'.repeat(64);
     selected.ref = binding.ref.replace(binding.snapshot_id, selected.snapshot_id);
@@ -352,7 +347,8 @@ function selectedPreparedFixture({ resource = false, storage = 'entry', refresh 
     value.proof.purpose = 'inspect';
     value.proof.readStatus = { purpose: 'inspect', activation_effect: 'unchanged', requires_acquisition: 'not_performed',
       use_selection: { status: 'inspection_only', roles: [] } };
-    value.proof.directory = { files: structuredClone(evidence.manifest.files), required: [], candidates: [], references: [] };
+    value.proof.directory = { files: evidence.manifest.files.map(file => ({ path: file.path, bytes: file.bytes, sha256: file.sha256,
+      ref: skillFileRef(owner, file.path, binding.snapshot_id) })), required: [], candidates: [], references: [] };
   }
   tasks[1].inputSha256 = argsHash(evidence.input);
   evidence.observation.preparedInputSha256 = tasks[1].inputSha256;
@@ -365,8 +361,8 @@ function changePreparedOriginal(value, input) {
   value.evidence.observation.originalInputSha256 = argsHash(input);
 }
 
-test('registered canonical fixed File reads retain the prior selected owner for main and resource storage', () => {
-  for (const options of [{}, { refresh: true }, { resource: true }, { resource: true, storage: 'resource', inspect: true }]) {
+test('registered canonical fixed File reads retain the prior selected owner for main and supporting files', () => {
+  for (const options of [{}, { refresh: true }, { resource: true }, { resource: true, inspect: true }]) {
     const value = selectedPreparedFixture({ ...options, canonical: true }), result = inspect(value);
     assert.equal(result.status, 'passed', JSON.stringify({ options, diagnostics: result.diagnostics }));
     assert.equal(result.attempts[0].preparedRead.originalRef, value.native.arguments.path);
@@ -375,7 +371,7 @@ test('registered canonical fixed File reads retain the prior selected owner for 
 });
 
 test('canonical rewrites require the unique prior fixed registration and cannot rely on the receipt alone', () => {
-  const resource = { resource: true, storage: 'resource', canonical: true };
+  const resource = { resource: true, inspect: true, canonical: true };
   const main = { canonical: true, refresh: true };
   for (const [options, alter] of [
     [resource, value => { value.session.branchEntries.shift(); }],
@@ -415,8 +411,8 @@ test('a fixed selected read retains its original full multi-file selection', () 
   assert.equal(value.evidence.manifest.files.length, 2);
 });
 
-test('scalar resource delegation binds the prior resource and selected owner for entry and resource storage', () => {
-  for (const options of [{ resource: true }, { resource: true, storage: 'resource', inspect: true }]) {
+test('scalar resource delegation binds the prior resource and selected owner for ordinary and explicit inspection', () => {
+  for (const options of [{ resource: true }, { resource: true, inspect: true }]) {
     const value = selectedPreparedFixture(options), result = inspect(value);
     assert.equal(result.status, 'passed', JSON.stringify(result.diagnostics));
     assert.equal(result.attempts[0].preparedRead.bodySha256, sha(value.evidence.body));
@@ -437,11 +433,11 @@ test('selected and resource rewrites reject lost flags, foreign bindings, incomp
     [() => selectedPreparedFixture({ resource: true }), value => { value.proof.file_id = 'file-' + 'e'.repeat(64); }],
     [() => selectedPreparedFixture({ resource: true }), value => { value.proof.version_id = 'e'.repeat(64); }],
     [() => selectedPreparedFixture({ resource: true }), value => { value.evidence.manifest.file_bindings[1].file_id = 'file-' + 'e'.repeat(64); }],
-    [() => selectedPreparedFixture({ resource: true, storage: 'resource' }), value => { value.evidence.observation.file.realpath += '-other'; }],
-    [() => selectedPreparedFixture({ resource: true, storage: 'resource' }), value => { value.evidence.content = [{ type: 'text', text: 'partial' }]; }],
-    [() => selectedPreparedFixture({ resource: true, storage: 'resource' }), value => { value.proof.delivered_complete_text = false; }],
-    [() => selectedPreparedFixture({ resource: true, storage: 'resource' }), value => { value.evidence.body = Buffer.from('different'); }],
-    [() => selectedPreparedFixture({ resource: true, storage: 'resource' }), value => { value.preparedReads.clear(); }],
+    [() => selectedPreparedFixture({ resource: true, inspect: true }), value => { value.evidence.observation.file.realpath += '-other'; }],
+    [() => selectedPreparedFixture({ resource: true, inspect: true }), value => { value.evidence.content = [{ type: 'text', text: 'partial' }]; }],
+    [() => selectedPreparedFixture({ resource: true, inspect: true }), value => { value.proof.delivered_complete_text = false; }],
+    [() => selectedPreparedFixture({ resource: true, inspect: true }), value => { value.evidence.body = Buffer.from('different'); }],
+    [() => selectedPreparedFixture({ resource: true, inspect: true }), value => { value.preparedReads.clear(); }],
   ];
   for (const [index, [make, alter]] of cases.entries()) {
     const value = make(); alter(value);
@@ -463,7 +459,7 @@ test('a verified ordinary compact-ui read proves original short ref, prepared in
 test('prepared read proof rejects wrong original, path, bytes, owner, implementation and late cross-call evidence', () => {
   const cases = [
     value => { value.native.arguments = { path: 'sr:CAAAAAAAAAAAAAAAAAAAAAA' }; value.tasks[0].inputSha256 = argsHash(value.native.arguments); value.tasks[0].selectors = value.native.arguments; value.evidence.observation.originalInputSha256 = value.tasks[0].inputSha256; },
-    value => { value.evidence.input.path = value.evidence.input.path.replace('/records/', '/elsewhere/'); value.tasks[1].inputSha256 = argsHash(value.evidence.input); value.evidence.observation.preparedInputSha256 = value.tasks[1].inputSha256; value.evidence.observation.file = { path: value.evidence.input.path, realpath: value.evidence.input.path }; },
+    value => { value.evidence.input.path = value.evidence.input.path.replace('/packages/', '/elsewhere/'); value.tasks[1].inputSha256 = argsHash(value.evidence.input); value.evidence.observation.preparedInputSha256 = value.tasks[1].inputSha256; value.evidence.observation.file = { path: value.evidence.input.path, realpath: value.evidence.input.path }; },
     value => { value.evidence.body = Buffer.from('different bytes'); },
     value => { value.evidence.manifest.file_bindings[0].page_id = 'different-owner'; },
     value => { value.tasks[0].toolSource.source = 'npm:unreviewed-reader'; },
@@ -494,7 +490,7 @@ test('reviewed read delegation requires the observed complete package files and 
 test('analysis reads the actual sealed implementation bytes before admitting a claimed reviewed rewrite', async () => {
   const bindings = { version: 1, public: {}, private: { objects: {}, bodies: {}, facts: {}, readbacks: {} } };
   for (const value of [preparedFixture(), selectedPreparedFixture({ refresh: true }),
-    selectedPreparedFixture({ resource: true, storage: 'resource' })]) {
+    selectedPreparedFixture({ resource: true, inspect: true })]) {
     const observed = { tasks: value.tasks, session: value.session, costs: [], transport: [], source: [], sourceCoverage: true };
     const result = await analyzeNotionAgentTurn({ id: 'sealed-read', expect: [{ kind: 'no-semantic-writes' }] }, observed, bindings,
       { inspectPayload: () => [], readArtifact: async () => Buffer.from('a different implementation despite the claimed hash') });

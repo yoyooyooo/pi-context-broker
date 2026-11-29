@@ -8,7 +8,7 @@ import { isolatedEnv, resolveHost } from '../packages/context-broker/scripts/con
 import { startRpc } from '../packages/context-broker/scripts/context-broker-rpc-harness.mjs';
 import { renderHttpWrapper, startLoopbackMock } from './mock-provider-adapter.mjs';
 import { runColdMaterializationPrompt, assertColdMaterializationBudget } from './notion-sdk-pi-cold-materialization.mjs';
-import { seedCacheUpgrade, readCacheUpgradeEvidence, assertCacheUpgradeEvidence } from './notion-sdk-pi-cache-upgrade.mjs';
+import { seedMetadataRetirement, readMetadataRetirementEvidence, assertMetadataRetirementEvidence } from './notion-sdk-pi-metadata-retirement.mjs';
 import { blockedMaterializationScenario, blockedMaterializationFacts, captureBlockedMaterializationBefore, markBlockedMaterializationClients, runBlockedMaterialization, verifyBlockedMaterializationEvidence } from './notion-sdk-pi-blocked-materialization.mjs';
 
 // These cases are part of notion-sdk-pi, with the same installed artifact and
@@ -16,16 +16,19 @@ import { blockedMaterializationScenario, blockedMaterializationFacts, captureBlo
 export const materializationScenarios = Object.freeze([
   'source-materialize-legacy', 'source-materialize-first',
   'source-materialize-legacy-source', 'source-materialize-growth',
-  'source-materialize-native-root', 'source-materialize-cancel-late', 'source-materialize-cold-budget', 'source-materialize-cache-upgrade', blockedMaterializationScenario,
+  'source-materialize-native-root', 'source-materialize-cancel-late', 'source-materialize-cold-budget', 'source-materialize-metadata-retirement', blockedMaterializationScenario,
 ]);
 const initialFor = name => ({
   'source-materialize-legacy': 'legacy-members', 'source-materialize-first': 'source-only',
   'source-materialize-legacy-source': 'legacy-source', 'source-materialize-growth': 'manifest-growth',
   'source-materialize-native-root': 'native-root', 'source-materialize-cancel-late': 'source-only',
-  'source-materialize-cold-budget': 'legacy-source', 'source-materialize-cache-upgrade': 'legacy-source',
+  'source-materialize-cold-budget': 'legacy-source', 'source-materialize-metadata-retirement': 'legacy-source',
   [blockedMaterializationScenario]: 'source-only',
 })[name];
 const hash = value => createHash('sha256').update(value).digest('hex');
+const processIdentityRead = row => row.api === 'spawnSync' && row.command === '/bin/ps'
+  && Array.isArray(row.args) && row.args.length === 4 && row.args[0] === '-p' && /^\d+$/u.test(row.args[1])
+  && row.args[2] === '-o' && row.args[3] === 'lstart=';
 const save = (path, value) => writeFile(path, JSON.stringify(value, null, 2) + '\n', { mode: 0o600 });
 const rows = async path => (await readFile(path, 'utf8').catch(error => {
   if (error.code === 'ENOENT') return ''; throw error;
@@ -299,6 +302,7 @@ async function controlledManager(base, info, facts, origin, fixture) {
   await save(configPath, config);
   const launcher = join(manager, 'launch'), pids = join(manager, 'accepted-pids.txt');
   const script = '#!/bin/sh\n' + 'printf \'%s\\n\' "$$" >> ' + shellQuote(pids) + '\n'
+    + 'export NTN_SKILLS_SCHEDULER_ROOT=' + shellQuote(scheduler) + '\n'
     + 'exec ' + [runtime, join(info.packageRoot, config.generation.cli_entry), 'ctl', 'library', 'source', 'manager', '--config', configPath].map(shellQuote).join(' ') + '\n';
   await writeFile(launcher, script, { flag: 'wx', mode: 0o700 });
   const binding = { version: 1, kind: 'local', library, execution_id: inventory.sha256, command: launcher };
@@ -634,13 +638,13 @@ import { appendFileSync, writeFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import childProcess from 'node:child_process';
 import { syncBuiltinESMExports } from 'node:module';
-import { observeCacheUpgrade } from ${JSON.stringify(new URL('./notion-sdk-pi-cache-upgrade.mjs', import.meta.url).href)};
+import { observeMetadataRetirement } from ${JSON.stringify(new URL('./notion-sdk-pi-metadata-retirement.mjs', import.meta.url).href)};
 const active = new Set();
 const emit = (kind, event) => {
   const row={kind,observer_pid:process.pid,observer_monotonic_ns:process.hrtime.bigint().toString(),...event};
   appendFileSync(process.env.CURRENT_SDK_EVENTS,JSON.stringify(row)+'\\n');
-  try{observeCacheUpgrade(process.env.CURRENT_CACHE_UPGRADE_CONFIG,kind,row);}
-  catch(error){appendFileSync(process.env.CURRENT_SDK_EVENTS,JSON.stringify({kind:'cache_upgrade_observer_error',observer_pid:process.pid,error:error.message})+'\\n');}
+  try{observeMetadataRetirement(process.env.CURRENT_METADATA_RETIREMENT_CONFIG,kind,row);}
+  catch(error){appendFileSync(process.env.CURRENT_SDK_EVENTS,JSON.stringify({kind:'metadata_retirement_observer_error',observer_pid:process.pid,error:error.message})+'\\n');}
 };
 if(process.env.CURRENT_BLOCKED_MATERIALIZATION==='1'){
   emit('materialization_observer',{event:'start'});
@@ -650,7 +654,7 @@ for(const topic of ['context-broker.notion-sdk','context-broker.notion-sdk-resul
   channel(topic).subscribe(event=>{if(topic==='context-broker.notion-sdk'){if(event.event==='start')active.add(event.id);else if(event.event==='end')active.delete(event.id);}emit(topic,event);});
 for(const api of ['spawn','spawnSync','exec','execSync','execFile','execFileSync','fork']){
   const original=childProcess[api];childProcess[api]=function(...args){
-    emit('child_process',{api,command:String(args[0]).split('/').at(-1),active_sdk_ids:[...active]});
+    emit('child_process',{api,command:String(args[0]),args:Array.isArray(args[1])?args[1]:[],active_sdk_ids:[...active]});
     const child=original.apply(this,args);
     if(api==='spawn' && args[0]===process.env.CURRENT_MANAGER_ENTRY){
       emit('manager_transport',{event:'spawn',child_pid:child.pid,command:args[0]});
@@ -675,7 +679,7 @@ syncBuiltinESMExports();
       const root = join(base, 'client-' + number), agentDir = join(root, 'agent'), sessions = join(root, 'sessions');
       await mkdir(join(agentDir, 'context-broker'), { recursive: true, mode: 0o700 }); await mkdir(sessions);
       const source = { type: 'notion', id: 'current-sdk', namespace: 'current-sdk', library: facts.sample.notion.library.library_id,
-        discovery: { maxAge: '5m' }, activation: { maxAge: '5m' }, cacheDir: join(root, 'broker-cache'), prefetch: false };
+        discovery: { maxAge: '5m' }, activation: { maxAge: '5m' } };
       const config = join(agentDir, 'context-broker/config.yml');
       let localCollision;
       if (localCollisionBody) {
@@ -695,12 +699,12 @@ syncBuiltinESMExports();
         BROKER_E2E_PROCESS_LEDGER: join(base, 'processes.jsonl'), NODE_OPTIONS: '--import=' + preload, CTX_MOCK_PROVIDER_BASE_URL: provider.baseUrl,
         CURRENT_MANAGER_ENTRY: manager.binding.command, CURRENT_MANAGER_OUTPUT: base,
         ...(name === blockedMaterializationScenario ? { CURRENT_BLOCKED_MATERIALIZATION: '1' } : {}),
-        ...(name === 'source-materialize-cache-upgrade' && number === 1 ? { CURRENT_CACHE_UPGRADE_CONFIG: join(base, 'cache-upgrade-config.json') } : {}) });
+        ...(name === 'source-materialize-metadata-retirement' && number === 1 ? { CURRENT_METADATA_RETIREMENT_CONFIG: join(base, 'metadata-retirement-config.json') } : {}) });
       await mkdir(env.NTN_SKILLS_CONFIG_HOME, { recursive: true, mode: 0o700 });
       await save(join(env.NTN_SKILLS_CONFIG_HOME, 'config.json'), { default_library: source.library });
       await save(join(env.NTN_SKILLS_CONFIG_HOME, 'source-manager.json'), manager.binding);
       const empty = {};
-      for (const path of [env.NTN_SKILLS_HOME, env.NTN_SKILLS_CACHE_HOME, source.cacheDir]) {
+      for (const path of [env.NTN_SKILLS_HOME, env.NTN_SKILLS_CACHE_HOME]) {
         try { await lstat(path); assert.fail('A fresh client already contains state: ' + path); }
         catch (error) { if (error.code !== 'ENOENT') throw error; empty[path] = 'absent'; }
       }
@@ -712,7 +716,7 @@ syncBuiltinESMExports();
         manager_binding: manager.binding,
         ...(name === blockedMaterializationScenario ? { manager_binding_file: { path: join(env.NTN_SKILLS_CONFIG_HOME, 'source-manager.json'),
           sha256: hash(await readFile(join(env.NTN_SKILLS_CONFIG_HOME, 'source-manager.json'))) } } : {}),
-        isolation: { home: env.HOME, state: env.NTN_SKILLS_HOME, cache: env.NTN_SKILLS_CACHE_HOME, broker: source.cacheDir }, copied_consumer_state: false });
+        isolation: { home: env.HOME, state: env.NTN_SKILLS_HOME, cache: env.NTN_SKILLS_CACHE_HOME }, copied_consumer_state: false });
       return { root, source, env, args };
     };
     const snapshot = async label => {
@@ -721,6 +725,10 @@ syncBuiltinESMExports();
     };
     const open = async (client, phase) => {
       service.setPhase(phase); git.setPhase(phase);
+      const serviceEnv = { ...client.env }; delete serviceEnv.NODE_OPTIONS;
+      client.consumer = await service.startConsumer(serviceEnv, { entrypoint: join(info.packageRoot, 'dist/ntn-skills.mjs') });
+      await save(join(client.root, phase + '-consumer-service.json'), { pid: client.consumer.pid, status: client.consumer.status,
+        entry: join(info.packageRoot, 'dist/ntn-skills.mjs'), cli_sha256: info.identity.broker.runtime.cli_sha256 });
       rpc = await startRpc({ host: info.host, args: client.args, cwd: client.root, env: client.env, timeoutMs: 360000 });
       const initial = await snapshot(phase + '-empty-session');
       assert.equal(initial.branch.some(entry => entry.customType === 'context-broker-selected-graph' || entry.customType === 'context-broker-materialization'), false);
@@ -744,8 +752,11 @@ syncBuiltinESMExports();
       assert.equal(service.requests.some(row => row.semantic_write), false);
       assert.deepEqual(service.notion.skills, facts.sample.notion.skills);
     });
-    if (name === 'source-materialize-cache-upgrade') await step('seed mixed legacy and current metadata only in the private consumer Store', async () => {
-      seedCacheUpgrade({ path: join(first.env.NTN_SKILLS_HOME, 'state.sqlite'), library: first.source.library, base });
+    if (name === 'source-materialize-metadata-retirement') await step('seed current metadata selections only in the private consumer Store', async () => {
+      await first.consumer.close();
+      seedMetadataRetirement({ path: join(first.env.NTN_SKILLS_HOME, 'state.sqlite'), library: first.source.library, base });
+      const serviceEnv = { ...first.env }; delete serviceEnv.NODE_OPTIONS;
+      first.consumer = await service.startConsumer(serviceEnv, { entrypoint: join(info.packageRoot, 'dist/ntn-skills.mjs') });
     });
     if (name === blockedMaterializationScenario) return await runBlockedMaterialization({ name, base, facts, first, manager, service, git, wire, steps, processes, rpc,
       step, finish, setPlan: value => { plan = value; }, checkWire, readManagerState });
@@ -769,14 +780,21 @@ syncBuiltinESMExports();
       assert.ok(completed.every(row => ['none', 'management'].includes(row.effects.remote_writes) && row.effects.projection === 'none'));
       assert.ok(consumeValues(events, processes[0].pid).length > 0, 'Management receipt is not a consumption receipt');
     });
+    if (name === 'source-materialize-metadata-retirement') await step('an explicit remote list rebuilds only after service synchronization and selected consumption', async () => {
+      plan = { mode: 'call', call: { type: 'toolCall', id: 'post-retirement-list', name: 'notion_list', arguments: { query: alias, limit: 100, refresh: true } } };
+      await rpc.prompt('Refresh the explicit remote directory for this selected Skill.');
+      const result = rpc.frames.find(row => row.type === 'tool_execution_end' && row.toolCallId === 'post-retirement-list');
+      assert.ok(result); assert.equal(result.isError, false);
+      checkWire(wire.at(-1).body);
+    });
     const firstFinal = await finish('materialize');
     if (name === 'source-materialize-cold-budget') console.log(JSON.stringify(assertColdMaterializationBudget({
       receipt: JSON.parse(await readFile(join(base, 'cold-budget.json'), 'utf8')), facts, source: service.requests,
       events: await rows(join(base, 'sdk.jsonl')), initial: JSON.parse(await readFile(join(base, 'discovery-empty-session.json'), 'utf8')),
       session: firstFinal, piPid: processes[0].pid,
     })));
-    if (name === 'source-materialize-cache-upgrade') await save(join(base, 'cache-upgrade-result.json'),
-      assertCacheUpgradeEvidence({ ...readCacheUpgradeEvidence(base), events: await rows(join(base, 'sdk.jsonl')), source: service.requests, piPid: processes[0].pid }));
+    if (name === 'source-materialize-metadata-retirement') await save(join(base, 'metadata-retirement-result.json'),
+      assertMetadataRetirementEvidence({ ...readMetadataRetirementEvidence(base), events: await rows(join(base, 'sdk.jsonl')), source: service.requests, piPid: processes[0].pid }));
     const initialManagement = management(await rows(join(base, 'sdk.jsonl'))).filter(row => row.event === 'result');
     const sessionManagement = firstFinal.branch.filter(entry => entry.customType === 'context-broker-materialization');
     assert.equal(sessionManagement.length, initialManagement.length);
@@ -881,7 +899,7 @@ async function verifyCancellationEvidence({ base, entry, source, events, proofs,
   assert.equal(response.envelope.library, facts.sample.notion.library.library_id);
   assert.deepEqual(launch.manager_binding, manager.binding); assert.equal(launch.copied_consumer_state, false);
   assert.ok(Object.values(launch.empty_consumer_roots).every(value => value === 'absent'));
-  assert.equal(Object.keys(launch.empty_consumer_roots).length, 3);
+  assert.equal(Object.keys(launch.empty_consumer_roots).length, 2);
   assert.equal(launch.source.activation.maxAge, '5m'); assert.equal(launch.source.discovery.maxAge, '5m');
   for (const role of ['node', 'git']) {
     const selected = manager.tool_selection[role];
@@ -1030,7 +1048,7 @@ export async function verifyMaterializationEvidence({ base, entry, source, event
     assert.equal(client.copied_consumer_state, false); assert.deepEqual(client.manager_binding, manager.binding);
     assert.notEqual(client.consumer_credential_sha256, manager.config.credentials.notion_token_sha256);
     assert.equal(client.source.discovery.maxAge, '5m'); assert.equal(client.source.activation.maxAge, '5m');
-    assert.equal(Object.keys(client.empty_consumer_roots).length, 3);
+    assert.equal(Object.keys(client.empty_consumer_roots).length, 2);
     assert.ok(Object.values(client.empty_consumer_roots).every(value => value === 'absent'));
   }
   if (entry.name === 'source-materialize-first') {
@@ -1089,17 +1107,17 @@ export async function verifyMaterializationEvidence({ base, entry, source, event
   assert.ok(BigInt(events.find(row => row.kind === 'context-broker.notion-sdk' && row.event === 'start'
     && row.id === consumeValues(events, receipt.processes[0].pid).at(-1).id).observer_monotonic_ns) >= BigInt(results.at(-1).observer_monotonic_ns),
   'The ordinary successful consume must run after the accepted management receipt');
-  assert.equal(events.filter(row => row.kind === 'child_process' && row.active_sdk_ids.length > 0
-    && !['git'].includes(row.command)).length, 0, 'The consumer spawned a management CLI');
+  assert.ok(events.filter(row => row.kind === 'child_process' && row.active_sdk_ids.length > 0).every(processIdentityRead),
+    'The consumer may inspect process identity; management CLI and Git acquisition belong to their declared owners');
   const session = JSON.parse(await readFile(join(base, 'materialize-final-session.json'), 'utf8'));
   if (entry.name === 'source-materialize-cold-budget') assertColdMaterializationBudget({
     receipt: JSON.parse(await readFile(join(base, 'cold-budget.json'), 'utf8')), facts, source, events,
     initial: JSON.parse(await readFile(join(base, 'discovery-empty-session.json'), 'utf8')),
     session, piPid: receipt.processes[0].pid,
   });
-  if (entry.name === 'source-materialize-cache-upgrade') assert.deepEqual(
-    JSON.parse(await readFile(join(base, 'cache-upgrade-result.json'), 'utf8')),
-    assertCacheUpgradeEvidence({ ...readCacheUpgradeEvidence(base), events, source, piPid: receipt.processes[0].pid }));
+  if (entry.name === 'source-materialize-metadata-retirement') assert.deepEqual(
+    JSON.parse(await readFile(join(base, 'metadata-retirement-result.json'), 'utf8')),
+    assertMetadataRetirementEvidence({ ...readMetadataRetirementEvidence(base), events, source, piPid: receipt.processes[0].pid }));
   const sessionManagement = session.branch.filter(row => row.customType === 'context-broker-materialization');
   assert.equal(sessionManagement.length, starts.length);
   for (const row of sessionManagement) {

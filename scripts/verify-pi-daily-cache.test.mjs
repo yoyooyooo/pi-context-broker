@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { mkdtemp, readFile, writeFile, mkdir } from 'node:fs/promises';
+import { mkdtemp, readFile, writeFile, mkdir, realpath } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -113,7 +113,7 @@ test('ordinary cache receipt rejects per-process reuse, hidden revalidation, mis
 
 const at = milliseconds => new Date(Date.parse('2026-11-29T02:00:00.000Z') + milliseconds).toISOString();
 async function firstFixture() {
-  const directory = await mkdtemp(join(tmpdir(), 'cache-first-proof-'));
+  const directory = await realpath(await mkdtemp(join(tmpdir(), 'cache-first-proof-')));
   const save = async (name, value, lines = false) => {
     const path = join(directory, name), bytes = Buffer.from(lines ? value.map(row => JSON.stringify(row)).join('\n') + '\n' : JSON.stringify(value));
     await writeFile(path, bytes); return { path, bytes: bytes.length, sha256: hash(bytes) };
@@ -326,7 +326,7 @@ test('cache-run preflight rejects changed or malformed first Broker identities b
 });
 
 async function gitFixture() {
-  const directory = await mkdtemp(join(tmpdir(), 'cache-git-proof-'));
+  const directory = await realpath(await mkdtemp(join(tmpdir(), 'cache-git-proof-')));
   await mkdir(join(directory, 'plugin/bundle'), { recursive: true });
   const file = async (name, text) => { const path = join(directory, name); await writeFile(path, text); return { path, bytes: Buffer.byteLength(text), sha256: hash(text) }; };
   const config = { version: 1, kind: 'ordinary-pi-git-attribution', cwd: '/ordinary/project', piRoot: '/ordinary/pi',

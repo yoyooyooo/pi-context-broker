@@ -1285,10 +1285,10 @@ test('connected main-document inspection proves read ownership without adoption'
   assert.notEqual((await f.run([{ kind: 'resource', object: 'guidance', version: 'A', path: 'SKILL.md' }])).status, 'passed');
 });
 
-function addMetadata(f, text, index = 0) {
+function addMetadata(f, text, index = 0, role = 'user') {
   const task = f.observed.tasks.filter(row => row.phase === 'provider_payload')[index], old = task.sha256;
   const payload = JSON.parse(f.files.get(task.payloadFile));
-  payload.messages.push({ role: 'user', content: text });
+  payload.messages.push({ role, content: text });
   const bytes = Buffer.from(JSON.stringify(payload)), sha256 = hash(bytes);
   f.files.set(task.payloadFile, bytes);
   task.sha256 = sha256; task.bytes = bytes.length;
@@ -1313,65 +1313,66 @@ test('native visibility proves the target path, not a positive total command cou
   assert.equal((await f.run([{ kind: 'visibility', object: 'local', stage: 'native-discovery' }])).status, 'passed');
 });
 
-test('model catalog visibility binds the actual advertised ref to logical owner', async () => {
+function nativeCatalogFixture() {
   const f = fixture({ bodies: { 'remote@A/SKILL.md': 'business text' } });
-  const target = f.bindRemote('remote', 'A', 'remote@A/SKILL.md');
+  const library = '01234567-89ab-cdef-0123-456789abcdef', sourceId = 'notion', pid = 42;
+  const target = f.bindRemote('remote', 'A', 'remote@A/SKILL.md', 'skill://skill-remote?library=' + library);
   f.binding.private.objects.remote.name = '远端费率';
-  const ref = 'sr:CAAAAAAAAAAAAAAAAAAAAAA';
-  const task = addMetadata(f, '<ntn-skills-view-catalog><catalog-cards><group kind="skill" source="notion"><card name="远端费率" location="' + ref + '">规则</card></group></catalog-cards></ntn-skills-view-catalog>');
-  const selection = { ...f.observed.selection, shortRefs: [{ ref, target: { kind: 'candidate', identity: {
-    source: 'notion', scope: target.scope, id: target.owner } } }] };
-  f.observed.selectionSnapshots = [{ payloadSha256: task.sha256, selection }];
-  assert.equal((await f.run([{ kind: 'visibility', object: 'remote', stage: 'model-catalog' }])).status, 'passed');
-  selection.shortRefs[0].target.identity.id = 'same-name-other-owner';
-  assert.equal((await f.run([{ kind: 'visibility', object: 'remote', stage: 'model-catalog' }])).status, 'failed');
-});
-
-function pendingSourceFixture() {
-  const f = fixture({ bodies: { 'remote@A/SKILL.md': 'business text' } });
-  f.bindRemote('remote', 'A', 'remote@A/SKILL.md');
-  f.binding.private.objects.remote.name = 'Remote rates';
-  const task = addMetadata(f, '<ntn-skills-discovery status="pending">pending</ntn-skills-discovery><ntn-skills-guidance>notion_list</ntn-skills-guidance>');
-  task.monotonicNs = '200';
-  const sourceId = 'notion-target', library = '01234567-89ab-cdef-0123-456789abcdef';
-  const bytes = Buffer.from(JSON.stringify({ sources: [{ type: 'notion', id: sourceId, library }] })), path = '/owned/private/source-config.json';
-  f.files.set(path, bytes);
-  f.binding.private.fixture = { libraryId: library };
-  f.observed.visibility = { source: { sourceId, library, configArtifact: { path, sha256: hash(bytes), bytes: bytes.length } } };
-  f.observed.source = [{ phase: 'started', kind: 'sdk', operation: 'list', requestId: 'catalog', monotonicNs: '100', source_id: sourceId, library },
-    { phase: 'completed', kind: 'sdk', operation: 'list', requestId: 'catalog', monotonicNs: '300', source_id: sourceId, library }];
-  return f;
+  const directory = '/owned/store/packages/' + target.snapshot_id + '/tree', path = directory + '/SKILL.md';
+  const task = addMetadata(f, '<available_skills><skill><name>notion-remote-rate</name><description>规则</description><location>' + path + '</location></skill></available_skills>', 0, 'system');
+  Object.assign(task, { pid, monotonicNs: '200' });
+  const view = { version: 1, scope: target.scope, library_id: library, revision: 'revision-A', entries: [{ id: target.owner,
+    record: { id: target.owner, name: '远端费率', kind: 'skill', enabled: true, default_context: true,
+      entrypoint: 'SKILL.md', locator: { type: 'shared_skill', library_id: library } },
+    local: { artifact_id: target.snapshot_id, directory, entry_path: path }, requires: [] }] };
+  const response = { version: 2, transport: 'sdk', requestId: 'view-1', operation: 'local-reserve', status: 'completed', resultObserved: true, value: { view } };
+  const row = { requestId: 'view-1', operation: 'local-reserve', pid, completedNs: '145', sourceId, library };
+  const seal = () => {
+    const bytes = Buffer.from(JSON.stringify(response)), path = '/owned/local-view.json';
+    f.files.set(path, bytes); row.artifact = { path, sha256: hash(bytes), bytes: bytes.length };
+  };
+  seal();
+  f.observed.visibility = { ...f.observed.visibility, source: { sourceId, library }, localViews: [row] };
+  f.observed.source = [{ phase: 'started', kind: 'sdk', operation: 'local-reserve', pid, requestId: 'sdk:42:view-1', source_id: sourceId, library, monotonicNs: '100' },
+    { phase: 'completed', kind: 'sdk', operation: 'local-reserve', pid, requestId: 'sdk:42:view-1', source_id: sourceId, library, monotonicNs: '150', status: 'completed' }];
+  return { ...f, target, view, row, response, seal, task, path };
 }
 
-test('a pending view needs actual target-source timing, not just an old pending label', async () => {
-  const f = pendingSourceFixture();
-  f.observed.visibility.source.library = f.observed.visibility.source.library.replaceAll('-', '').toUpperCase();
-  const result = await f.run([{ kind: 'visibility', object: 'remote', stage: 'source-pending' }]);
+test('native model catalog binds the actual Store path to the observed local V owner', async () => {
+  const f = nativeCatalogFixture();
+  const result = await f.run([{ kind: 'visibility', object: 'remote', stage: 'model-catalog' }]);
   assert.equal(result.status, 'passed', JSON.stringify(result.assertions));
-  f.observed.source[1].monotonicNs = '150';
-  assert.equal((await f.run([{ kind: 'visibility', object: 'remote', stage: 'source-pending' }])).status, 'failed');
+  const proof = result.assertions.find(row => row.kind === 'visibility').details.matches[0];
+  assert.equal(proof.owner, f.target.owner); assert.equal(proof.path, f.path); assert.equal(proof.requestId, 'view-1');
+  // A later artifact reservation is not an assertion that the active registry
+  // changed. The actual native path remains bound to its earlier completed V.
+  f.observed.visibility.localViews.push({ ...f.row, requestId: 'later', completedNs: '300' });
+  assert.equal((await f.run([{ kind: 'visibility', object: 'remote', stage: 'model-catalog' }])).status, 'passed');
 });
 
-test('pending visibility cannot borrow another Source list or fabricate attribution for old diagnostics', async () => {
-  for (const mutate of [
-    f => { f.observed.source[0].source_id = f.observed.source[1].source_id = 'other-source'; },
-    f => { f.observed.source[0].library = f.observed.source[1].library = 'another-library'; },
-    f => { for (const row of f.observed.source) { delete row.source_id; delete row.library; } },
-    f => { f.observed.source[0].monotonicNs = '250'; },
-    f => { f.observed.source[1].source_id = 'other-source'; },
-    f => { f.binding.private.fixture.libraryId = 'other-library'; },
-  ]) {
-    const f = pendingSourceFixture(); mutate(f);
-    assert.notEqual((await f.run([{ kind: 'visibility', object: 'remote', stage: 'source-pending' }])).status, 'passed');
-  }
-});
-
-test('pending visibility binds the real source configuration artifact', async () => {
-  const f = pendingSourceFixture(), artifact = f.observed.visibility.source.configArtifact;
-  f.files.set(artifact.path, Buffer.from('{"sources":[]}'));
-  const result = await f.run([{ kind: 'visibility', object: 'remote', stage: 'source-pending' }]);
-  assert.equal(result.status, 'failed');
-  assert.ok(result.assertions.some(row => row.code === 'ARTIFACT_CHANGED'));
+test('native model catalog rejects unbound paths, forged source owners and late local views', async t => {
+  const changes = [
+    ['wrong owner', f => { f.view.entries[0].id = f.view.entries[0].record.id = 'same-name-other-owner'; f.seal(); }],
+    ['wrong scope', f => { f.view.scope = 'b'.repeat(64); f.seal(); }],
+    ['wrong Library', f => { f.view.library_id = 'another-library'; f.seal(); }],
+    ['non-Default', f => { f.view.entries[0].record.default_context = false; f.seal(); }],
+    ['disabled', f => { f.view.entries[0].record.enabled = false; f.seal(); }],
+    ['prompt', f => { f.view.entries[0].record.kind = 'prompt'; f.seal(); }],
+    ['wrong actual path', f => rewritePayloads(f, payload => { payload.messages.at(-1).content = payload.messages.at(-1).content.replace(f.path, '/owned/other/SKILL.md'); })],
+    ['user text cannot supply native catalog', f => rewritePayloads(f, payload => { payload.messages.at(-1).role = 'user'; })],
+    ['other host PID', f => { f.row.pid++; }],
+    ['other source', f => { f.row.sourceId = 'other'; }],
+    ['view completes after provider request', f => { f.row.completedNs = '201'; }],
+    ['missing original SDK completion', f => { f.observed.source.pop(); }],
+    ['failed original SDK completion', f => { f.observed.source[1].status = 'failed'; }],
+    ['wrong response request', f => { f.response.requestId = 'other'; f.seal(); }],
+    ['unobserved response', f => { f.response.resultObserved = false; f.seal(); }],
+    ['changed raw artifact', f => { f.files.set(f.row.artifact.path, Buffer.from('{}')); }],
+  ];
+  for (const [name, change] of changes) await t.test(name, async () => {
+    const f = nativeCatalogFixture(); change(f);
+    assert.notEqual((await f.run([{ kind: 'visibility', object: 'remote', stage: 'model-catalog' }])).status, 'passed');
+  });
 });
 
 test('an equivalent copy is allowed only through an actually proven owner', async () => {
