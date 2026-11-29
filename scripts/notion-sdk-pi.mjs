@@ -27,7 +27,7 @@ const hash = value => createHash('sha256').update(value).digest('hex');
 const save = async (path, value) => writeFile(path, JSON.stringify(value, null, 2) + '\n', { mode: 0o600 });
 const rows = async path => (await readFile(path, 'utf8').catch(error => { if (error.code === 'ENOENT') return ''; throw error; })).split('\n').filter(Boolean).map(JSON.parse);
 const processIdentityRead = row => row.api === 'spawnSync' && row.command === '/bin/ps'
-  && Array.isArray(row.args) && row.args.length === 4 && row.args[0] === '-p' && /^\d+$/u.test(row.args[1])
+  && Array.isArray(row.args) && row.args.length === 4 && row.args[0] === '-p' && row.args[1] === String(row.observer_pid)
   && row.args[2] === '-o' && row.args[3] === 'lstart=';
 
 export function parseArgs(args) {
@@ -215,7 +215,7 @@ const withoutBodyTimes = state => {
   for (const row of value.observations) delete row.payload.shared_body_valid_until;
   return value;
 };
-async function nativeBodyEvidence(stateRoot, library, owners) {
+async function nativeBodyEvidence(stateRoot, cacheRoot, library, owners) {
   const { DatabaseSync } = await import('node:sqlite');
   const database = new DatabaseSync(join(stateRoot, 'state.sqlite'), { readOnly: true });
   try {
@@ -227,8 +227,13 @@ async function nativeBodyEvidence(stateRoot, library, owners) {
     assert.deepEqual(native.map(row => row.payload.skill_page_id).sort(), [...owners].sort());
     assert.equal(new Set(native.map(row => row.payload.scope)).size, 1);
     const scope = native[0].payload.scope;
-    const manifests = database.prepare('SELECT id,manifest FROM snapshots WHERE scope=? ORDER BY id').all(scope)
-      .filter(row => owners.includes(JSON.parse(row.manifest).record.locator.page_id));
+    const manifests = [];
+    for (const entry of (await readdir(join(stateRoot, 'packages'), { withFileTypes: true })).sort((a, b) => a.name.localeCompare(b.name))) {
+      assert.ok(entry.isDirectory() && /^s_[a-f0-9]{64}$/.test(entry.name), 'Only immutable package directories belong in this owned Store');
+      const manifest = await readFile(join(stateRoot, 'packages', entry.name, 'manifest.json'), 'utf8');
+      const value = JSON.parse(manifest); assert.equal(value.snapshot_id, entry.name);
+      if (value.scope === scope && owners.includes(value.record.locator.page_id)) manifests.push({ id: entry.name, manifest });
+    }
     assert.equal(manifests.length, 2);
     const snapshots = manifests.map(row => ({ id: row.id, sha256: hash(row.manifest) }));
     const observations = database.prepare('SELECT id,payload FROM observations WHERE scope=? ORDER BY id').all(scope)
@@ -251,21 +256,21 @@ async function nativeBodyEvidence(stateRoot, library, owners) {
     const objects = [];
     for (const digest of [...digests].sort()) {
       const path = join('acquisition', 'blobs', digest);
-      const bytes = await readFile(join(stateRoot, path)); assert.equal(hash(bytes), digest);
-      objects.push({ path, sha256: digest, bytes: bytes.length });
+      const bytes = await readFile(join(cacheRoot, path)); assert.equal(hash(bytes), digest);
+      objects.push({ root: 'acquisition-cache', path, sha256: digest, bytes: bytes.length });
     }
     for (const row of manifests) {
       const manifest = JSON.parse(row.manifest);
       const entry = manifest.files.find(file => file.path === manifest.entrypoint); assert.ok(entry);
       const path = join('packages', row.id, 'tree', entry.path), bytes = await readFile(join(stateRoot, path));
       assert.equal(hash(bytes), entry.sha256); assert.equal(bytes.length, entry.bytes);
-      objects.push({ path, sha256: entry.sha256, bytes: bytes.length });
+      objects.push({ root: 'store', path, sha256: entry.sha256, bytes: bytes.length });
     }
-    return { captured_at_ms: Date.now(), state_path: join(stateRoot, 'state.sqlite'), scope, native, observations, snapshots, objects, protected_sqlite: protectedSqlite };
+    return { captured_at_ms: Date.now(), state_path: join(stateRoot, 'state.sqlite'), cache_path: cacheRoot, scope, native, observations, snapshots, objects, protected_sqlite: protectedSqlite };
   } finally { database.close(); }
 }
-async function ageOwnedNativeBodyEvidence(stateRoot, library, owners) {
-  const before = await nativeBodyEvidence(stateRoot, library, owners), agedAt = Date.now();
+async function ageOwnedNativeBodyEvidence(stateRoot, cacheRoot, library, owners) {
+  const before = await nativeBodyEvidence(stateRoot, cacheRoot, library, owners), agedAt = Date.now();
   const expiredAt = agedAt - nativeBodyMaxAgeMs - 1000;
   assert.ok(expiredAt > 0);
   const { DatabaseSync } = await import('node:sqlite');
@@ -284,40 +289,81 @@ async function ageOwnedNativeBodyEvidence(stateRoot, library, owners) {
     database.exec('COMMIT');
   } catch (error) { database.exec('ROLLBACK'); throw error; }
   finally { database.close(); }
-  const aged = await nativeBodyEvidence(stateRoot, library, owners);
+  const aged = await nativeBodyEvidence(stateRoot, cacheRoot, library, owners);
   assert.deepEqual(withoutBodyTimes(aged), withoutBodyTimes(before), 'Fixture aging may change only the two body-proof time fields');
   return { mode: 'owned-cache-body-age', aged_at_ms: agedAt, expired_body_verified_at: expiredAt,
     full_body_max_age_ms: nativeBodyMaxAgeMs, before, aged };
 }
-function phaseCost(events, source, pid, phase, elapsedMs, originals, maxAgeMs) {
+function phaseCost(events, source, pid, phase, elapsedMs, originals, maxAgeMs, service) {
   const ends = events.filter(row => row.kind === 'context-broker.notion-sdk' && row.event === 'end' && row.observer_pid === pid);
   assert.ok(ends.length > 0);
-  const metrics = ends.flatMap(row => {
+  assert.equal(service.after.active, 0, 'A phase cannot freeze service costs while work is active');
+  assert.equal(service.after.totals.unknown_metrics, 0, 'Unknown service metrics cannot prove complete costs');
+  assert.ok(service.before === null || service.before.run_id === service.after.run_id && service.before.pid === service.after.pid);
+  const beforeIds = new Set(service.before?.results.map(row => row.id) ?? []);
+  const jobs = service.after.results.filter(row => !beforeIds.has(row.id));
+  assert.equal(new Set(jobs.map(row => row.id)).size, jobs.length);
+  assert.ok(jobs.every(row => row.state === 'complete' && row.unknown_metrics === 0));
+  const fields = ['total_requests', 'request_bytes', 'response_bytes', 'unknown_request_bytes', 'unknown_response_bytes'];
+  const jobCost = (job, field) => job[field === 'total_requests' ? 'requests' : field];
+  const totals = Object.fromEntries(fields.map(field => {
+    const total = service.after.totals[field] - (service.before?.totals[field] ?? 0);
+    assert.ok(Number.isSafeInteger(total) && total >= 0, 'Invalid service cost: ' + field);
+    assert.equal(jobs.reduce((sum, job) => {
+      const value = jobCost(job, field); assert.ok(Number.isSafeInteger(value) && value >= 0); return sum + value;
+    }, 0), total, 'Every service cost needs its completed physical job: ' + field);
+    return [field, total];
+  }));
+  const claimed = new Map(), sdkJobs = [];
+  for (const row of ends) {
     if (!row.request_metrics) {
       assert.ok(row.operation.startsWith('local-') || ['library-selection', 'candidates'].includes(row.operation), 'Every remote-capable operation needs actual SDK metrics');
-      return [];
+      continue;
     }
-    return [row.request_metrics];
-  });
-  const sum = field => metrics.reduce((total, value) => {
-    assert.ok(Number.isFinite(value[field]) && value[field] >= 0, 'Missing actual metric: ' + field);
-    return total + value[field];
-  }, 0);
-  const requests = Object.fromEntries(['notion_metadata', 'notion_body', 'notion_write', 'provider'].map(kind => [kind,
-    metrics.reduce((total, value) => { assert.ok(Number.isSafeInteger(value.requests?.[kind]) && value.requests[kind] >= 0); return total + value.requests[kind]; }, 0)]));
-  const observed = source.filter(row => row.phase === phase);
-  const total = sum('total_requests'); assert.equal(total, observed.length, 'All foreground and background HTTP must be attributed');
-  assert.equal(Object.values(requests).reduce((a, b) => a + b, 0), total);
-  for (const value of metrics) {
-    assert.equal(value.trace_enabled, true); assert.equal(value.trace_dropped, 0);
-    assert.equal(value.trace.filter(row => row.event === 'attempt').length, value.total_requests);
+    const metrics = row.request_metrics;
+    assert.equal(metrics.trace_enabled, true); assert.equal(metrics.trace_dropped, 0);
+    assert.equal(metrics.trace.filter(item => item.event === 'attempt').length, metrics.total_requests);
+    if (metrics.total_requests === 0) continue;
+    const method = { list: 'listCatalog', consume: 'consume' }[row.operation];
+    assert.ok(method, 'An observed remote operation needs an explicit service method binding');
+    const matches = jobs.filter(job => job.method === method && fields.every(field => jobCost(job, field) === metrics[field]));
+    assert.equal(matches.length, 1, 'Each foreground metric must bind one actual service job');
+    const job = matches[0], previous = claimed.get(job.id);
+    if (previous) assert.deepEqual(metrics, previous, 'Shared client metrics must describe the same physical work');
+    else claimed.set(job.id, metrics);
+    sdkJobs.push({ sdk_id: row.id, service_job_id: job.id, operation: row.operation });
   }
+  const metrics = [...claimed.values()];
+  const sum = field => metrics.reduce((total, value) => {
+    assert.ok(Number.isFinite(value[field]) && value[field] >= 0, 'Missing actual metric: ' + field); return total + value[field];
+  }, 0);
+  const observed = source.filter(row => row.phase === phase);
+  assert.equal(totals.total_requests, observed.length, 'All foreground and background HTTP must be attributed');
+  assert.ok(observed.every(row => row.terminal === 'finished' && row.request_bytes_complete === true && row.response_bytes_complete === true),
+    'Every costed request must retain complete physical bytes');
+  assert.equal(totals.request_bytes, observed.reduce((sum, row) => sum + row.request_bytes, 0));
+  assert.equal(totals.response_bytes, observed.reduce((sum, row) => sum + row.decoded_response_bytes, 0));
+  assert.equal(totals.unknown_request_bytes, 0); assert.equal(totals.unknown_response_bytes, 0);
+  const requests = { notion_metadata: 0, notion_body: 0, notion_write: 0, provider: 0 };
+  for (const row of observed) {
+    assert.ok(row.method === 'GET' || row.method === 'POST' && /\/(?:query|queries)$/.test(row.path));
+    requests[row.method === 'GET' && /^\/v1\/(?:pages\/[^/]+\/markdown|blocks\/)/.test(row.path) ? 'notion_body' : 'notion_metadata']++;
+  }
+  const foregroundRequests = Object.fromEntries(Object.keys(requests).map(kind => [kind, metrics.reduce((total, value) => {
+    assert.ok(Number.isSafeInteger(value.requests?.[kind]) && value.requests[kind] >= 0); return total + value.requests[kind];
+  }, 0)]));
+  assert.equal(Object.values(foregroundRequests).reduce((a, b) => a + b, 0), sum('total_requests'));
+  const backgroundJobs = jobs.filter(job => !claimed.has(job.id) && job.requests > 0);
+  assert.ok(backgroundJobs.every(job => ['catalog', 'default-install'].includes(job.method)), 'An unclaimed foreground service job cannot be labelled background');
+  const background = Object.fromEntries(fields.map(field => [field, backgroundJobs.reduce((sum, job) => sum + jobCost(job, field), 0)]));
+  for (const field of fields) assert.equal(sum(field) + background[field], totals[field], 'Foreground and background partition must cover service costs: ' + field);
+  for (const kind of Object.keys(requests)) assert.ok(foregroundRequests[kind] <= requests[kind]);
   return { phase, pid, elapsed_ms: elapsedMs, max_age_ms: maxAgeMs, sample_count: 1,
     content: originals.map(text => ({ bytes: Buffer.byteLength(text), sha256: hash(text) })),
-    total_requests: total, requests, markdown_requests: observed.filter(row => /\/markdown$/.test(row.path)).length,
-    request_bytes: sum('request_bytes'), response_bytes: sum('response_bytes'),
-    unknown_request_bytes: sum('unknown_request_bytes'), unknown_response_bytes: sum('unknown_response_bytes'),
-    retry_wait_ms: sum('retry_wait_ms') };
+    ...totals, requests, markdown_requests: observed.filter(row => /\/markdown$/.test(row.path)).length,
+    foreground: { ...Object.fromEntries(fields.map(field => [field, sum(field)])), requests: foregroundRequests, retry_wait_ms: sum('retry_wait_ms'), sdk_jobs: sdkJobs },
+    background: { ...background, jobs: backgroundJobs.map(row => ({ id: row.id, method: row.method })) },
+    service: { pid: service.after.pid, run_id: service.after.run_id } };
 }
 
 async function runScenario(name, info, out) {
@@ -410,13 +456,31 @@ async function runScenario(name, info, out) {
     const a1 = sourceText(service.notion, owners.a), b1 = sourceText(service.notion, owners.b), c1 = sourceText(service.notion, owners.c);
     let records;
     if (metadataRevalidation) {
-      const receipt = { version: 1, fixture_sha256: hash(JSON.stringify(sample)), owners: [owners.a, owners.b],
+      const costSdk = await import(pathToFileURL(join(info.packageRoot, 'dist/ntn-skills-sdk.mjs')).href);
+      let previousService = null;
+      const serviceCosts = async phase => {
+        const deadline = Date.now() + 15000;
+        while (Date.now() < deadline) {
+          const after = await costSdk.serviceStatus({ env: serviceEnv });
+          assert.equal(after.pid, consumer.pid);
+          if (after.active === 0 && after.results.every(row => row.state !== 'running')
+            && service.requests.every(row => row.closed_monotonic_ns !== null)) {
+            const observation = { before: previousService?.run_id === after.run_id ? previousService : null, after };
+            await save(join(base, phase + '-consumer-costs.json'), observation);
+            previousService = after; return observation;
+          }
+          await delay(25);
+        }
+        throw new Error('Service cost observation did not settle before its deadline');
+      };
+      const receipt = { version: 2, fixture_sha256: hash(JSON.stringify(sample)), owners: [owners.a, owners.b],
         full_body_max_age_ms: nativeBodyMaxAgeMs, processes: [], costs: [], states: {}, proofs: {} };
       const readPhase = async (phase, maxAgeMs) => {
         const empty = await snapshot(phase + '-empty-session');
         assert.equal(empty.branch.some(entry => entry.customType === 'context-broker-selected-graph'), false);
         const pid = rpc.lifecycle[0].pid;
-        receipt.processes.push({ phase, pid, session_file: empty.session_file, max_age_ms: maxAgeMs });
+        receipt.processes.push({ phase, pid, session_file: empty.session_file, max_age_ms: maxAgeMs,
+          service_pid: consumer.pid, service_run_id: consumer.status.run_id });
         await step(phase + ': a fresh Pi dollar submission reads the complete root and Requires', async () => {
           receipt.proofs[phase] = checkSources(await ordinary('$current-demo Apply this Skill to the new task.'), [a1, b1], [c1]);
         });
@@ -424,8 +488,8 @@ async function runScenario(name, info, out) {
         await save(join(base, phase + '-rpc.json'), rpc.frames);
         await save(join(base, phase + '-rpc-lifecycle.json'), rpc.lifecycle);
         const events = await rows(join(base, 'sdk.jsonl'));
-        receipt.costs.push(phaseCost(events, service.requests, pid, phase, steps.at(-1).elapsed_ms, [a1, b1], maxAgeMs));
-        receipt.states[phase] = await nativeBodyEvidence(env.NTN_SKILLS_HOME, source.library, receipt.owners);
+        receipt.costs.push(phaseCost(events, service.requests, pid, phase, steps.at(-1).elapsed_ms, [a1, b1], maxAgeMs, await serviceCosts(phase)));
+        receipt.states[phase] = await nativeBodyEvidence(env.NTN_SKILLS_HOME, env.NTN_SKILLS_CACHE_HOME, source.library, receipt.owners);
         await save(join(base, 'smart-revalidate.json'), receipt);
       };
       await readPhase('cold', 300000);
@@ -442,11 +506,11 @@ async function runScenario(name, info, out) {
       assert.equal(receipt.costs.at(-1).markdown_requests, 0);
       assert.deepEqual(bodyTimes(receipt.states.metadata), bodyTimes(receipt.states.cold), 'Metadata success must retain original body-proof times');
       await consumer.close();
-      receipt.aging = await ageOwnedNativeBodyEvidence(env.NTN_SKILLS_HOME, source.library, receipt.owners);
+      receipt.aging = await ageOwnedNativeBodyEvidence(env.NTN_SKILLS_HOME, env.NTN_SKILLS_CACHE_HOME, source.library, receipt.owners);
+      service.setPhase('body-expiry');
       consumer = await service.startConsumer(serviceEnv, { entrypoint: join(info.packageRoot, 'dist/ntn-skills.mjs') });
       await save(join(base, 'smart-revalidate.json'), receipt);
       await delay(1100);
-      service.setPhase('body-expiry');
       rpc = await startRpc({ host: info.host, args, cwd: base, env, timeoutMs: 120000 });
       await readPhase('body-expiry', 1000);
       assert.ok(receipt.costs.at(-1).markdown_requests > 0, 'Expired independent body evidence must cause actual Markdown acquisition');
@@ -483,6 +547,12 @@ async function runScenario(name, info, out) {
       });
     } else if (name === 'http-smart-current') {
       const processes = [], selected = {}, proofs = {};
+      const changes = [], controls = {};
+      const recordChange = phase => {
+        const page = structuredClone(service.notion.skills.find(row => row.id === owners.b));
+        changes.push({ phase, monotonic_ns: process.hrtime.bigint().toString(), page,
+          body: service.notion.bodies[owners.b], sha256: hash(sourceText(service.notion, owners.b)) });
+      };
       const rememberProcess = async label => {
         const empty = await snapshot(label + '-empty-session');
         assert.equal(empty.branch.some(entry => entry.customType === 'context-broker-selected-graph'), false);
@@ -500,12 +570,13 @@ async function runScenario(name, info, out) {
       });
       await finishProcess('cold');
       replaceBody(service, owners.b, '# Required changed\n\nB replacement version 2.\n', 2);
-      const b2 = sourceText(service.notion, owners.b);
+      const cancelledBody = sourceText(service.notion, owners.b);
+      recordChange('dirty-cancel');
       service.setPhase('dirty-cancel');
       rpc = await startRpc({ host: info.host, args, cwd: base, env, timeoutMs: 120000 });
       await rememberProcess('cancelled');
       await step('a new Pi observes Required-only change before the five-minute body TTL', async () => {
-        await list(); checkSources(wire.at(-1).body, [], [a1, b1, b2, c1]);
+        await list(); checkSources(wire.at(-1).body, [], [a1, b1, cancelledBody, c1]);
       });
       await step('cancel changed Required acquisition without delivering old current', async () => {
         const before = wire.length;
@@ -517,29 +588,41 @@ async function runScenario(name, info, out) {
           const first = await Promise.race([held.reached.then(() => ({ reached: true })), pending,
             new Promise((_, reject) => { timer = setTimeout(() => reject(new Error('Changed Required acquisition exceeded its bounded observation window')), 30000); })]);
           if (!first.reached) {
-            if (first.body) checkSources(first.body, [a1, b2], [b1]);
+            if (first.body) checkSources(first.body, [a1, cancelledBody], [b1]);
             assert.fail('Known Required change did not reach current body acquisition: ' + (first.error ?? 'old current was admitted'));
           }
-          await rpc.command('abort'); held.release(); await pending;
+          await rpc.command('abort'); held.release();
+          clearTimeout(timer);
+          const completed = await Promise.race([Promise.all([pending, held.closed]), new Promise((_, reject) => {
+            timer = setTimeout(() => reject(new Error('Released Required acquisition did not settle')), 15000);
+          })]);
+          controls.cancelled = completed[1]; assert.ok(controls.cancelled);
           assert.equal(wire.length, before, 'Cancelled current preparation reached the provider');
         } finally { clearTimeout(timer); held.release(); }
         selected.cancelled = await show(); assert.equal(selected.cancelled.nodes.length, 0);
-        proofs.cancelled = checkSources(await ordinary('Continue independent work after cancelling the Skill load.'), [], [a1, b1, b2, c1]);
+        proofs.cancelled = checkSources(await ordinary('Continue independent work after cancelling the Skill load.'), [], [a1, b1, cancelledBody, c1]);
       });
       await finishProcess('cancelled');
+      // Cancellation rejects this session's admission. The independent service
+      // may retain completed bytes, so the retry deliberately observes a new version.
+      replaceBody(service, owners.b, '# Required changed after cancellation\n\nB replacement version 3.\n', 3);
+      const b2 = sourceText(service.notion, owners.b); recordChange('dirty-recovery');
       service.setPhase('dirty-recovery');
       rpc = await startRpc({ host: info.host, args, cwd: base, env, timeoutMs: 120000 });
       await rememberProcess('recovered');
       await list();
       await step('another new Pi retries 429 and admits the complete changed closure', async () => {
         const rejected = service.rejectNext({ method: 'GET', path: '/v1/pages/' + owners.b + '/markdown', status: 429, retryAfterSeconds: 0.01 });
-        proofs.recovered = checkSources(await ordinary('$current-demo Apply this Skill after the interrupted acquisition.'), [a1, b2], [b1, c1]);
-        await rejected.closed;
+        proofs.recovered = checkSources(await ordinary('$current-demo Apply this Skill after the interrupted acquisition.'), [a1, b2], [b1, cancelledBody, c1]);
+        let timer; try { controls.retry = await Promise.race([rejected.closed, new Promise((_, reject) => {
+          timer = setTimeout(() => reject(new Error('Current recovery did not reach the controlled 429 response')), 15000);
+        })]); } finally { clearTimeout(timer); }
+        assert.ok(controls.retry);
         selected.recovered = await show(); assert.equal(selected.recovered.nodes.length, 2);
       });
       service.setPhase('pin-stable');
       replaceBody(service, owners.a, '# Root changed\n\nA replacement version 3.\n', 3);
-      replaceBody(service, owners.b, '# Required changed again\n\nB replacement version 3.\n', 3);
+      replaceBody(service, owners.b, '# Required changed again\n\nB replacement version 4.\n', 4);
       property(service.notion.skills.find(row => row.id === owners.a), 'requires').relation = [{ id: owners.c }];
       property(service.notion.skills.find(row => row.id === owners.c), 'requires').relation = [];
       const a3 = sourceText(service.notion, owners.a), b3 = sourceText(service.notion, owners.b);
@@ -558,7 +641,11 @@ async function runScenario(name, info, out) {
         selected.replacement = await show(); assert.equal(selected.replacement.nodes.length, 2);
         assert.deepEqual(selected.replacement.nodes.map(node => node.name).sort(), ['Current acceptance C', 'Current demo']);
       });
-      await save(join(base, 'smart-current.json'), { version: 1, max_age_ms: 300000, processes, proofs, selected, owners });
+      const sdk = await import(pathToFileURL(join(info.packageRoot, 'dist/ntn-skills-sdk.mjs')).href);
+      const serviceCosts = await sdk.serviceStatus({ env: serviceEnv });
+      assert.equal(serviceCosts.active, 0); assert.equal(serviceCosts.pid, consumer.pid);
+      await save(join(base, 'smart-current.json'), { version: 2, max_age_ms: 300000, processes, proofs, selected, owners,
+        changes, controls, service: serviceCosts });
     } else if (name === 'local-distribution') {
       const sdk = await import(pathToFileURL(join(info.packageRoot, 'dist/ntn-skills-sdk.mjs')).href);
       const localOptions = { env: serviceEnv, library: source.library };
@@ -692,10 +779,13 @@ async function runScenario(name, info, out) {
   } catch (error) { failure = error; throw error; }
   finally {
     if (rpc) { if (!rpc.lifecycle.some(row => row.event === 'close')) await rpc.stop().catch(error => { failure ??= error; }); await save(join(base, 'rpc.json'), rpc.frames); await save(join(base, 'rpc-lifecycle.json'), rpc.lifecycle); }
-    await provider.close(); await service.close();
+    const cleanup = await Promise.allSettled([provider.close(), service.close()]);
+    const cleanupError = cleanup.find(result => result.status === 'rejected')?.reason;
+    failure ??= cleanupError;
     await save(join(base, 'wire-source-assertions.json'), wireAssertions);
     await save(join(base, 'provider-index.json'), wire.map(({ file, sha256, record }) => ({ file, sha256, ...record })));
     await save(join(base, 'scenario.json'), { name, status: failure ? 'failed' : 'passed', steps, ...(failure ? { error: failure.message, stack: failure.stack } : {}) });
+    if (cleanupError) throw failure;
   }
 }
 
@@ -703,7 +793,7 @@ async function verifySmartRevalidation(base, source, events, proofs, steps) {
   const receipt = JSON.parse(await readFile(join(base, 'smart-revalidate.json'), 'utf8'));
   const facts = JSON.parse(await readFile(join(base, 'source-facts.json'), 'utf8'));
   const phases = ['cold', 'full-warm', 'metadata', 'body-expiry'], policies = [300000, 300000, 1000, 1000];
-  assert.equal(receipt.version, 1); assert.equal(receipt.full_body_max_age_ms, nativeBodyMaxAgeMs);
+  assert.equal(receipt.version, 2); assert.equal(receipt.full_body_max_age_ms, nativeBodyMaxAgeMs);
   assert.match(receipt.fixture_sha256, /^[a-f0-9]{64}$/);
   assert.equal(receipt.fixture_sha256, hash(JSON.stringify(facts)));
   assert.deepEqual(receipt.owners, [facts.root_page_id, property(facts.notion.skills.find(row => row.id === facts.root_page_id), 'requires').relation[0].id]);
@@ -720,7 +810,7 @@ async function verifySmartRevalidation(base, source, events, proofs, steps) {
   assert.equal(metadataConfig.sources[0].activation.maxAge, '1s'); assert.equal(metadataConfig.sources[0].discovery.maxAge, '1s');
   assert.deepEqual(metadataConfig.sources[0], { ...launch.source, activation: { maxAge: '1s' }, discovery: { maxAge: '1s' } });
   assert.deepEqual(proofs[0].present.map(row => row.sha256), receipt.owners.map(owner => hash(sourceText(facts.notion, owner))));
-  let previousClose;
+  let previousClose, previousService;
   const prepared = [];
   for (const [index, phase] of phases.entries()) {
     const process = receipt.processes[index], cost = receipt.costs[index];
@@ -738,7 +828,14 @@ async function verifySmartRevalidation(base, source, events, proofs, steps) {
     const step = steps.find(row => row.label.startsWith(phase + ':')); assert.ok(step);
     assert.ok(Number.isFinite(step.elapsed_ms) && step.elapsed_ms > 0);
     assert.ok(step.elapsed_ms <= Number(BigInt(lifecycle.at(-1).monotonicNs) - BigInt(lifecycle[0].monotonicNs)) / 1e6);
-    assert.deepEqual(cost, phaseCost(events, source, process.pid, phase, step.elapsed_ms, matching[0].present.map(row => row.text), policies[index]));
+    const service = JSON.parse(await readFile(join(base, phase + '-consumer-costs.json'), 'utf8'));
+    assert.equal(service.after.pid, process.service_pid); assert.equal(service.after.run_id, process.service_run_id);
+    if (index === 0 || phase === 'body-expiry') {
+      assert.equal(service.before, null);
+      if (previousService) { assert.notEqual(service.after.pid, previousService.pid); assert.notEqual(service.after.run_id, previousService.run_id); }
+    } else assert.deepEqual(service.before, previousService, 'Service phase costs must continue from the preceding actual observation');
+    previousService = service.after;
+    assert.deepEqual(cost, phaseCost(events, source, process.pid, phase, step.elapsed_ms, matching[0].present.map(row => row.text), policies[index], service));
     const consumed = events.filter(row => row.kind === 'context-broker.notion-sdk-result' && row.operation === 'consume' && row.observer_pid === process.pid);
     assert.equal(consumed.length, 1); assert.equal(consumed[0].value.status, 'ready');
     const nodes = consumed[0].value.preparation.nodes.filter(node => node.state === 'prepared').sort((a, b) => a.id.localeCompare(b.id));
@@ -847,7 +944,7 @@ export async function verifyEvidence(directory) {
     if (entry.name === 'http-smart-current') {
       const receipt = JSON.parse(await readFile(join(base, 'smart-current.json'), 'utf8'));
       const launch = JSON.parse(await readFile(join(base, 'launch.json'), 'utf8'));
-      assert.equal(receipt.version, 1); assert.equal(receipt.max_age_ms, 300000);
+      assert.equal(receipt.version, 2); assert.equal(receipt.max_age_ms, 300000);
       assert.equal(launch.source.activation.maxAge, '5m'); assert.equal(launch.source.discovery.maxAge, '0');
       assert.deepEqual(receipt.processes.map(process => process.label), ['cold', 'cancelled', 'recovered', 'replacement']);
       assert.equal(new Set(receipt.processes.map(process => process.pid)).size, 4);
@@ -880,6 +977,37 @@ export async function verifyEvidence(directory) {
       assert.ok(cold.present.some(body => recovered.absent.some(retired => retired.sha256 === body.sha256)));
       assert.ok(pinned.present.every(body => replacement.absent.some(retired => retired.sha256 === body.sha256)));
       const bodyPath = '/v1/pages/' + receipt.owners.b + '/markdown';
+      assert.deepEqual(receipt.changes.map(change => change.phase), ['dirty-cancel', 'dirty-recovery']);
+      const [cancelledVersion, recoveredVersion] = receipt.changes;
+      for (const change of receipt.changes) {
+        assert.equal(change.page.id, receipt.owners.b);
+        const content = JSON.parse(property(change.page, 'content').rich_text.map(value => value.plain_text).join(''));
+        assert.equal(hash(content.frontmatter + change.body), change.sha256);
+      }
+      assert.notEqual(cancelledVersion.sha256, recoveredVersion.sha256, 'Retry must explicitly observe a newer Required body');
+      assert.ok(Date.parse(recoveredVersion.page.last_edited_time) > Date.parse(cancelledVersion.page.last_edited_time));
+      assert.ok(BigInt(recoveredVersion.monotonic_ns) > BigInt(cancelledVersion.monotonic_ns));
+      assert.ok(cancelled.absent.some(body => body.sha256 === cancelledVersion.sha256));
+      assert.ok(recovered.absent.some(body => body.sha256 === cancelledVersion.sha256));
+      assert.ok(recovered.present.some(body => body.sha256 === recoveredVersion.sha256));
+      for (const [key, phase, status] of [['cancelled', 'dirty-cancel', 200], ['retry', 'dirty-recovery', 429]]) {
+        const control = receipt.controls[key];
+        assert.equal(control.phase, phase); assert.equal(control.status, status); assert.equal(control.path, bodyPath);
+        const request = source.filter(row => row.sequence === control.sequence); assert.equal(request.length, 1);
+        assert.deepEqual(request[0], control, 'Controls must retain the actual closed HTTP request');
+      }
+      assert.ok(Number.isSafeInteger(receipt.service.pid) && receipt.service.pid > 0);
+      assert.equal(receipt.service.active, 0); assert.ok(Array.isArray(receipt.service.results));
+      assert.equal(receipt.service.totals.unknown_metrics, 0);
+      assert.ok(receipt.service.results.every(job => job.state === 'complete' && job.unknown_metrics === 0));
+      for (const [total, jobField, physical] of [['total_requests', 'requests', () => 1],
+        ['request_bytes', 'request_bytes', row => row.request_bytes],
+        ['response_bytes', 'response_bytes', row => row.decoded_response_bytes]]) {
+        assert.equal(receipt.service.totals[total], receipt.service.results.reduce((sum, job) => sum + job[jobField], 0));
+        assert.equal(receipt.service.totals[total], source.reduce((sum, row) => sum + physical(row), 0), 'Current selection must account for all foreground and background ' + total);
+      }
+      assert.ok(source.every(row => row.closed_monotonic_ns && row.terminal === 'finished'
+        && row.request_bytes_complete && row.response_bytes_complete));
       const interrupted = source.filter(row => row.phase === 'dirty-cancel' && row.path === bodyPath);
       assert.ok(interrupted.length > 0, 'Known dirty Required must attempt current acquisition');
       const retried = source.filter(row => row.phase === 'dirty-recovery' && row.path === bodyPath);

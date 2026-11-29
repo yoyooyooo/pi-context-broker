@@ -6,8 +6,8 @@
 
 ## 新进程复用
 
-修改缓存、变化证据、TTL、库选择、启动或 SDK 调用次序、会话复用时，必须运行下面四个实际 Pi 场景。
-使用同一配对的独立安装包、current HTTP fixture、源码 HTTP helper 和实际 Pi entry；输出目录必须是本轮未占用的自有路径。
+下面四个场景验证明确的非 Default 消费，夹具将所有 Default=false；按缓存、证据、TTL、库选择或会话复用的实际影响选择，不把它们当作 Default 启动与本地 V 的证明。Default 分发与独立输入接纳沿 [local-distribution](local-distribution.md) 执行同名场景。
+使用同一配对的独立安装包、current HTTP fixture、独立服务、源码 HTTP helper 和实际 Pi entry；输出目录必须是本轮未占用的自有路径。
 
 ```sh
 node scripts/notion-sdk-pi.mjs run --package /absolute/selected/broker \
@@ -46,7 +46,8 @@ node scripts/notion-sdk-pi.mjs evidence --evidence /absolute/owned/smart-current
 | `http-smart-revalidate` | 同一 fixture 的四个独立 PID：正 5 分钟冷读与全暖读，随后正 1 秒元信息复核，再以相同正 1 秒策略复验已到独立期限的正文。全暖总 HTTP 为 0；metadata 的 Skill Markdown 为 0；正文到期必须实际下载并更新 body proof。四段保留相同完整 root + Requires 的 snapshot/hash、实际时延、全部 HTTP、请求/响应字节及未知字节计数。 |
 | `http-smart-current` | 四个独立 PID/session：Required 单独变更后取消；下一进程经历 429 后取得新完整闭包；后到 current 变更保持已接纳 pin；新会话采用替换后的 Requires 全集。旧 current 不能在失败时进入 provider。 |
 
-全部场景从第一个 Pi 的真实冷读取建立缓存，不预植快照或资格；后续 Pi 不继承已选会话。
+表内零 HTTP 断言以该服务窗口没有 Default 或其他后台工作为前提；仍保存完整服务请求账本，不能把客户端计数代替总量。普通生产服务的后台观察、安装、恢复与显式请求分别计入。
+全部显式消费场景从第一个 Pi 的真实冷读取建立缓存，不预植制品或资格；后续 Pi 不继承已选会话。
 各次读取都经实际 Pi RPC 提交 `$current-demo`，保留原始 prompt、session 和 provider 请求；不能用 SDK 直接调用代替这条 `$` 消费路径。
 两个 warm 场景核对根与 Requires 都来自 `local_cache`，原 snapshot、完整正文和 `validated_at` 不变，完整闭包进入实际 provider 请求。
 metadata 复核可更新证据时间，不更新独立 `body_verified_at`；一次 unchanged 或根页面时间不能替代 Files、Contributions、Requires 全集和最终全图读集准入。
@@ -69,7 +70,7 @@ SDK/core 拥有持久 current evidence、远端 metadata、当前资格与固定
 
 fork/branch/resume 只恢复当前分支合法绑定。新实例须为完整固定根与 Requires reserve/commit 引用，即使历史全文证明有效也不能省略；只有匹配该 reservation 的成功提交才算接纳。取消、会话切换或迟到结果不得提交旧候选，固定文件缺失不能改选 latest。压缩后若只剩标记/摘要，不能视为全文仍在。新选择要在完整 acquisition 后替换。标量/批量资源固定同一 scope、owner 和 snapshot；精确路径和字节 hash 每次消费保持验证。
 
-`STATE_CUTOVER_REQUIRED` 透传原错误码，并提示新的 `NTN_SKILLS_HOME`；旧 sync/upstream config另用新的 `NTN_SKILLS_CONFIG_HOME`。state.sqlite 不在 cacheDir，换 cache目录不能完成断代。不删除用户旧状态来制造成功。
+`STATE_CUTOVER_REQUIRED` 透传原错误码。自有全空 fixture 可以声明新的隔离根；生产切换须先一次性保全作者 bytes、有效固定引用和原未结管理意图，验证转换后再退役旧 Store/schema/入口。state.sqlite 不在 cacheDir，换缓存目录或丢弃原状态不能完成断代；转换完成后删除转换器，不保留兼容 reader。
 
 ## 实际层级
 

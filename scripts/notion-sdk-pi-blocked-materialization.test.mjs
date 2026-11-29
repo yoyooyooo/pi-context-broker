@@ -45,9 +45,15 @@ test('blocked proof uses an authored patch without changing the original Git byt
   assert.equal(value.original.sample.notion.sources[0].properties.Options.rich_text[0].plain_text, '{}');
   assert.equal(value.facts.blocked_member.patched.bytes, value.facts.blocked_member.original.bytes + 2);
   assert.deepEqual(assertBlockedMaterialization(value), { candidate: candidate(value), sdk_operations: 1,
-    manager_spawns: 0, consume_operations: 0, semantic_writes: 0, projection_writes: 0 });
+    child_starts: 0, process_identity_reads: 0, manager_spawns: 0, consume_operations: 0, semantic_writes: 0, projection_writes: 0 });
 });
 const append = (value, row) => value.events.splice(4, 0, { ...row, observer_pid: 123, observer_monotonic_ns: '7' });
+test('blocked proof retains exact current Pi process checks without admitting a remote worker', () => {
+  const value = proof();
+  append(value, { kind: 'child_process', api: 'spawnSync', command: '/bin/ps', args: ['-p', '123', '-o', 'lstart='] });
+  const result = assertBlockedMaterialization(value);
+  assert.equal(result.child_starts, 1); assert.equal(result.process_identity_reads, 1); assert.equal(result.manager_spawns, 0);
+});
 for (const [label, corrupt] of [
   ['old false-positive candidate', value => { candidate(value).readiness = 'materializable'; }],
   ['missing capability reason', value => { delete candidate(value).reason; }],
@@ -57,6 +63,9 @@ for (const [label, corrupt] of [
   ['missing SDK completion', value => { value.events.splice(3, 1); }],
   ['actual manager spawn', value => append(value, { kind: 'manager_transport', event: 'spawn', child_pid: 456 })],
   ['alternate child dispatch', value => append(value, { kind: 'child_process', command: 'node' })],
+  ['Pi-owned Git acquisition', value => append(value, { kind: 'child_process', command: 'git' })],
+  ['foreign process inspection', value => append(value, { kind: 'child_process', api: 'spawnSync', command: '/bin/ps', args: ['-p', '456', '-o', 'lstart='] })],
+  ['different ps operation', value => append(value, { kind: 'child_process', api: 'spawnSync', command: '/bin/ps', args: ['-p', '123', '-o', 'command='] })],
   ['ordinary consume', value => append(value, { kind: 'context-broker.notion-sdk-result', operation: 'consume' })],
   ['write with hidden marker', value => { value.source[0] = { method: 'PATCH', path: '/v1/pages/owner', semantic_write: false }; }],
   ['changed remote facts', value => { value.after.skills.push({ id: 'new-owner' }); }],

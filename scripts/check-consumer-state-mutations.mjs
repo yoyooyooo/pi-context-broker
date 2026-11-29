@@ -612,8 +612,8 @@ const cases = [
   {
     "name": "explicit-catalog-qualification",
     "file": "src/host-skills.ts",
-    "old": "if (isolated) for (const record of matches) observations.observe(record, listObservation);",
-    "replacement": "void listObservation;",
+    "old": "if (isolated) acceptExplicitDiscovery({ ...isolated, records: matches }, ctx, qualification);",
+    "replacement": "void qualification;",
     "test": "host-prepare.test.ts",
     "pattern": "F1: explicit successful metadata refresh supersedes an older disabled observation without replacing local V",
     "properties": [
@@ -623,13 +623,49 @@ const cases = [
   {
     "name": "explicit-catalog-original-ticket",
     "file": "src/host-skills.ts",
-    "old": "if (isolated) for (const record of matches) observations.observe(record, listObservation);",
-    "replacement": "if (isolated) for (const record of matches) observations.observe(record, observations.begin(readSignal));",
+    "old": "if (isolated) acceptExplicitDiscovery({ ...isolated, records: matches }, ctx, qualification);",
+    "replacement": "if (isolated) acceptExplicitDiscovery({ ...isolated, records: matches }, ctx, { ...qualification, ticket: observations.begin(readSignal) });",
     "test": "host-prepare.test.ts",
     "pattern": "an older explicit catalog reply cannot clear a newer read refusal or replace local V",
     "properties": [
       "NewerEvidenceSurvives",
       "NoRetiredPublication"
+    ]
+  },
+  {
+    "name": "cold-explicit-scope-handoff",
+    "file": "src/host-skills.ts",
+    "old": "explicitScopes.set(captured.input, qualified);",
+    "replacement": "void qualified;",
+    "test": "source-materialization-service.test.ts",
+    "pattern": "cold first (explicit dollar discovery|exact)",
+    "properties": [],
+    "concrete_obligations": [
+      "The first explicit dollar/read/use operation may establish its exact configured source/Library/credential scope after local startup could not know that scope. The original RPC ticket and current input receipt own this handoff; it neither publishes V nor bypasses root/Requires proof. Unknown startup scope is outside the finite observation models."
+    ]
+  },
+  {
+    "name": "cold-explicit-valid-evidence",
+    "file": "src/host-skills.ts",
+    "old": "if (!observations.observe(record, captured.ticket)) continue;",
+    "replacement": "observations.observe(record, captured.ticket);",
+    "test": "source-materialization-service.test.ts",
+    "pattern": "cold explicit discovery cannot qualify a startup scope miss using",
+    "properties": [],
+    "concrete_obligations": [
+      "A successful service RPC can return valid cached metadata without remote HTTP; its original freshness and current observation ordering still must be accepted. Expired cached or offline evidence cannot establish a previously unknown local scope."
+    ]
+  },
+  {
+    "name": "cold-explicit-scope-not-permission",
+    "file": "src/host-skills.ts",
+    "old": "unavailable?.code === \"CACHE_SCOPE_UNAVAILABLE\" && failures === sourceFailures && input",
+    "replacement": "unavailable !== undefined && failures === sourceFailures && input",
+    "test": "source-materialization-service.test.ts",
+    "pattern": "cold successful discovery cannot bypass an existing",
+    "properties": [],
+    "concrete_obligations": [
+      "A newly observed configured scope only resolves CACHE_SCOPE_UNAVAILABLE for that input. Existing AUTH_REQUIRED or ACCESS_DENIED source refusals remain blocking; a metadata reply is not a general permission override."
     ]
   }
 ];

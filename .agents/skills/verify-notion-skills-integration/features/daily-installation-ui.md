@@ -2,9 +2,11 @@
 
 普通多机更新沿 [next 交付合同](../../../../docs/next-worktree-delivery.md) 使用同一配对归档和各机独立安装，核对普通入口与新 Pi 进程。下文 `plan/run/aggregate` 保留 AH-1197/AH-637/AH-1198 的历史 worktree 专项；它要求真实 next checkout，不应把独立安装目录伪装成 worktree。`scripts/verify-pi-daily-candidate.mjs` 是导入的实现模块，没有独立 CLI。真实表切换后，先核对有效 Pi 配置实际加载的安装，不能把工作树或独立临时包成功称为日用成功。
 
+普通入口验收必须执行实际 PATH launcher 与正常 shebang，不把它替换成显式 Node。实际 Pi 可与 launcher 同 PID，也可经过保留进程的 Volta／shell 包装；后一种情况用现有 OS PID、PPID、启动时间双采样证明完整归属链，再以实际 Pi PID 归因 SDK 与 HTTP。wrapper 文本包含包路径不构成身份证明。
+
 ## 普通安装的跨会话缓存
 
-缓存、TTL、库选择、启动/SDK 次序或会话复用变化，先执行 [两个受控 Pi 场景](session-cache-recovery.md#新进程复用)，再对实际日用安装运行：
+明确的非 Default 缓存、TTL、库选择或会话复用变化，按实际影响选择 [受控 Pi 场景](session-cache-recovery.md#新进程复用)，再对实际日用安装运行。Default 分发与原生接纳另沿 [本地分发](local-distribution.md) 的 local-distribution 场景验证，不能由显式缓存场景代填：
 
 ```sh
 node scripts/verify-pi-daily-installation.mjs cache-plan --config /absolute/owned/current-cache.json
@@ -21,19 +23,22 @@ node scripts/verify-pi-daily-installation.mjs cache-run --config /absolute/owned
   "library": "REPLACE_WITH_CANONICAL_LIBRARY_ROOT_UUID",
   "query": "REPLACE_WITH_ONE_ACTUAL_SKILL_NAME",
   "evidenceRoot": "/absolute/owned/current-cache-result",
-  "expectedMaxAgeMs": 3600000
+  "expectedMaxAgeMs": 3600000,
+  "consumerService": {
+    "entry": "/absolute/ordinary/paired/ntn-skills/dist/ntn-skills.js"
+  }
 }
 ```
 
 可选 `pi` 为普通 `pi` 或其实际入口绝对路径，`cwd` 为日用工作目录绝对路径。
 `brokerRoot` 必须是正常 Pi 配置实际加载的独立安装包；本动作不要求历史 next worktree。
-保留正常 HOME、agentDir、配置和缓存，不清缓存或预植快照。`expectedMaxAgeMs` 校验实际正文策略，不改写策略；缓存已存在时，不把第一次读取称为冷读。
+保留正常 HOME、agentDir、配置和 Store，不清缓存或预植制品。`consumerService.entry` 是普通配对 CLI 的规范绝对路径；控制端观察同一 Store 的完整服务窗口，并在结束后恢复普通 supervisor。`expectedMaxAgeMs` 校验实际正文策略，不改写策略；已有内容不冒称冷读。
 
 D 进程先通过公开 find 和 doctor 诊断；A/B 使用两个独立 Pi 进程和空 session。
 A 是基线正文消费，允许如实计数的 Source HTTP；D 的目录诊断不等于正文预热。
 核 B 的 Skill 根与实际 Requires 来自 `local_cache`，consume HTTP 为 0，snapshot 和 `validated_at` 沿用 A，完整正文进入实际 provider 请求。
 分别记录目录、consume、其他 HTTP 和阶段时延；目录过期可刷新，Library 根结构 children 请求保留真实物理分类，不能隐去或改报成零正文请求。
-本动作不判断目录刷新是否必要；目录仍有效时总 HTTP 为 0、目录过期后只刷新目录的边界，由前述两个受控 Pi 场景证明。
+本动作不判断目录刷新是否必要。非 Default 受控场景在全部 Default=false、没有同期后台工作时验证暖窗口零请求；普通生产服务的启动、后台观察/安装、重试和恢复全部单列，不能把 warm consume HTTP 为 0 写成总成本为 0。物理 HTTP 只计一次，客户端 metrics 提供归因；服务未计量的 OAuth/MCP/Git wire 保留未知或用完整观测补齐。
 A/B 都通过实际 Pi RPC 提交 D 的公开 `find` 结果中的同一个 `$name@source`；别名、page、原始 prompt 和完整 provider 请求一并保留。这证明 `$` 消费路径，不代替菜单、按键或终端首帧的 PTY 验收。
 现场 Skill 的 Requires 数量按实际记录；无 Requires 的现场结果不覆盖闭包正例，该正例由受控场景执行。
 
@@ -165,7 +170,7 @@ node scripts/verify-pi-daily-installation.mjs candidate-run --config /absolute/c
 | plan/run | version:1；同一新 delivery:{id:UUID,startedAt:UTC_ISO}、预期 library 根 UUID；实际日用包注册、source 配置、配对 roots/archive/hash、embedded CLI/SDK 和 entry hash、自有 evidenceRoot。run 还核正常 PATH、expectedFindRecord 和适用的 namespace review；plan 只输出准备信息。 |
 | aggregate | version:1；同一 delivery、library、worktrees、cliRoot/brokerRoot；receipts.pro/mini 为两份本次日用 result.json 的绝对路径。重验真实 origin/next、当前构建、不同机器与完整 version:2 日用回执；单机、旧回执、候选、source-only 或缺项不通过。 |
 | candidate-plan | version:1；自然旅程使用 scope:notion-agent-workflow 及 scenarioFile/scenarioId/profile/bindingsFile；原项目预检 scope 保留其 turns/expectedBodies。输出 prepared_not_executed。 |
-| candidate-run --live | 自然旅程按 [工作流 Skill](../../verify-notion-agent-workflows/SKILL.md) 绑定实际 fixture、配对包、source/library、注册位置与 evidenceRoot；原项目预检按其现有包/归档/所有权输入。正式模型为 magpie/group/worker、thinkingLevel:high。 |
+| candidate-run --live | 自然旅程按 [工作流 Skill](../../verify-notion-agent-workflows/SKILL.md) 和 [当前候选配置](../../verify-notion-agent-workflows/references/running.md#当前候选配置) 绑定实际 fixture、独立配对包、明确的 verification 源码／远端／构建归档、source/library、注册位置与 evidenceRoot；原项目预检按其现有包/归档/所有权输入。正式模型为 magpie/group/worker、thinkingLevel:high。 |
 
 ## 准备历史 worktree 日用配置
 

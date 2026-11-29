@@ -32,6 +32,10 @@ verification/models/consumer-state/coverage.json 是当前模型的唯一 cases 
 
 显式查询派发前捕获 `ObservationTicket`，返回的精确 scope/record 与原验证时间经过同一 `consumer-observation.observe` 更新资格。不能在返回时创建新 ticket，让较早开始的请求清除较新的 read refusal。缓存返回不续证，取消或会话退休不发布；这些事实更新不替换 native V。`host-prepare.test.ts` 保留成功刷新撤销旧拒绝、迟到查询不能清除新拒绝、资格变化使旧 cursor 失效的回放。两个显式查询 mutations 分别删除资格交接和错误地重建 ticket，必须出现实际行为反例。
 
+冷启动的 `CACHE_SCOPE_UNAVAILABLE` 只说明本地尚未建立 credential 到 scope 的映射。首次 `$`、精确 `notion_use` 或 `read` 可以由自己的实际服务请求建立该输入的 scope 资格，不要求先手动列目录。`host-skills.captureExplicitDiscovery/acceptExplicitDiscovery` 在派发前绑定已有 InputReceipt、会话、metadata 代次、启用 Source 与已接纳 Library，返回后沿原 ticket 验证；临时资格只解开同输入、同 Source/Library/scope 的这一种本地缺失。AUTH/ACCESS 拒绝、既有 scope 冲突及每个正文/Requires 的消费门禁保持有效。它不清空全局失败、不替换 V，也不授予管理权限。
+
+成功的当前 SDK 请求可以返回未过期的 `local_cache`，且 HTTP 为 0；资格按 core freshness 合同接受，保留原 validatedAt，不强制制造网络请求。过期缓存、offline 结果以及没有这次实际请求、仅携带新时间戳的旧 record 不能建立上述临时资格。`source-materialization-service.test.ts` 的 cold first/cold explicit 回放及 `host-prepare.test.ts` 的 without a new explicit operation 反例覆盖首次输入、后续输入、迟到、权限与身份边界；三项 cold-explicit mutations 分别移除接力、跳过原证据准入、将 scope 缺失豁免扩大到权限拒绝。现有有限模型没有本地 credential 映射或 IPC 操作变量，这是与 FreshnessPublication、LibrarySession 相连的具体实现义务，不能称为新增有限状态穷尽证明。
+
 `FreshnessPublication.Receive` 仍对应异步获取完成后的同步证据准入；它不建模 SDK 请求、服务调度或 Promise 等待。`host-refresh.test.ts` 验证明确服务同步、固定选择与随后普通回合；`host-prepare.test.ts` 验证本地 V 和显式远端查询相互独立、不配合取消的 producer、有界等待及 session fence。`catalog-cache.test.ts` 检查精确来源强刷和 offline 策略，`catalog-menu.test.ts` 检查公开 age 随原始验证时刻前进、缺失观察不变成新验证。native CRUD 回执与 literal argv 由 `cli-write-invalidation.test.ts` 检查。保留全部原有限规则、负例和真实 guard mutations。
 
 ### 内容搜索的整份结果发布

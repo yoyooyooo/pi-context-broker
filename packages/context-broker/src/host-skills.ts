@@ -14,7 +14,7 @@ import { brokerToolResultDigest, continueWithoutBrokerPayload, withoutBrokerInst
 import type { AgentMessage, ConfigFile, ExtensionAPI, ExtensionContext, ImageContent, SkillRecord, DiscoveryResult, SourceConfig, SourceFailure, NotionListObservation, ProjectedSessionEntry, ToolCallEvent, ToolCallResult } from "./types";
 import type { HostCapabilities } from "./host-adapter";
 import { invocationText } from "./invocation-text";
-import type { PreparationAuthority } from "./preparation-authority";
+import { inputReceiptIsCurrent, type PreparationAuthority } from "./preparation-authority";
 import { hostCliScope } from "./host-command";
 import { notifyUnavailableReferences, renderUnavailableReferences } from "./unavailable-references";
 import { deduplicateSourceReads, deferredSourceEntries, nativeReadReceipt, notionReadStatusFooter, type NotionReadStatus, sourceDeliveryReceipt, sourceMessageText, contextSourceIdentities, inspectedResource, projectSelectedSourceMessages, withSessionSourceReceipts } from "./session-source-snapshot";
@@ -85,6 +85,7 @@ export type HostSkills = {
   selectedModelFiles(record: SkillRecord, ctx: ExtensionContext): PreparationDirectory["files"] | undefined;
   assertCanRestore(record: SkillRecord): void;
   withFixedRestoration<T>(records: readonly SkillRecord[], signal: AbortSignal, read: (signal: AbortSignal) => Promise<T>): Promise<T>;
+  withExplicitDiscovery(ctx: ExtensionContext, sourceIds: readonly string[], signal: AbortSignal | undefined, read: () => Promise<DiscoveryResult<SkillRecord>>): Promise<DiscoveryResult<SkillRecord>>;
 };
 
 export function hostSkillName(record: SkillRecord): string {
@@ -241,6 +242,7 @@ export async function installHostSkills(api: ExtensionAPI, options: HostSkillOpt
     if (resolved.short || known || !physicalPage && !options.resolveSkillReference)
       return { ...resolved, canonicalRef: resolved.short?.canonicalRef ?? value };
     if (!options.resolveSkillReference) throw hostError("SOURCE_REFERENCE_MISSING");
+    const qualification = captureExplicitDiscovery(ctx, (options.config.sources ?? []).map(source => source.id), signal);
     const observedGeneration = generation, sessionId = ctx.sessionManager?.getSessionId?.(), sessionFile = ctx.sessionManager?.getSessionFile?.();
     const current = () => {
       checkPreparationSignal(signal);
@@ -265,6 +267,7 @@ export async function installHostSkills(api: ExtensionAPI, options: HostSkillOpt
       if (!(error instanceof SourceReferenceAmbiguity)) throw error;
       if (error.candidates.length < 2) throw hostError("SOURCE_IDENTITY_MISMATCH");
       const candidates = error.candidates.map(checked);
+      acceptExplicitDiscovery({ records: candidates.map(candidate => candidate.record), failures: [] }, ctx, qualification);
       // Candidate handles bind only unfixed main entries. A manifest-only
       // fixed lookup cannot manufacture the preparation proof for sr:S/R.
       const refs = modelCandidateReferences(candidates.filter(candidate => !candidate.reference.snapshot
@@ -279,7 +282,9 @@ export async function installHostSkills(api: ExtensionAPI, options: HostSkillOpt
         candidates: presented }));
     }
     current();
-    return checked(selected);
+    const result = checked(selected);
+    acceptExplicitDiscovery({ records: [result.record], failures: [] }, ctx, qualification);
+    return result;
   }
   function assertRefreshMain(reference: ExactNativeReference, record: SkillRecord, ctx: ExtensionContext, short?: HostShortRefResolution): void {
     let main = short?.kind === "selected" ? short.selection.entrypoint : record.entrypoint;
@@ -346,7 +351,7 @@ export async function installHostSkills(api: ExtensionAPI, options: HostSkillOpt
   }
   async function currentRoot(record: SkillRecord, ctx: ExtensionContext, signal: AbortSignal): Promise<ResolvedHostReference & { record: SkillRecord }> {
     const observedGeneration = generation, sessionId = ctx.sessionManager?.getSessionId?.(), sessionFile = ctx.sessionManager?.getSessionFile?.();
-    const ticket = observations.begin(signal);
+    const qualification = captureExplicitDiscovery(ctx, record.sourceId ? [record.sourceId] : [], signal), ticket = qualification.ticket;
     const current = () => {
       checkPreparationSignal(signal);
       if (observedGeneration !== generation || sessionId !== ctx.sessionManager?.getSessionId?.() || sessionFile !== ctx.sessionManager?.getSessionFile?.()) throw preparationCancelled();
@@ -361,6 +366,7 @@ export async function installHostSkills(api: ExtensionAPI, options: HostSkillOpt
       || next.kind !== record.kind || !isDeepStrictEqual(next.locator, record.locator) || !next.ref || reference.snapshot !== undefined
       || reference.selector !== parseNativeReference(next.ref).selector || reference.path !== next.entrypoint)
       throw hostError("SOURCE_IDENTITY_MISMATCH");
+    acceptExplicitDiscovery({ records: [next], failures: [] }, ctx, qualification);
     assertRecordSourceAvailable(next);
     return { record: next, reference, canonicalRef: selected.ref };
   }
@@ -375,6 +381,7 @@ export async function installHostSkills(api: ExtensionAPI, options: HostSkillOpt
   let lifecycleController = new AbortController();
   let discoveryError: unknown;
   let sourceFailures: SourceFailure[] = [];
+  const explicitScopes = new WeakMap<InputReceipt, Map<string, { ticket: ObservationTicket; metadataGeneration: number }>>();
   let catalogCoverage = new Map<string, boolean>();
   const hostRecords = new Map<string, SkillRecord>();
   const observations = createConsumerObservations(() => generation);
@@ -398,6 +405,41 @@ export async function installHostSkills(api: ExtensionAPI, options: HostSkillOpt
   const misses = new WeakMap<ActivePreparation, Set<string>>();
   const preparedForUse = new WeakMap<ActivePreparation, Set<string>>();
   const graphSelectionCommits = new WeakMap<SkillRecord, () => void>();
+  const explicitInput = () => gate.active?.receipt ?? piRun?.inputs.at(-1)?.receipt;
+  const sourceScopeIdentity = (record: SkillRecord) => JSON.stringify([record.sourceId, record.sourceScope,
+    record.locator?.type === "shared_skill" ? record.locator.library_id : undefined]);
+  function captureExplicitDiscovery(ctx: ExtensionContext, sourceIds: readonly string[], signal?: AbortSignal) {
+    const sources = libraryContext(ctx)?.local()?.sources ?? options.config.sources ?? [];
+    return { ticket: observations.begin(signal), input: explicitInput(), metadataGeneration,
+      libraryKey: options.librarySelection?.key(ctx), sessionId: ctx.sessionManager?.getSessionId?.(),
+      sessionFile: ctx.sessionManager?.getSessionFile?.(),
+      libraries: new Map(sources.filter((source): source is Extract<SourceConfig, { type: "notion" }> => source.type === "notion" && source.enabled !== false && sourceIds.includes(source.id))
+        .map(source => [source.id, source.library])) };
+  }
+  function acceptExplicitDiscovery(result: DiscoveryResult<SkillRecord>, ctx: ExtensionContext, captured: ReturnType<typeof captureExplicitDiscovery>): void {
+    if (!observations.current(captured.ticket) || captured.input !== explicitInput() || captured.metadataGeneration !== metadataGeneration
+      || captured.sessionId !== ctx.sessionManager?.getSessionId?.() || captured.sessionFile !== ctx.sessionManager?.getSessionFile?.()
+      || captured.libraryKey !== options.librarySelection?.key(ctx) || options.librarySelection?.isCurrent(ctx) === false) return;
+    if (captured.input && !inputReceiptIsCurrent(captured.input, ctx, captured.ticket.signal)) return;
+    if (gate.active) gate.assertCurrent(gate.active, ctx);
+    for (const record of result.records) {
+      if (record.source !== "notion" || !record.sourceId || !captured.libraries.has(record.sourceId)
+        || result.failures.some(failure => failure.sourceId === record.sourceId && failure.blocking !== false)) continue;
+      const library = captured.libraries.get(record.sourceId);
+      if (library !== undefined && (record.locator?.type !== "shared_skill" || record.locator.library_id !== library)) continue;
+      const knownScope = catalogScopes.get(JSON.stringify([record.sourceId, library]));
+      if (knownScope && record.sourceScope !== knownScope) continue;
+      if (!observations.observe(record, captured.ticket)) continue;
+      // Only this input's actual service call may establish an unknown source
+      // scope. Core may serve valid cached metadata with its original timestamp;
+      // observe rejects expired cached/offline evidence and newer refusals. This does not
+      // erase the local failure or publish a replacement native catalog.
+      if (!captured.input || library === undefined || observations.denial(record)) continue;
+      const qualified = explicitScopes.get(captured.input) ?? new Map();
+      qualified.set(sourceScopeIdentity(record), { ticket: captured.ticket, metadataGeneration: captured.metadataGeneration });
+      explicitScopes.set(captured.input, qualified);
+    }
+  }
   function acceptInput(event: { text?: string; images?: ImageContent[] }, ctx: ExtensionContext): InputReceipt {
     if (options.librarySelection && !libraryContext(ctx)) ctx = options.librarySelection.accept(ctx);
     const receipt = createInputReceipt(event, ctx);
@@ -678,7 +720,7 @@ export async function installHostSkills(api: ExtensionAPI, options: HostSkillOpt
       checkPreparationSignal(readSignal);
       const selectedSources = input.source === undefined ? selectedLibrary ? [selectedLibrary.source.id] : sourceIds : [String(input.source)];
       const listGeneration = generation, listMetadataGeneration = metadataGeneration;
-      const listObservation = observations.begin(readSignal);
+      const qualification = captureExplicitDiscovery(ctx, selectedSources, readSignal);
       const explicitSource = piConsumption ? selectedSources[0] : input.source !== undefined && selectedLibrary && input.source !== selectedLibrary.source.id ? String(input.source) : undefined;
       const isolated = piConsumption || explicitSource !== undefined || options.librarySelection && !options.librarySelection.isCurrent(ctx)
         ? await options.getRecords(ctx, readSignal, input.refresh === true ? selectedSources : undefined, explicitSource) : undefined;
@@ -700,7 +742,7 @@ export async function installHostSkills(api: ExtensionAPI, options: HostSkillOpt
       // An explicit service reply carries qualification evidence, not a new V.
       // Its original ticket keeps older/cache/retired replies from clearing a
       // newer read refusal; native paths and accepted bindings stay unchanged.
-      if (isolated) for (const record of matches) observations.observe(record, listObservation);
+      if (isolated) acceptExplicitDiscovery({ ...isolated, records: matches }, ctx, qualification);
       const catalogKey = createHash("sha256").update(JSON.stringify([metadataGeneration, options.librarySelection?.key(ctx), query, selectedSources,
         matches.map(record => [recordIdentity(record), record.ref, record.name, record.description, observations.state(record)]), coverage, failures])).digest("hex");
       let offset = 0;
@@ -915,6 +957,12 @@ export async function installHostSkills(api: ExtensionAPI, options: HostSkillOpt
       if (record.sourceScope && currentScope && record.sourceScope !== currentScope) throw new SourceError("SOURCE_IDENTITY_MISMATCH", record.sourceId);
       if (failures === sourceFailures && options.librarySelection && library !== metadataSourceLibraries.get(record.sourceId)) return;
       const unavailable = failures.find(failure => failure.sourceId === record.sourceId && failure.blocking !== false);
+      const input = explicitInput();
+      if (unavailable?.code === "CACHE_SCOPE_UNAVAILABLE" && failures === sourceFailures && input) {
+        const qualified = explicitScopes.get(input)?.get(sourceScopeIdentity(record));
+        if (qualified && qualified.metadataGeneration === metadataGeneration && observations.current(qualified.ticket)
+          && !observations.denial(record)) return;
+      }
       if (unavailable) throw new SourceError(unavailable.code, unavailable.sourceId);
     }
   }
@@ -2836,6 +2884,12 @@ export async function installHostSkills(api: ExtensionAPI, options: HostSkillOpt
       throw error;
     }
   }, selectedModelReference: (record, ctx) => record.preparationBinding ? modelReference(record, ctx, true) : undefined,
+  withExplicitDiscovery: async (ctx, sourceIds, signal, read) => {
+    const qualification = captureExplicitDiscovery(ctx, sourceIds, signal);
+    const result = await read();
+    acceptExplicitDiscovery(result, ctx, qualification);
+    return result;
+  },
   assertCanRestore,
   withFixedRestoration: async (records, signal, read) => {
     const combined = AbortSignal.any([signal, lifecycleController.signal]), ticket = observations.begin(combined);

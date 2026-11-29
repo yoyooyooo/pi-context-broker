@@ -7,7 +7,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { startRpc } from '../packages/context-broker/scripts/context-broker-rpc-harness.mjs';
 import { resolveHost } from '../packages/context-broker/scripts/context-broker-e2e-fixture.mjs';
 import { dailyObserverPreloadSource, observedRows, ownedPiProcesses, observedDailyHostProcess } from './pi-host-observation.mjs';
-import { sourceObserverPreloadSource, readSourceObservation } from './skill-consumption-source-observer.mjs';
+import { sourceObserverPreloadSource, readSourceObservation, sourceOwnerExpression } from './skill-consumption-source-observer.mjs';
 import { startLoopbackMock, renderHttpWrapper, fixtureProviderId, fixtureModelId, httpBaseUrlEnv } from './mock-provider-adapter.mjs';
 import { resolveInstalledPiSerializer, assertWireSources } from './notion-sdk-pi.mjs';
 import { fileInventory } from './next-build-identity.mjs';
@@ -85,7 +85,7 @@ async function inspect(opt) {
     cliBytes: await readFile(join(packageRoot, 'dist/ntn-skills.mjs')),
     managementBytes: await readFile(join(packageRoot, 'dist/ntn-skills-management.mjs')), sdkBytes: await readFile(join(packageRoot, 'dist/ntn-skills-sdk.mjs')),
     refBytes: await readFile(join(packageRoot, 'dist/ntn-skills-ref.cjs')) });
-  const host = { ...await resolveHost(opt.pi) };
+  const host = { ...await resolveHost(opt.pi, { ordinary: true }) };
   host.launcher = await identity(host.path); host.parent_pid = process.pid;
   await access(opt.cwd);
   const inventory = await fileInventory(packageRoot, ['package.json', 'src', 'dist']);
@@ -96,8 +96,8 @@ async function inspect(opt) {
 
 function resultPreload(output, ownerParentPid) {
   return [
-    "const fs=require('node:fs'),dc=require('node:diagnostics_channel');",
-    "if(require('node:worker_threads').isMainThread && process.ppid===" + ownerParentPid + ") {",
+    "const fs=require('node:fs'),dc=require('node:diagnostics_channel'),crypto=require('node:crypto'),path=require('node:path'),{execFileSync}=require('node:child_process'),{isMainThread}=require('node:worker_threads');",
+    "if(" + sourceOwnerExpression({ ownerParentPid, ownerPackage: { packageName: '@earendil-works/pi-coding-agent', binName: 'pi' } }) + ".owned) {",
     "const fd=fs.openSync(" + JSON.stringify(output) + ",'wx',0o600);let errors=0,count=0;",
     "const write=v=>fs.writeSync(fd,JSON.stringify({pid:process.pid,at:new Date().toISOString(),...v})+'\\n');",
     "write({event:'start'});",
@@ -181,7 +181,7 @@ async function phase(name, opt, info, classifyDailyHttp, target, serializer) {
       args.push('-e', observerPath, '-e', providerPath, '--provider', fixtureProviderId, '--model', fixtureModelId);
     }
     receipt.launch.args = ['--mode', 'rpc', ...args];
-    rpc = await startRpc({ host: opt.pi, cwd: opt.cwd, env, args, timeoutMs: 120000 });
+    rpc = await startRpc({ ordinary: true, host: opt.pi, cwd: opt.cwd, env, args, timeoutMs: 120000 });
     receipt.initial_session = safeState(await rpc.command('get_state'));
     assert.ok(receipt.initial_session.sessionId && !receipt.initial_session.isStreaming && !receipt.initial_session.isCompacting);
     assert.equal(receipt.initial_session.messageCount, 0, 'The proof requires a fresh session');

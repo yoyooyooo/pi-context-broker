@@ -2,14 +2,14 @@ import { signalHost, spawnHost } from "./context-broker-e2e-fixture.mjs";
 import { createInterface } from "node:readline";
 
 // Native host RPC uses newline-delimited JSON. readline has no 64 KiB frame limit.
-export async function startRpc({ host = "omp", args = [], cwd, env = process.env, timeoutMs = 120_000, waitForState = true }) {
+export async function startRpc({ host = "omp", ordinary = false, args = [], cwd, env = process.env, timeoutMs = 120_000, waitForState = true }) {
   if (!Number.isSafeInteger(timeoutMs) || timeoutMs <= 0 || timeoutMs > 2_147_483_647) throw new Error("RPC timeoutMs must be a positive timer duration");
   if (typeof waitForState !== "boolean") throw new Error("waitForState must be a boolean");
   const secretValues = Object.entries(env)
     .filter(([key, value]) => /(?:KEY|TOKEN|SECRET|PASSWORD|COOKIE|CREDENTIAL)/i.test(key) && typeof value === "string" && value.length >= 4)
     .map(([, value]) => value);
   const redact = (text) => secretValues.reduce((result, value) => result.split(value).join("[redacted]"), String(text));
-  const child = await spawnHost(host, ["--mode", "rpc", ...args], { cwd, env, stdio: ["pipe", "pipe", "pipe"] });
+  const child = await spawnHost(host, ["--mode", "rpc", ...args], { ordinary, cwd, env, stdio: ["pipe", "pipe", "pipe"] });
   const lifecycle = [{ event: "spawn", boundary: "spawnHost-return", pid: child.pid, monotonicNs: process.hrtime.bigint().toString() }];
   const frames = [];
   const pending = new Map();

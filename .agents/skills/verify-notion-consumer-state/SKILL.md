@@ -22,6 +22,8 @@ description: "维护和验证 Notion 消费者的当前资格、请求顺序、�
 
 `coverage.json` 是各套件唯一 cases 与 expected_rules 清单。名为 current 的旧缺陷配置是故意保留的负例，不是当前实现结论。本地固定 pin 不承诺远端历史恢复。
 
+首次明确消费遇到本地 scope 未知时，还要复验 [显式刷新发现目录](references/contracts.md#显式刷新发现目录) 的实际请求接力：同输入的有效服务返回可建立 scope 资格，原 freshness 可来自未过期缓存；没有新操作的旧 record 不可以。该边界的 cold-explicit 守卫属于具体实现义务，原有限模型不包含 IPC 或 credential 映射。
+
 ## 检查环境
 
 使用既有锁定安装配置 `PSTACK_STATECHART_ROOT` 和 `TLA2TOOLS`，不要更换工具版本取得通过。

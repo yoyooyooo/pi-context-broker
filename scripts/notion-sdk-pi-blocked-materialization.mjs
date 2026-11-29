@@ -133,7 +133,11 @@ export function assertBlockedMaterialization({ facts, before, beforeSha256, clie
   assert.equal(candidate.reason, 'CURRENT_SOURCE_WRITE_UNSUPPORTED');
   assert.equal(events.some(row => row.kind === 'context-broker.notion-materialization'), false, 'Blocked candidate reached management');
   assert.equal(events.some(row => row.kind === 'manager_transport'), false, 'A fixed manager was actually spawned');
-  assert.equal(events.some(row => row.kind === 'child_process' && row.command !== 'git'), false, 'An alternate child bypassed the fixed manager observer');
+  const children = events.filter(row => row.kind === 'child_process');
+  assert.ok(children.every(row => row.api === 'spawnSync' && row.command === '/bin/ps'
+    && Array.isArray(row.args) && row.args.length === 4 && row.args[0] === '-p' && row.args[1] === String(pid)
+    && row.args[2] === '-o' && row.args[3] === 'lstart='),
+  'An alternate child bypassed the fixed manager observer; only exact Pi process birth checks are allowed');
   assert.equal(events.some(row => row.operation === 'consume'), false, 'A blocked missing member was consumed');
   assert.deepEqual(managerPids, [], 'The configured launcher accepted a process');
   assert.ok(source.length > 0 && source.every(row => !row.semantic_write && !row.projection_write));
@@ -151,7 +155,8 @@ export function assertBlockedMaterialization({ facts, before, beforeSha256, clie
   const close = one(lifecycle.filter(row => row.event === 'close'), 'Original actual Pi close');
   assert.equal(close.code, 0); assert.equal(close.signal, null); assert.equal(lifecycle.at(-1), close);
   assert.ok(BigInt(close.monotonicNs) >= endTime);
-  return { candidate, sdk_operations: ends.length, manager_spawns: 0, consume_operations: 0, semantic_writes: 0, projection_writes: 0 };
+  return { candidate, sdk_operations: ends.length, child_starts: children.length, process_identity_reads: children.length,
+    manager_spawns: 0, consume_operations: 0, semantic_writes: 0, projection_writes: 0 };
 }
 
 export async function runBlockedMaterialization({ name, base, facts, first, manager, service, git, wire, steps, processes, rpc, step, finish, setPlan, checkWire, readManagerState }) {
@@ -205,7 +210,8 @@ export async function verifyBlockedMaterializationEvidence({ base, source, event
     assert.equal(hash(await readFile(selected.path)), selected.sha256); assert.equal(selected.mode, 0o500);
   }
   assert.equal(manager.initialization.metrics.length, 1); assert.equal(manager.initialization.metrics[0].total_requests, 0);
-  assert.equal(Object.keys(client.empty_consumer_roots).length, 3); assert.ok(Object.values(client.empty_consumer_roots).every(value => value === 'absent'));
+  assert.deepEqual(Object.keys(client.empty_consumer_roots).sort(), [client.isolation.state, client.isolation.cache].sort());
+  assert.ok(Object.values(client.empty_consumer_roots).every(value => value === 'absent'));
   const pids = await readFile(join(base, 'manager/accepted-pids.txt'), 'utf8').catch(error => { if (error.code === 'ENOENT') return ''; throw error; });
   const outcome = assertBlockedMaterialization({ facts, ...await readBlockedMaterializationBefore(base), events, source, git: await rows(join(base, 'git-http.jsonl')),
     initial: await read(join(base, 'discovery-empty-session.json')), session: await read(join(base, 'blocked-member-final-session.json')),

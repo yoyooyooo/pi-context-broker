@@ -474,7 +474,7 @@ test("Pi preserves its native skill registry and safety prompt without another d
   const projected = await providerProjection(f, messages);
   expect(projected).toEqual(messages);
   expect(JSON.stringify(messages)).toBe(before);
-  expect(f.calls).toEqual([]);
+  expect(f.calls.length).toBe(0);
   expect(f.resourceReads).toEqual([]);
 });
 
@@ -776,9 +776,9 @@ test(`public Broker ${mode} bounds Library selection on ${stop} before remote di
     expect(result.error).toMatchObject({ code: mode === "content" ? stop === "abort" ? "SOURCE_CANCELLED" : "CONTENT_SEARCH_TIMEOUT"
       : stop === "abort" ? "SOURCE_ACTIVATION_CANCELLED" : "SOURCE_PREPARATION_TIMEOUT" });
     expect(budgets).toContain(mode === "content" ? CONTENT_SEARCH_TIMEOUT_MS : 60_000);
-    expect(f.calls).toEqual([]); expect(f.persisted).toEqual([]); expect(operation.signal.aborted).toBe(stop === "abort");
+    expect(f.calls.length).toBe(0); expect(f.persisted).toEqual([]); expect(operation.signal.aborted).toBe(stop === "abort");
     release.resolve(); await new Promise(resolve => nativeTimeout(resolve, 0));
-    expect(f.calls).toEqual([]); expect(f.persisted).toEqual([]); expect(f.session.entries).toEqual([]);
+    expect(f.calls.length).toBe(0); expect(f.persisted).toEqual([]); expect(f.session.entries).toEqual([]);
   } finally {
     if (watchdog) clearTimeout(watchdog);
     selected.mockRestore(); timeout.mockRestore();
@@ -805,7 +805,7 @@ test("public Broker read leaves an ordinary native reader's arguments, result an
     await entered.promise; await new Promise(resolve => nativeTimeout(resolve, 25));
     expect(settled).toBe(false);
     release.resolve(); expect(await pending).toBe(output);
-    expect(f.calls).toEqual([]); expect(f.persisted).toEqual([]);
+    expect(f.calls.length).toBe(0); expect(f.persisted).toEqual([]);
   } finally { release.resolve(); await pending; timeout.mockRestore(); await f.emit("session_shutdown", {}, f.ctx); }
 });
 
@@ -865,7 +865,7 @@ test("exact use still rejects its own source failure before preparing any instru
       lookupReference: async () => failed,
     });
     await expect(tool.execute("denied", { ref: f.root.ref }, undefined, undefined, f.ctx)).rejects.toMatchObject({ code: "ACCESS_DENIED" });
-    expect(f.calls).toEqual([]);
+    expect(f.calls.length).toBe(0);
   }
 });
 test("native metadata search stays known; explicit inspect and use deliver complete bodies with separate intent", async () => {
@@ -873,7 +873,7 @@ test("native metadata search stays known; explicit inspect and use deliver compl
   const directory = await search.execute("search", { query: "member" }, undefined, undefined, f.ctx);
   const metadata = JSON.parse(String(directory.content[0]?.type === "text" ? directory.content[0].text : ""));
   expect(metadata.state).toBe("known"); expect(metadata.records[0].ref).toBe(f.member.ref);
-  expect(JSON.stringify(metadata)).not.toContain("Exact member"); expect(f.calls).toEqual([]);
+  expect(JSON.stringify(metadata)).not.toContain("Exact member"); expect(f.calls.length).toBe(0);
   const inspected = await nativeRead(f, f.root.ref!, "inspect");
   expect(sourceMessageText(inspected.content).startsWith(f.root.body!)).toBe(true);
   expect(sourceMessageText(inspected.content)).not.toContain(f.required.body!);
@@ -1232,7 +1232,7 @@ test("relative lookup stays in its containing configured source and rejects fore
     const input = { path: "../member/SKILL.md", from: f.root.preparationBinding!.ref };
     const result = await f.emit("tool_call", { toolName: "read", toolCallId: "scoped-target", input }, f.ctx);
     expect(lookups).toEqual([{ ref: f.member.ref, refresh: false, sourceId: "controlled" }]);
-    if (foreign) { expect(JSON.stringify(result)).toContain("SOURCE_IDENTITY_MISMATCH"); expect(f.calls).toEqual([]); }
+    if (foreign) { expect(JSON.stringify(result)).toContain("SOURCE_IDENTITY_MISMATCH"); expect(f.calls.length).toBe(0); }
     else { expect(input.path).toBe(f.member.path); expect(input).not.toHaveProperty("from"); expect(f.calls).toEqual(["inspect"]); }
   }
 });
@@ -1244,7 +1244,7 @@ test("relative Source failures do not guess filesystem paths or prepare another 
     const input = { path: "../member/SKILL.md", from: f.root.preparationBinding!.ref }, original = { ...input };
     const results = await f.emit("tool_call", { toolName: "read", toolCallId: code, input }, f.ctx);
     expect(JSON.stringify(results)).toContain(code); expect(input).toEqual(original);
-    expect(f.calls).toEqual([]); expect(f.resourceReads).toEqual([]); expect(f.persisted).toEqual([]);
+    expect(f.calls.length).toBe(0); expect(f.resourceReads).toEqual([]); expect(f.persisted).toEqual([]);
   }
 });
 
@@ -1262,7 +1262,7 @@ test("relative resolution cannot publish a target after cancellation, a session 
     finish.resolve(f.member.ref!);
     const results = await reading;
     expect(JSON.stringify(results)).toContain("SOURCE_ACTIVATION_CANCELLED"); expect(input).toEqual(original);
-    expect(f.calls).toEqual([]); expect(f.persisted).toEqual([]);
+    expect(f.calls.length).toBe(0); expect(f.persisted).toEqual([]);
     expect(sessionSelection(f.ctx).scopes.size).toBe(0);
   }
 });
@@ -1306,7 +1306,7 @@ test("registered search to prepare to native read keeps one scope/version and ex
   const known = JSON.parse(sourceMessageText((await search.execute("search-root", { query: "root" }, undefined, undefined, f.ctx)).content));
   const candidate = known.records[0].ref;
   expect(candidate).toMatch(/^sr:C[A-Za-z0-9_-]{22}$/);
-  expect(known.state).toBe("known"); expect(f.calls).toEqual([]); expect(f.resourceReads).toEqual([]);
+  expect(known.state).toBe("known"); expect(f.calls.length).toBe(0); expect(f.resourceReads).toEqual([]);
   expect(JSON.stringify(known)).not.toContain(f.root.body!);
   const preparedResult = await tool.execute("short-prepare", { ref: candidate }, undefined, undefined, f.ctx);
   const prepared = JSON.parse(sourceMessageText(preparedResult.content)), main = prepared.records[0].ref;
@@ -1454,6 +1454,25 @@ test("control: known disabled current read is corrected and a successful exact r
   expect((await f.list()).records[0].availability).toBe("available");
 });
 
+test.each(["cache", "remote"] as const)("an exact %s record without a new explicit operation cannot establish an unknown scope", async origin => {
+  const f = await fixture(true), validatedAt = Date.now();
+  f.root.currentObservation = { origin, validatedAt, validUntil: validatedAt + 60_000 };
+  const { host } = await f.install(undefined, { getRecords: async () => ({ records: [], failures: [{
+    sourceId: "controlled", namespace: "controlled", type: "notion", code: "CACHE_SCOPE_UNAVAILABLE", message: "No local scope has been observed.",
+  }] }) });
+  try {
+    const user: AgentMessage = { role: "user", content: "$root use the cached choice" };
+    await f.emit("input", { source: "rpc", text: user.content }, f.ctx);
+    await f.emit("before_agent_start", { prompt: user.content, systemPrompt: "base" }, f.ctx);
+    await f.emit("agent_start", {}, f.ctx);
+    const result = await f.emit("context", { messages: [user] }, f.ctx);
+    expect(JSON.stringify(result)).toContain("CACHE_SCOPE_UNAVAILABLE");
+    expect(JSON.stringify(result)).not.toContain("Exact root <instructions>.");
+    expect(f.calls.length).toBe(0); expect(f.persisted).toEqual([]);
+    await expect(host.prepareMany([f.root], f.ctx)).rejects.toMatchObject({ code: "CACHE_SCOPE_UNAVAILABLE" });
+  } finally { await f.emit("session_shutdown", {}, f.ctx); }
+});
+
 test("F1: explicit successful metadata refresh supersedes an older disabled observation without replacing local V", async () => {
   const f = await auditFixture();await f.disableRead();f.state.enabled = true;
   const catalog = fixtureCatalog(f.ctx), before = f.state.metadataCalls;
@@ -1569,7 +1588,7 @@ test("explicit list preserves service freshness and each caller keeps its own re
   expect(calls).toBe(4);
   for (const result of next) expect(JSON.parse(sourceMessageText(result.content)).freshness.sources)
     .toEqual([expect.objectContaining({ source: "controlled", policy: "max_age", max_age_ms: 1000, stale: false })]);
-  expect(f.calls).toEqual([]); expect(f.resourceReads).toEqual([]);
+  expect(f.calls.length).toBe(0); expect(f.resourceReads).toEqual([]);
 });
 
 test("local catalog and explicit refresh have independent owners and cancelled late discovery cannot publish", async () => {
@@ -1608,7 +1627,7 @@ test("local catalog and explicit refresh have independent owners and cancelled l
   localHeld.resolve(); await local;
   remoteHeld.resolve(); await new Promise(resolve => setImmediate(resolve));
   expect(fixtureCatalog(f.ctx).records).toEqual([]);
-  expect(f.calls).toEqual([]); expect(f.persisted).toEqual([]); expect(f.resourceReads).toEqual([]);
+  expect(f.calls.length).toBe(0); expect(f.persisted).toEqual([]); expect(f.resourceReads).toEqual([]);
 });
 
 test("explicit refresh isolates source requests and a later session fences their publication", async () => {
@@ -1631,7 +1650,7 @@ test("explicit refresh isolates source requests and a later session fences their
   pending.resolve();
   for (const result of await Promise.all([first, second])) expect(result).toMatchObject({ code: "SOURCE_ACTIVATION_CANCELLED" });
   expect(JSON.stringify(await h.search.execute("new-session", {}, undefined, undefined, f.ctx))).toContain("new session metadata");
-  expect(f.calls).toEqual([]); expect(f.persisted).toEqual([]);
+  expect(f.calls.length).toBe(0); expect(f.persisted).toEqual([]);
 });
 
 test("explicit metadata retains non-Default records while native registration follows Default eligibility", async () => {
@@ -1644,7 +1663,7 @@ test("explicit metadata retains non-Default records while native registration fo
     const result = await search.execute("flag-combination", {}, undefined, undefined, f.ctx);
     expect(JSON.stringify(result)).toContain(enabled ? '"availability":"available"' : '"availability":"disabled"');
     expect(fixtureCatalog(f.ctx).records.some(record => record.id === f.root.id)).toBe(enabled && defaultContext);
-    expect(f.calls).toEqual([]); expect(f.resourceReads).toEqual([]);
+    expect(f.calls.length).toBe(0); expect(f.resourceReads).toEqual([]);
   }
 });
 
@@ -1655,7 +1674,7 @@ test("native registration includes an installed Default Router and excludes its 
     { ...f.required, defaultDiscovery: false, default_context: false }], failures: [] }) });
   expect(fixtureCatalog(f.ctx).records.map(record => [record.id, record.kind, record.path]))
     .toEqual([[router.id, "router", router.local!.entry_path]]);
-  expect(f.calls).toEqual([]);
+  expect(f.calls.length).toBe(0);
 });
 
 test("dependency denial changes only the exact child; unproven or foreign failures do not guess root availability", async () => {
@@ -1773,7 +1792,7 @@ test("two current source scopes do not turn an ambiguous canonical ref into a Re
   const result = await tool.execute("ambiguous-refresh", { ref: f.required.ref!, refresh: true }, undefined, undefined, f.ctx).catch(error => error);
   expect(result.code).not.toBe("ROOT_ROLE_CONFLICT");
   expect(result.message).toContain("ambiguous");
-  expect(f.calls).toEqual([]);
+  expect(f.calls.length).toBe(0);
   expect(f.session.entries.length).toBe(entries);
   expect(sessionSelection(f.ctx)).toEqual(before);
 });
@@ -1789,7 +1808,7 @@ test("a unique resolved owner in multiple current scopes still rejects promotion
   })), failures: [] }) });
   const result = await tool.execute("resolved-required-refresh", { ref: f.required.ref!, refresh: true }, undefined, undefined, f.ctx).catch(error => error);
   expect(result.code).toBe("ROOT_ROLE_CONFLICT");
-  expect(f.calls).toEqual([]);
+  expect(f.calls.length).toBe(0);
   expect(sessionSelection(f.ctx)).toEqual(before);
 });
 
@@ -2063,7 +2082,7 @@ test("an expired local catalog lease aborts before source delivery and never acq
   const result = await f.emit("context", { messages: [user] }, f.ctx);
   expect(JSON.stringify(result)).not.toContain(f.root.body!.trim());
   expect(JSON.stringify(result)).not.toContain(f.required.body!.trim());
-  expect(f.calls).toEqual([]); expect(f.persisted).toEqual([]);
+  expect(f.calls.length).toBe(0); expect(f.persisted).toEqual([]);
   await f.emit("session_shutdown", {}, f.ctx);
   expect(releases).toBeGreaterThanOrEqual(2);
 });

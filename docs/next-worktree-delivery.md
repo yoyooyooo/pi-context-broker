@@ -80,7 +80,7 @@ NTN_SKILLS_BUILD_ENTRY="$CLI_ROOT/packages/cli/dist/ntn-skills.js" bun run build
 
 使用本次已声明的受支持 Node、Bun 与 Git runtime，保留实际 executable/version。临时命令的工具选择与普通 `pi` 的 runtime 分别记录，不能靠临时 PATH 把普通入口的缺项隐藏掉。
 
-两个 build 在 `dist/next-build.json` 写入源文件清单与产物 SHA。Broker 另外绑定所选 raw CLI、SDK、`ntn-skills/ref` 的纯 CJS 产物与 Skills；内嵌 SDK 版本必须为 3、引用协议版本为 2，装载时核对所选模块的实际字节。构建途中输入变化会失败。源文件新增、删除、提交后未重建、产物被替换或 Broker 仍嵌入旧 SDK，都会被下列检查拒绝。
+两个 build 在 `dist/next-build.json` 写入源文件清单与产物 SHA。Broker 另外绑定所选 raw CLI、SDK、`ntn-skills/ref` 的纯 CJS 产物与 Skills；内嵌 SDK 版本必须为 4，引用与消费协议版本为 2，装载时核对所选模块的实际字节。构建途中输入变化会失败。源文件新增、删除、提交后未重建、产物被替换或 Broker 仍嵌入旧 SDK，都会被下列检查拒绝。
 
 ```json
 {

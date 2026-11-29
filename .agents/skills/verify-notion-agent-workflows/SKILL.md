@@ -33,7 +33,9 @@ holdout- 前缀是保留到修复后使用的输入；它们改变业务材料�
 
 ## 冻结真实环境与输入
 
-按[准备与运行](references/running.md)创建自有 fixture、绑定和候选配置。candidate-plan 校验语料、绑定和合同；candidate-run 在启动 Pi 前自动验证所选 CLI/SDK、构建产物和实际加载字节，并记录源码身份。沿这两个现役入口执行，无需自行导入内部预检函数。独立包诊断另由 [integration](../verify-notion-skills-integration/SKILL.md) 负责。保留用户日用配置；新状态与故障只作用于本轮拥有的路径或对象。全局本地场景使用真实全局 Skill 目录，不能拿 --skill 或项目文件冒充。普通同名负例的远端目标必须在模型实际目录可见；原生命令数量大于零不能证明目标已被发现。
+按[准备与运行](references/running.md)创建自有 fixture、绑定和候选配置。`cliRoot`/`brokerRoot` 是实际安装包；`verification` 明确绑定两仓真实 next 检出、完整提交、原 paired-build 回执和归档，安装根无需 Git。candidate-plan 校验语料、绑定、合同与这些身份；candidate-run 在启动 Pi 前及结束后核完整安装字节和源码，并记录实际加载路径。沿这两个现役入口执行，无需自行导入内部预检函数。独立包诊断另由 [integration](../verify-notion-skills-integration/SKILL.md) 负责。保留用户日用配置；新状态与故障只作用于本轮拥有的路径或对象。全局本地场景使用真实全局 Skill 目录，不能拿 --skill 或项目文件冒充。普通同名负例的远端目标必须在模型实际目录可见；原生命令数量大于零不能证明目标已被发现。
+
+自然旅程使用自有 Store、配置和会话，证明普通入口与所装配对包的真实模型行为。普通生产 Store、用户服务和多机采用另以实际安装及服务整窗证据验收，两组结果分别保留。
 
 保持三个边界：
 

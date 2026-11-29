@@ -11,7 +11,7 @@ const fileIdentity = value => value && typeof value.path === 'string' && isAbsol
   && Number.isSafeInteger(value.bytes) && value.bytes >= 0;
 const sameEntry = (left, right) => left?.realpath === right?.realpath && left?.sha256 === right?.sha256 && left?.bytes === right?.bytes;
 
-function osAncestry(start) {
+export function osAncestry(start) {
   const value = start.osAncestry;
   if (!value || value.complete !== true) return null;
   const require = condition => { if (!condition) throw new Error('CLI_OS_ANCESTRY_INVALID'); };

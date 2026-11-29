@@ -11,11 +11,13 @@ import { resolveHost } from '../packages/context-broker/scripts/context-broker-e
 import { loadAgentCorpus, bindAgentScenario, bindAgentTurn, checkAgentContractCoverage } from './notion-agent-scenarios.mjs';
 import { consumptionCostExtensionSource, readConsumptionCostEvents } from './skill-consumption-cost.mjs';
 import { providerTransportExtensionSource, readProviderTransport } from './skill-consumption-provider.mjs';
-import { sourceObserverPreloadSource, readSourceObservation } from './skill-consumption-source-observer.mjs';
+import { sourceObserverPreloadSource, readSourceObservation, sourceOwnerExpression } from './skill-consumption-source-observer.mjs';
 import { readNotionAgentCliProcesses } from './notion-agent-cli-process.mjs';
 import { observeGraphSdk } from './notion-skill-graph-model-evidence.mjs';
 import { safeRequestMetrics } from './notion-default-context.mjs';
-import { verifyBundledRuntime } from './verify-package-closure.mjs';
+import { verifyArchiveInstallation, verifyBundledRuntime } from './verify-package-closure.mjs';
+import { fileInventory, selectedCliInputs, verifyInventory } from './next-build-identity.mjs';
+import { verifyCurrentBuild, verifyNextSource } from './verify-next-worktrees.mjs';
 import { candidateSourceConfig, inspectCandidatePackageRegistration, candidatePayloadBodies, candidateTaskExtensionSource, candidateTransportCoverage, observeCandidateConsumer, finishCandidateConsumer } from './verify-pi-daily-candidate.mjs';
 import { dailyObserverPreloadSource, observedDailyHostProcess, observedRows, ownedPiProcesses } from './pi-host-observation.mjs';
 
@@ -268,9 +270,52 @@ export async function bindPairedWorkflowEvidence(bindings, brokerRoot, scenario)
   }
 }
 
+/** Installed packages and the verifier's exact next sources have separate owners. */
+export async function verifyWorkflowInstallation(config) {
+  const spec = config.verification;
+  assert.ok(spec && typeof spec === 'object', 'Bind the workflow to exact next verification sources and its paired build');
+  assert.deepEqual(Object.keys(spec).sort(), ['archives', 'build', 'sources']);
+  assert.deepEqual(Object.keys(spec.sources ?? {}).sort(), ['broker', 'cli']);
+  assert.deepEqual(Object.keys(spec.archives ?? {}).sort(), ['broker', 'cli']);
+  assert.deepEqual(Object.keys(spec.build ?? {}).sort(), ['path', 'sha256']);
+  assert.ok(isAbsolute(spec.build.path) && /^[a-f0-9]{64}$/u.test(spec.build.sha256));
+  const buildArtifact = await identity(spec.build.path);
+  assert.equal(buildArtifact.sha256, spec.build.sha256, 'The original paired build receipt changed');
+  const pair = await json(buildArtifact.path);
+  assert.equal(pair.version, 1); assert.equal(pair.kind, 'paired-build');
+  assert.equal(pair.candidate?.mode, 'packed', 'Natural installed workflows require the actual packed pair');
+  const sources = [], packages = {};
+  for (const repository of ['cli', 'broker']) {
+    assert.deepEqual(Object.keys(spec.sources[repository] ?? {}).sort(), ['commit', 'remote', 'root', 'url']);
+    assert.ok(typeof spec.sources[repository].url === 'string' && spec.sources[repository].url.length > 0,
+      'Bind the actual authoritative remote URL, not a local seed or branch spelling');
+    const source = await verifyNextSource(spec.sources[repository]), frozen = pair.sources?.[repository];
+    assert.equal(source.commit, frozen?.commit, 'The selected next source is not the paired package source: ' + repository);
+    await verifyInventory(source.root, frozen);
+    sources.push({ repository, ...source, dirty: false, tree_sha256: frozen.sha256 });
+    const candidate = pair.candidate.packages?.[repository];
+    assert.equal(candidate?.name, repository === 'cli' ? 'ntn-skills' : 'pi-context-broker');
+    assert.ok(isAbsolute(spec.archives[repository]), 'Use the local copy of the exact paired archive');
+    const closure = await verifyArchiveInstallation(config[repository + 'Root'], spec.archives[repository], candidate.closure?.archive?.sha256);
+    assert.equal(closure.sha256, candidate.closure.sha256, 'The installed archive closure differs from the paired build: ' + repository);
+    packages[repository] = { root: await realpath(config[repository + 'Root']), archive: closure.archive,
+      sha256: closure.sha256, file_count: closure.file_count };
+  }
+  const cliSource = sources.find(source => source.repository === 'cli');
+  const brokerSource = sources.find(source => source.repository === 'broker');
+  const brokerBuild = await verifyCurrentBuild(brokerSource.root, config.brokerRoot, 'broker-build');
+  await verifyInventory(config.cliRoot, brokerBuild.selected_cli);
+  assert.deepEqual(await fileInventory(config.cliRoot, selectedCliInputs), brokerBuild.selected_cli,
+    'The actual installed CLI/SDK is not the Broker selected input');
+  assert.equal(brokerBuild.selected_cli.sha256, pair.selected_cli_sha256, 'The paired build selected a different CLI/SDK');
+  return { sources, build: buildArtifact, packages,
+    contractIndex: await identity(join(cliSource.root, 'verification/skill-domains.json')),
+    receiptValidator: await identity(join(cliSource.root, 'verification/run-receipt.mjs')) };
+}
+
 async function input(config) {
   assert.equal(config.version, 1); assert.equal(config.scope, 'notion-agent-workflow');
-  const fields = ['version', 'scope', 'scenarioFile', 'scenarioId', 'profile', 'bindingsFile', 'brokerRoot', 'cliRoot', 'sourceId', 'library', 'additionalLibrary', 'packageIndex', 'evidenceRoot', 'model', 'thinkingLevel', 'timeoutMs', 'catalogTimeoutMs', 'retestOf'];
+  const fields = ['version', 'scope', 'scenarioFile', 'scenarioId', 'profile', 'bindingsFile', 'brokerRoot', 'cliRoot', 'verification', 'sourceId', 'library', 'additionalLibrary', 'packageIndex', 'evidenceRoot', 'model', 'thinkingLevel', 'timeoutMs', 'catalogTimeoutMs', 'retestOf'];
   assert.ok(Object.keys(config).every(key => fields.includes(key)), 'Unsupported natural workflow configuration field');
   for (const key of ['timeoutMs', 'catalogTimeoutMs']) if (config[key] !== undefined)
     assert.ok(Number.isSafeInteger(config[key]) && config[key] > 0 && config[key] <= 2_147_483_647,
@@ -279,8 +324,12 @@ async function input(config) {
   assert.ok(!inside(root, config.evidenceRoot), 'Keep run evidence outside the checkout');
   agentWorkflowArgs(config, '/sessions', []);
   const corpus = await loadAgentCorpus(config.scenarioFile), bindings = await json(config.bindingsFile);
-  const cliCheckout = await command(['git', '-C', config.cliRoot, 'rev-parse', '--show-toplevel'], root);
-  checkAgentContractCoverage(corpus, await json(join(cliCheckout, 'verification/skill-domains.json')));
+  const verification = await verifyWorkflowInstallation(config);
+  const cliCheckout = verification.sources.find(source => source.repository === 'cli').root;
+  const brokerCheckout = verification.sources.find(source => source.repository === 'broker').root;
+  assert.equal(brokerCheckout, await realpath(root), 'Run the verifier from the declared exact next Broker checkout');
+  assert.equal(await realpath(config.scenarioFile), join(brokerCheckout, 'scripts/notion-agent-scenarios.json'), 'Use the bound next scenario corpus');
+  checkAgentContractCoverage(corpus, await json(verification.contractIndex.path));
   // Package paths are controller facts. A connected Notion projection may have
   // identical bytes or a similar Git path, so a basename is not package proof.
   const packagePaths = [join(cliCheckout, 'skills/notion/ntn-skills-maintain'),
@@ -302,7 +351,7 @@ async function input(config) {
     assert.equal(bindings.private.fixture.libraries.A.library_id, config.library);
     assert.equal(bindings.private.fixture.libraries.B.library_id, config.additionalLibrary.library);
   } else assert.equal(config.additionalLibrary, undefined, 'Additional Sources are reserved for the finite Library journeys');
-  return { corpus, bindings, scenario };
+  return { corpus, bindings, scenario, verification };
 }
 
 /** One additional explicitly reviewed root, never discovery of arbitrary Sources. */
@@ -356,9 +405,14 @@ export function workflowSelectedLibrary(config, snapshot) {
 
 export async function planAgentWorkflow(config) {
   if (config.profile === 'native-onboarding') return (await import('./notion-agent-onboarding.mjs')).planOnboardingWorkflow(config);
-  const { scenario } = await input(config);
+  const { scenario, verification } = await input(config);
+  return workflowPlan(config, scenario, verification);
+}
+
+function workflowPlan(config, scenario, verification) {
   const projectOverrides = agentWorkflowProjectSettings({}, scenario);
   return { version: 1, scope: config.scope, status: 'prepared_not_executed', scenario: scenario.id,
+    verification,
     contracts: scenario.contract_ids, profile: config.profile, provider: 'magpie', model: 'group/worker', thinkingLevel: 'high',
     turns: scenario.turns.map(turn => ({ id: turn.id, promptSha256: sha(turn.prompt), events: (turn.before ?? []).map(event => event.kind), assertions: turn.expect.map(expect => expect.kind) })),
     preserved: ['normal HOME and global native roots', 'normal extensions and MCP', 'normal Broker local roots', 'original natural prompts'],
@@ -370,21 +424,7 @@ export async function planAgentWorkflow(config) {
       ? { actor: 'fixture-controller', command: ['auth', 'mcp', 'login', '--no-browser'], timeoutMs: 300000, state: 'new-owned-run-roots' }
       : { status: 'not_required' },
     oracle: 'controller-only files; no tools, expected answers or verification Skill inserted into subject prompts',
-    scopeBoundary: 'project candidate using the real daily environment; not a two-machine installed-delivery result' };
-}
-
-async function sourceIdentity(path, repository) {
-  const cwd = await command(['git', '-C', path, 'rev-parse', '--show-toplevel'], root);
-  const commit = await command(['git', 'rev-parse', 'HEAD'], cwd);
-  const status = await command(['git', 'status', '--porcelain=v1'], cwd);
-  const files = (await command(['git', 'ls-files', '--cached', '--others', '--exclude-standard', '-z'], cwd)).split('\0').filter(Boolean);
-  const hashes = [];
-  for (const name of files.sort()) {
-    const path = join(cwd, name);
-    if (await exists(path)) hashes.push([name, sha(await readFile(path))]);
-    else hashes.push([name, 'absent']);
-  }
-  return { repository, commit, dirty: status.length > 0, tree_sha256: sha(JSON.stringify(hashes)) };
+    scopeBoundary: 'Natural model behavior through ordinary Pi and the verified package, using owned Store/config/session state. Ordinary production Store, service and fleet adoption require their separate actual installation evidence.' };
 }
 
 // Seal existing observer outputs from each original process segment. This adds
@@ -444,8 +484,8 @@ async function writeObservers(control, config, storeRoot, bodies, index) {
   await writeFile(sourcePreload, sourceObserverPreloadSource({ output: files.source, checkoutRoot: root, clockId, processDirectory,
     cliPath: join(config.brokerRoot, 'dist/ntn-skills.mjs'), ownerParentPid: process.pid,
     ownerPackage: { packageName: '@earendil-works/pi-coding-agent', binName: 'pi' } }), { flag: 'wx', mode: 0o600 });
-  await writeFile(sdkPreload, "import fs from 'node:fs';import {channel} from 'node:diagnostics_channel';import {createHash} from 'node:crypto';import {isMainThread} from 'node:worker_threads';const hash=value=>createHash('sha256').update(value).digest('hex');\n"
-    + safeRequestMetrics.toString() + '\nif(isMainThread&&process.ppid===' + process.pid + '){const sdk=(' + observeGraphSdk.toString()
+  await writeFile(sdkPreload, "import fs from 'node:fs';import {channel} from 'node:diagnostics_channel';import crypto,{createHash} from 'node:crypto';import path from 'node:path';import {execFileSync} from 'node:child_process';import {isMainThread} from 'node:worker_threads';const hash=value=>createHash('sha256').update(value).digest('hex');\n"
+    + safeRequestMetrics.toString() + '\nif(' + sourceOwnerExpression({ ownerParentPid: process.pid, ownerPackage: { packageName: '@earendil-works/pi-coding-agent', binName: 'pi' } }) + '.owned){const sdk=(' + observeGraphSdk.toString()
     + ')({channel,fs,safeMetrics:safeRequestMetrics,paths:' + JSON.stringify({ ledger: files.sdk, responses, storeRoot: storeRoot })
     + '});let done=false;const finish=()=>{if(!done){done=true;sdk.close();}};process.once("beforeExit",finish);process.once("exit",finish);}\n', { flag: 'wx', mode: 0o600 });
   return { files, extensions, processDirectory, hostDirectory, preloads: [hostPreload, sourcePreload, sdkPreload] };
@@ -454,12 +494,12 @@ async function writeObservers(control, config, storeRoot, bodies, index) {
 /** Invoke through candidate-run --live. All private event handling stays here. */
 export async function runAgentWorkflow(config) {
   if (config.profile === 'native-onboarding') return (await import('./notion-agent-onboarding.mjs')).runOnboardingWorkflow(config);
-  const { corpus, bindings, scenario } = await input(config);
+  const { corpus, bindings, scenario, verification } = await input(config);
   const { analyzeNotionAgentTurn, inspectNotionAgentSession, captureNotionAgentSelection } = await import('./notion-agent-analysis.mjs');
   const { runAgentFixtureEvent } = await import('./notion-agent-fixtures.mjs');
   assert.ok(process.env.NOTION_API_TOKEN?.trim(), 'Use the already authorized Notion identity');
   assert.ok(!process.env.PI_CODING_AGENT_DIR && !process.env.CONTEXT_BROKER_CONFIG, 'Keep the normal HOME and Pi agent configuration');
-  const plan = await planAgentWorkflow(config), runId = randomUUID();
+  const plan = workflowPlan(config, scenario, verification), runId = randomUUID();
   await mkdir(config.evidenceRoot, { recursive: true, mode: 0o700 });
   const evidence = await mkdtemp(join(config.evidenceRoot, config.profile + '-' + config.scenarioId + '-'));
   for (const body of Object.values(bindings.private.bodies).filter(body => body.origin === 'paired-package')) {
@@ -512,10 +552,10 @@ export async function runAgentWorkflow(config) {
   await mkdir(env.NTN_SKILLS_CONFIG_HOME, { recursive: true, mode: 0o700 });
   await save(join(env.NTN_SKILLS_CONFIG_HOME, 'config.json'), { default_library: config.library });
   if (scenario.fixture.environment?.catalog === 'unauthorized') env.NOTION_API_TOKEN = 'secret_owned_agent_workflow_invalid_identity';
-  const selectedHost = await resolveHost('pi'), host = { ...selectedHost, parent_pid: process.pid, launcher: await identity(selectedHost.path) };
+  const selectedHost = await resolveHost('pi', { ordinary: true }), host = { ...selectedHost, parent_pid: process.pid, launcher: await identity(selectedHost.path) };
   let selection;
   const result = { version: 1, scope: config.scope, status: 'running', runId, evidence, startedAt: new Date().toISOString(), plan,
-    sourceTuple: await Promise.all([sourceIdentity(config.brokerRoot, 'broker'), sourceIdentity(config.cliRoot, 'cli')]),
+    verification, sourceTuple: verification.sources.map(({ repository, commit, dirty, tree_sha256 }) => ({ repository, commit, dirty, tree_sha256 })),
     baseline, cliFiles, loadedPackageFiles, runtime, build, host, hostArtifact: await identity(host.identity), before, registration,
     configuration: { normalHome: true, normalAgentDir: true, normalMcpAndExtensions: true, profile: config.profile, ownStateOnly: true,
       temporaryRoot: env.TMPDIR, projectContext, temporaryFiles: 'environment-convention-not-sandbox', model: 'magpie/group/worker', thinkingLevel: 'high' },
@@ -536,7 +576,7 @@ export async function runAgentWorkflow(config) {
     assert.deepEqual(await identity(host.path), host.launcher, 'The ordinary Pi launcher changed before this segment');
     // A public management command already has a ten-minute finite budget. A
     // natural turn may inspect, execute and read it back before responding.
-    rpc = await startRpc({ host: 'pi', cwd, env: actualEnv, args, timeoutMs: plan.limits.promptTimeoutMs });
+    rpc = await startRpc({ host: 'pi', ordinary: true, cwd, env: actualEnv, args, timeoutMs: plan.limits.promptTimeoutMs });
     const state = await rpc.command('get_state');
     const pid = rpc.lifecycle[0].pid;
     segment = { index: segmentIndex, control, observer, sessionId: state.sessionId, sessionFile: state.sessionFile, args, cwd, pid, lifecycle: rpc.lifecycle };
@@ -763,8 +803,14 @@ export async function runAgentWorkflow(config) {
     catch (error) { result.analysisError = { code: error.code ?? error.name, message: error.message }; result.status = 'failed'; }
     result.normalConfigurationUnchanged = (await identity(settingsPath)).sha256 === before.settings.sha256 && (await identity(sourcePath)).sha256 === before.source.sha256;
     result.loadedFilesUnchanged = (await Promise.all([...baseline, ...cliFiles, ...loadedPackageFiles].map(async file => (await identity(file.path)).sha256 === file.sha256))).every(Boolean);
-    result.sourceTupleAfter = await Promise.all([sourceIdentity(config.brokerRoot, 'broker'), sourceIdentity(config.cliRoot, 'cli')]);
-    result.sourceUnchanged = JSON.stringify(result.sourceTupleAfter) === JSON.stringify(result.sourceTuple);
+    try {
+      result.verificationAfter = await verifyWorkflowInstallation(config);
+      result.sourceTupleAfter = result.verificationAfter.sources.map(({ repository, commit, dirty, tree_sha256 }) => ({ repository, commit, dirty, tree_sha256 }));
+      result.sourceUnchanged = JSON.stringify(result.verificationAfter) === JSON.stringify(result.verification);
+    } catch (error) {
+      result.sourceUnchanged = false;
+      result.sourceVerificationError = { code: error.code ?? error.name, message: error.message };
+    }
     if (!result.normalConfigurationUnchanged || !result.loadedFilesUnchanged || !result.sourceUnchanged) result.status = 'failed';
     for (const item of result.segments) {
       if (await exists(item.sessionFile)) item.sessionArtifact = await identity(item.sessionFile);
@@ -778,9 +824,11 @@ export async function runAgentWorkflow(config) {
 }
 
 async function writeWorkflowReceipts(result, config) {
-  const cliCheckout = await command(['git', '-C', config.cliRoot, 'rev-parse', '--show-toplevel'], root);
-  const index = await json(join(cliCheckout, 'verification/skill-domains.json'));
-  const { assertRunReceipt } = await import(pathToFileURL(join(cliCheckout, 'verification/run-receipt.mjs')).href);
+  const { contractIndex, receiptValidator } = result.verification;
+  for (const artifact of [contractIndex, receiptValidator])
+    assert.deepEqual(await identity(artifact.path), artifact, 'The bound next verification contract changed');
+  const index = await json(contractIndex.path);
+  const { assertRunReceipt } = await import(pathToFileURL(receiptValidator.path).href);
   const sourceIds = result.plan.contracts.filter(id => id.startsWith('C'));
   const scenarioIds = result.plan.contracts.filter(id => id.startsWith('T'));
   assert.ok(scenarioIds.length, 'Natural journeys must bind at least one existing T scenario');
@@ -792,7 +840,7 @@ async function writeWorkflowReceipts(result, config) {
     const receipt = { version: 1, run_id: result.runId + '-' + scenarioId, contract_ids: contracts, scenario_id: scenarioId,
       status: result.status, command: { argv: [process.execPath, ...process.argv.slice(1)], cwd: process.cwd() },
       started_at: result.startedAt, finished_at: result.finishedAt, source_tuple: result.sourceTuple,
-      loaded_artifacts: [...result.baseline.map((file, i) => ({ role: ['broker-package', 'broker-entry', 'embedded-cli', 'embedded-sdk', 'runtime-manifest'][i], path: file.realpath, sha256: file.sha256 })),
+      loaded_artifacts: [...result.baseline.map((file, i) => ({ role: ['broker-package', 'broker-entry', 'embedded-cli', 'embedded-sdk', 'runtime-manifest', 'embedded-ref', 'embedded-management'][i], path: file.realpath, sha256: file.sha256 })),
         { role: 'pi', path: result.hostArtifact.realpath, sha256: result.hostArtifact.sha256 }],
       environment: { machine: hostname(), runtime: process.version, scope_fingerprint: sha(JSON.stringify({ profile: config.profile, source: result.before.source, settings: result.before.settings, library: config.library })) },
       initial_state: { cache: 'cold', session: 'fresh-session; declared lifecycle events retained in raw evidence', oracle: 'independent', proof: { uri: initial.path, sha256: initial.sha256 } },

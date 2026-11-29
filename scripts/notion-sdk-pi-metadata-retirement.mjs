@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 
 const hash = bytes => createHash('sha256').update(bytes).digest('hex');
@@ -12,12 +12,22 @@ export function metadataRetirementState(path) {
   const db = new DatabaseSync(path, { readOnly: true });
   try {
     assert.equal(db.prepare('PRAGMA application_id').get().application_id, 0x4e544e43);
+    const directory = join(dirname(path), 'packages');
+    const packages = (existsSync(directory) ? readdirSync(directory, { withFileTypes: true }) : [])
+      .filter(entry => entry.isDirectory() && /^s_[a-f0-9]{64}$/.test(entry.name))
+      .flatMap(entry => {
+        const manifest = join(directory, entry.name, 'manifest.json');
+        // An unpublished producer directory is not an installed package.
+        if (!existsSync(manifest)) return [];
+        const bytes = readFileSync(manifest);
+        return [{ artifact_id: entry.name, manifest_bytes: bytes.length, manifest_sha256: hash(bytes) }];
+      }).sort((a, b) => a.artifact_id.localeCompare(b.artifact_id));
     return {
       catalogs: db.prepare('SELECT scope,selection,generation,payload FROM catalogs ORDER BY scope,selection').all()
         .map(row => ({ ...row, payload_sha256: hash(row.payload) })),
       fences: db.prepare("SELECT scope,identity,generation,retired_through FROM cache_fences WHERE identity LIKE 'catalog-%' ORDER BY scope,identity").all().map(row => ({ ...row })),
       identities: db.prepare('SELECT id,scope FROM identities ORDER BY id').all().map(row => ({ ...row })),
-      snapshots: db.prepare('SELECT count(*) AS count FROM snapshots').get().count,
+      packages,
     };
   } finally { db.close(); }
 }
@@ -26,7 +36,7 @@ export function metadataRetirementState(path) {
  * consumer Store after its actual readonly discovery. No body or session is copied. */
 export function seedMetadataRetirement({ path, library, base }) {
   const before = metadataRetirementState(path);
-  assert.equal(before.snapshots, 0, 'Discovery must not preload original bodies');
+  assert.deepEqual(before.packages, [], 'Explicit metadata discovery must not preload installed bodies');
   const scopes = [...new Set(before.identities.map(row => row.scope))];
   assert.equal(scopes.length, 1);
   const scope = scopes[0], foreignScope = 'f'.repeat(64);
@@ -78,7 +88,7 @@ export function seedMetadataRetirement({ path, library, base }) {
   } catch (error) { db.exec('ROLLBACK'); throw error; }
   finally { db.close(); }
   const after = metadataRetirementState(path);
-  assert.equal(after.snapshots, 0); assert.deepEqual(after.identities, before.identities);
+  assert.deepEqual(after.packages, []); assert.deepEqual(after.identities, before.identities);
   const seed = { version: 1, path, directory, library, scope, target_database: targetDatabase,
     seeded_by_pid: process.pid, seeded_monotonic_ns: process.hrtime.bigint().toString(),
     target: { scope: target.scope, selection: target.selection, generation: target.generation },
@@ -123,11 +133,11 @@ export function readMetadataRetirementEvidence(base) {
   return { seed, snapshots };
 }
 
-export function assertMetadataRetirementEvidence({ seed, snapshots, events, source, piPid }) {
+export function assertMetadataRetirementEvidence({ seed, snapshots, events, source, frames, piPid }) {
   const sameCatalog = (state, reference) => state.catalogs.find(row => row.scope === reference.scope && row.selection === reference.selection);
   const sameFence = (state, reference) => state.fences.find(row => row.scope === reference.scope && row.identity === catalogIdentity(reference.selection));
   assert.equal(seed.version, 1); assert.equal(seed.copied_consumer_state, false); assert.equal(seed.copied_bodies, false);
-  assert.equal(seed.before.snapshots, 0); assert.equal(seed.after.snapshots, 0);
+  assert.deepEqual(seed.before.packages, []); assert.deepEqual(seed.after.packages, []);
   assert.equal(seed.inserted.length, 4);
   assert.deepEqual(seed.inserted.map(row => row.role), ['affected-complete', 'affected-incomplete', 'unrelated-current', 'foreign-current']);
   const affected = seed.inserted.filter(row => row.role.startsWith('affected-'));
@@ -165,11 +175,28 @@ export function assertMetadataRetirementEvidence({ seed, snapshots, events, sour
   assert.equal(close.event.code, 0); assert.equal(close.event.signal, null);
   assert.ok(['ready', 'already_ready'].includes(result.event.status)); assert.equal(result.event.phase, 'management');
   assert.ok(BigInt(close.observer_monotonic_ns) < BigInt(result.observer_monotonic_ns));
-  for (const row of [...affected, seed.target]) {
-    assert.deepEqual(sameCatalog(close.state, row), sameCatalog(seed.after, row), 'Seed must remain visible at actual manager close');
+  const validCatalog = row => {
+    assert.ok(row && Number.isSafeInteger(row.generation) && row.generation > 0);
+    const value = JSON.parse(row.payload);
+    assert.equal(row.scope, seed.scope); assert.equal(value.scope, seed.scope); assert.equal(value.library_id, seed.library);
+    assert.equal(value.generation, row.generation); assert.equal(value.coverage?.exhaustive, true);
+    assert.deepEqual(value.coverage.failed_sources, []);
+    assert.ok(value.databases.some(database => database.database_id === seed.target_database
+      && database.shared_library?.version === 2 && database.shared_library.library_id === seed.library));
+    assert.ok(Array.isArray(value.records) && value.records.every(record => record.locator?.type === 'shared_skill'
+      && record.locator.library_id === seed.library && record.locator.database_id === seed.target_database));
+    return value;
+  };
+  for (const row of affected) assert.deepEqual(sameCatalog(close.state, row), sameCatalog(seed.after, row),
+    'The two seeded selections must remain exact until actual manager close');
+  const closedTarget = sameCatalog(close.state, seed.target); validCatalog(closedTarget);
+  assert.ok(closedTarget.generation >= seed.target.generation, 'A pre-management service observation may advance the current catalog');
+  const retired = [...affected, { ...seed.target, generation: closedTarget.generation }];
+  for (const row of retired) {
     assert.equal(sameCatalog(result.state, row), undefined, 'Management finalization must retire affected catalogs before publishing its result');
     const fence = sameFence(result.state, row); assert.ok(fence);
     assert.ok(fence.retired_through >= row.generation);
+    assert.ok(fence.generation >= row.generation);
   }
   for (const snapshot of observed) for (const row of canaries) {
     assert.deepEqual(sameCatalog(snapshot.state, row), sameCatalog(seed.after, row), 'Unrelated/foreign catalog bytes changed');
@@ -180,35 +207,66 @@ export function assertMetadataRetirementEvidence({ seed, snapshots, events, sour
     && BigInt(row.observer_monotonic_ns) > BigInt(result.observer_monotonic_ns));
   assert.equal(synchronizations.length, 1, 'The management receipt must hand off to one real service synchronization');
   const synchronized = synchronizations[0]; assert.equal(synchronized.event.status, 'completed');
-  for (const row of [...affected, seed.target]) assert.equal(sameCatalog(synchronized.state, row), undefined,
-    'Service synchronization must not rebuild the explicit remote catalog');
+  for (const snapshot of observed.filter(row => BigInt(row.observer_monotonic_ns) > BigInt(result.observer_monotonic_ns))) {
+    for (const row of affected) assert.equal(sameCatalog(snapshot.state, row), undefined, 'Unused retired selections must stay retired');
+    const rebuilt = sameCatalog(snapshot.state, seed.target);
+    if (rebuilt) {
+      validCatalog(rebuilt);
+      assert.ok(rebuilt.generation > closedTarget.generation, 'A rebuilt catalog must be newer than the generation actually retired');
+      const fence = sameFence(snapshot.state, seed.target);
+      assert.equal(fence.generation, rebuilt.generation); assert.ok(fence.retired_through >= closedTarget.generation);
+    }
+  }
+  // The service owns the one persistent catalog. A sync may rebuild those facts
+  // before a later explicit list; that is not a second Broker/native directory.
   const lists = observed.filter(row => row.kind === 'context-broker.notion-sdk-result' && row.event.operation === 'list'
-    && BigInt(row.observer_monotonic_ns) > BigInt(result.observer_monotonic_ns));
-  assert.ok(lists.length > 0, 'A complete actual SDK catalog refresh must follow retirement');
+    && row.event.value?.freshness?.policy === 'refresh' && row.event.value.freshness.stale === false
+    && BigInt(row.observer_monotonic_ns) > BigInt(synchronized.observer_monotonic_ns));
+  assert.equal(lists.length, 1, 'One actual explicit catalog refresh must follow service synchronization');
   const rebuilt = lists.find(row => {
     const catalog = sameCatalog(row.state, seed.target);
-    return catalog && catalog.generation > seed.target.generation && JSON.parse(catalog.payload).coverage?.exhaustive === true;
+    return catalog && catalog.generation > closedTarget.generation && JSON.parse(catalog.payload).coverage?.exhaustive === true;
   });
   assert.ok(rebuilt, 'The retired current selection was not rebuilt completely at a new generation');
-  const catalog = JSON.parse(sameCatalog(rebuilt.state, seed.target).payload);
-  assert.equal(catalog.scope, seed.scope); assert.equal(catalog.library_id, seed.library);
-  assert.ok(catalog.databases.every(row => !row.shared_library || row.shared_library.version === 2));
+  const catalog = validCatalog(sameCatalog(rebuilt.state, seed.target));
   const returned = rebuilt.event.value;
   assert.equal(returned.scope, seed.scope); assert.equal(returned.library_id, seed.library);
   assert.equal(returned.coverage.exhaustive, true); assert.deepEqual(returned.coverage.failed_sources, []);
+  assert.deepEqual(returned.records, catalog.records); assert.deepEqual(returned.databases, catalog.databases);
+  const listStart = events.filter(row => row.kind === 'context-broker.notion-sdk' && row.event === 'start'
+    && row.operation === 'list' && row.id === rebuilt.event.id && row.observer_pid === piPid);
+  const listEnd = events.filter(row => row.kind === 'context-broker.notion-sdk' && row.event === 'end'
+    && row.operation === 'list' && row.id === rebuilt.event.id && row.observer_pid === piPid);
+  assert.equal(listStart.length, 1); assert.equal(listEnd.length, 1); assert.equal(listEnd[0].status, 'completed');
+  assert.ok(BigInt(listStart[0].observer_monotonic_ns) < BigInt(rebuilt.event.observer_monotonic_ns));
+  assert.ok(BigInt(listEnd[0].observer_monotonic_ns) >= BigInt(rebuilt.event.observer_monotonic_ns));
   assert.ok(source.some(row => row.phase === 'materialize' && row.method === 'GET' && row.status === 200
     && row.terminal === 'finished' && row.request_bytes_complete === true && row.response_bytes_complete === true
-    && row.semantic_write !== true && BigInt(row.started_monotonic_ns) > BigInt(result.observer_monotonic_ns)
+    && row.semantic_write !== true && BigInt(row.started_monotonic_ns) >= BigInt(listStart[0].observer_monotonic_ns)
     && BigInt(row.ended_monotonic_ns) <= BigInt(rebuilt.event.observer_monotonic_ns)), 'No actual complete catalog readback HTTP after retirement');
   const consumes = events.filter(row => row.kind === 'context-broker.notion-sdk-result' && row.operation === 'consume'
     && row.observer_pid === piPid && row.value?.status === 'ready');
   assert.ok(consumes.length > 0);
   assert.ok(consumes.every(row => BigInt(row.observer_monotonic_ns) > BigInt(synchronized.event.observer_monotonic_ns)),
     'Selected consumption must follow the service synchronization');
-  assert.ok(consumes.some(row => BigInt(row.observer_monotonic_ns) < BigInt(rebuilt.observer_monotonic_ns)),
-    'The explicit catalog must rebuild only after the selected graph already consumed successfully');
+  assert.ok(consumes.some(row => BigInt(row.observer_monotonic_ns) < BigInt(listStart[0].observer_monotonic_ns)),
+    'The later explicit refresh must follow complete selected consumption');
+  assert.ok(Array.isArray(frames));
+  const toolStarts = frames.map((frame, index) => ({ frame, index })).filter(({ frame }) =>
+    frame.type === 'tool_execution_start' && frame.toolCallId === 'post-retirement-list');
+  assert.equal(toolStarts.length, 1);
+  const tool = toolStarts[0]; assert.equal(tool.frame.toolName, 'notion_list'); assert.equal(tool.frame.args?.refresh, true);
+  const users = frames.map((frame, index) => ({ frame, index })).filter(({ frame, index }) =>
+    index < tool.index && frame.type === 'message_start' && frame.message?.role === 'user');
+  assert.ok(users.length >= 2, 'Explicit refresh needs a later independent user request');
+  const priorInput = users.at(-2).index, nextInput = users.at(-1).index;
+  assert.ok(frames.slice(priorInput + 1, nextInput).some(frame => frame.type === 'agent_settled' && frame.aborted === false),
+    'Steering/follow-up inside the same activity cannot stand in for the next independent request');
+  assert.ok(frames.slice(tool.index + 1).some(frame => frame.type === 'tool_execution_end'
+    && frame.toolCallId === 'post-retirement-list' && frame.isError === false));
   return { version: 1, consumer_scope: seed.scope, manager_pid: close.event.child_pid, affected_catalogs_retired: affected.length,
-    canaries_preserved: canaries.length, prior_generation: seed.target.generation,
+    canaries_preserved: canaries.length, seed_generation: seed.target.generation, prior_generation: closedTarget.generation,
+    synchronized_generation: sameCatalog(synchronized.state, seed.target)?.generation ?? null,
     refreshed_generation: sameCatalog(rebuilt.state, seed.target).generation,
-    service_sync_id: synchronized.event.id, catalog_result_id: rebuilt.event.id, selected_consume_before_explicit_catalog: true };
+    service_sync_id: synchronized.event.id, catalog_result_id: rebuilt.event.id, selected_consume_before_explicit_refresh: true };
 }

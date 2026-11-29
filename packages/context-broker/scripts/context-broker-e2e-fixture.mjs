@@ -40,14 +40,21 @@ export function isolatedEnv({ base, agentDir, ...overrides }) {
 
 const hostCommands = new Map();
 
-export async function resolveHost(host) {
-  if (hostCommands.has(host)) return hostCommands.get(host);
+export async function resolveHost(host, { ordinary = false } = {}) {
+  const key = JSON.stringify([host, ordinary]);
+  if (hostCommands.has(key)) return hostCommands.get(key);
   let executable;
   for (const candidate of isAbsolute(host) ? [host] : (process.env.PATH ?? "").split(delimiter).map(dir => join(dir, host))) {
     try { await access(candidate, constants.X_OK); executable = resolve(candidate); break; }
     catch (error) { if (isAbsolute(host) || (error.code !== "ENOENT" && error.code !== "EACCES" && error.code !== "ENOTDIR")) throw error; }
   }
   if (!executable) throw new Error(`${host}: executable not found on PATH`);
+  if (ordinary) {
+    // Daily acceptance executes the real launcher and its normal runtime lookup.
+    const command = { file: executable, prefix: [], path: executable, identity: await realpath(executable) };
+    hostCommands.set(key, command);
+    return command;
+  }
   const prefix = async (path) => {
     const handle = await open(path, "r");
     try {
@@ -72,12 +79,12 @@ export async function resolveHost(host) {
   const command = /^#!(?:\/usr\/bin\/env node|\/[^\s]+\/node)\r?\n/.test(script)
     ? { file: process.execPath, prefix: [executable], path: executable, identity: await realpath(executable) }
     : { file: executable, prefix: [], path: executable, identity: await realpath(executable) };
-  hostCommands.set(host, command);
+  hostCommands.set(key, command);
   return command;
 }
 
-export async function spawnHost(host, args, options) {
-  const command = await resolveHost(host);
+export async function spawnHost(host, args, { ordinary = false, ...options } = {}) {
+  const command = await resolveHost(host, { ordinary });
   const child = spawn(command.file, [...command.prefix, ...args], { ...options, detached: process.platform !== "win32" });
   const ledger = options?.env?.BROKER_E2E_PROCESS_LEDGER;
   if (ledger) {

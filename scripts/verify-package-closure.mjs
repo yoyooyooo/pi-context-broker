@@ -63,7 +63,9 @@ export function verifyBundledRuntime({ manifest, cliBytes, sdkBytes, managementB
   return hashes;
 }
 export function packageInstallationEnvironment({ home, base, cache, proxy }) {
-  const env = { PATH: `${dirname(process.execPath)}:/usr/bin:/bin:/usr/sbin:/sbin`, HOME: home, TMPDIR: base, LANG: "en_US.UTF-8" };
+  assert.ok(isAbsolute(home) && isAbsolute(base), "Installation HOME and temporary paths must be explicitly owned absolute paths");
+  const env = { PATH: `${dirname(process.execPath)}:/usr/bin:/bin:/usr/sbin:/sbin`, HOME: home, TMPDIR: base, LANG: "en_US.UTF-8",
+    NTN_SKILLS_SCHEDULER_ROOT: join(base, "request-scheduler") };
   if (cache !== undefined) {
     assert.ok(isAbsolute(cache), "An installation download cache must be an absolute path");
     env.npm_config_cache = cache;
@@ -78,13 +80,38 @@ export function packageInstallationEnvironment({ home, base, cache, proxy }) {
   }
   return env;
 }
+export function verifySdkProcessIsolation(result) {
+  assert.ok(Number.isSafeInteger(result.worker_pid) && result.worker_pid > 0, "The actual installed SDK worker PID is required");
+  assert.ok(Array.isArray(result.process_observations), "Installed SDK process observations are required");
+  for (const event of result.process_observations) {
+    assert.deepEqual(Object.keys(event).sort(), ["api", "args", "command"]);
+    assert.equal(event.api, "spawnSync"); assert.equal(event.command, "/bin/ps");
+    assert.ok(Array.isArray(event.args) && event.args.length === 4
+      && event.args[0] === "-p" && event.args[1] === String(result.worker_pid)
+      && event.args[2] === "-o" && event.args[3] === "lstart=",
+    "Only exact read-only process birth checks may run during SDK consumption");
+  }
+  assert.equal(result.child_starts, result.process_observations.length);
+  assert.equal(result.process_identity_reads, result.process_observations.length);
+  assert.equal(result.cli_child_starts, 0, "SDK consumption must never launch a CLI");
+  assert.ok(Array.isArray(result.cases) && result.cases.length > 0);
+  for (const item of result.cases) {
+    assert.ok(Number.isSafeInteger(item.child_starts) && item.child_starts >= 0);
+    assert.equal(item.child_starts, item.process_identity_reads);
+    assert.equal(item.cli_child_starts, 0);
+  }
+  assert.equal(result.cases.reduce((sum, item) => sum + item.child_starts, 0), result.child_starts,
+    "Every observed process check must belong to an installed SDK case");
+}
 export async function verifyPackageClosure({ brokerArchive, ternArchive, brokerManifest, base, downloads = {} }) {
   base ??= await mkdtemp(join(tmpdir(), "broker-strict-closure-"));
   await mkdir(base, { recursive: true });
   const home = join(base, "home");
   await mkdir(home, { recursive: true });
   // No user npm config, NODE_PATH, NODE_OPTIONS, alternate CLI or host helper.
-  const env = { PATH: `${dirname(process.execPath)}:/usr/bin:/bin:/usr/sbin:/sbin`, HOME: home, TMPDIR: base, LANG: "en_US.UTF-8" };
+  const env = packageInstallationEnvironment({ home, base });
+  // The package gate owns its request queue as well as HOME; ordinary admission
+  // otherwise shares the user's quota queue even when content roots differ.
   // Only npm gets the selected public download cache/transport. Runtime checks
   // retain the empty HOME and do not inherit either these settings or the host.
   const installEnv = packageInstallationEnvironment({ home, base, ...downloads });

@@ -12,14 +12,14 @@ import { startRpc } from '../packages/context-broker/scripts/context-broker-rpc-
 import { resolveHost } from '../packages/context-broker/scripts/context-broker-e2e-fixture.mjs';
 import { consumptionCostExtensionSource, readConsumptionCostEvents } from './skill-consumption-cost.mjs';
 import { providerTransportExtensionSource, readProviderTransport, providerApplicationCompletion } from './skill-consumption-provider.mjs';
-import { sourceObserverPreloadSource, readSourceObservation } from './skill-consumption-source-observer.mjs';
+import { sourceObserverPreloadSource, readSourceObservation, sourceOwnerExpression } from './skill-consumption-source-observer.mjs';
 import { observeGraphSdk } from './notion-skill-graph-model-evidence.mjs';
 import { observeOwnedArtifactReads } from './notion-sdk-observers.mjs';
 import { safeRequestMetrics } from './notion-default-context.mjs';
 import { reviewedPiToolRuntimeProfile } from './notion-agent-tool-lineage.mjs';
 import { createOwnedGraphProject, retainGeneratedPlan } from './notion-skill-graph-project.mjs';
 import { verifyPreparationEvidence, verifyConsumptionEffects } from './skill-preparation-evidence.mjs';
-import { verifyBundledRuntime } from './verify-package-closure.mjs';
+import { verifyBundledRuntime, verifySdkProcessIsolation } from './verify-package-closure.mjs';
 import { providerBodyOccurrences as candidatePayloadBodies } from './provider-body-contract.mjs';
 import { startObservedConsumer, dailyObserverPreloadSource, observedRows, classifyDailyHttp } from './pi-host-observation.mjs';
 export { candidatePayloadBodies };
@@ -1378,7 +1378,7 @@ export function validateCandidateArtifactReceipt(artifact, actual) {
     && installed.cases.every(result => typeof result.name === 'string' && result.name && result.status === 'passed')
     && new Set(installed.cases.map(result => result.name)).size === installed.cases.length, 'Every recorded current SDK case must pass');
   for (const key of ['sdk_calls', 'http_requests']) assert.ok(Number.isSafeInteger(installed[key]) && installed[key] > 0, 'Missing actual installed ' + key);
-  assert.equal(installed.child_starts, 0); assert.equal(installed.semantic_writes, 0);
+  verifySdkProcessIsolation(installed); assert.equal(installed.semantic_writes, 0);
 }
 
 export async function runCandidate(config, { packageClosure, fileIdentity }) {
@@ -1435,7 +1435,7 @@ export async function runCandidate(config, { packageClosure, fileIdentity }) {
   const harness = await Promise.all([
     'scripts/verify-pi-daily-installation.mjs', 'scripts/verify-pi-daily-candidate.mjs', 'scripts/skill-consumption-cost.mjs',
     'scripts/skill-consumption-provider.mjs', 'scripts/skill-consumption-source-observer.mjs', 'scripts/notion-skill-graph-model-evidence.mjs',
-    'scripts/notion-sdk-observers.mjs', 'scripts/notion-default-context.mjs', 'scripts/pi-host-observation.mjs',
+    'scripts/notion-sdk-observers.mjs', 'scripts/notion-default-context.mjs', 'scripts/pi-host-observation.mjs', 'scripts/notion-agent-cli-process.mjs',
     'packages/context-broker/scripts/context-broker-rpc-harness.mjs', 'packages/context-broker/scripts/context-broker-e2e-fixture.mjs',
   ].map(path => fileIdentity(join(root, path))));
   await mkdir(config.evidenceRoot, { recursive: true, mode: 0o700 });
@@ -1459,18 +1459,18 @@ export async function runCandidate(config, { packageClosure, fileIdentity }) {
   if (previous) assert.deepEqual(await json(join(cwd, '.pi/settings.json')), projectSettings, 'The original owned project package mapping changed');
   else await save(join(cwd, '.pi/settings.json'), projectSettings);
   await save(sourcePath, source); await save(join(evidence, 'config.json'), config); await save(join(evidence, 'broker-files.json'), broker); await save(join(evidence, 'cli-files.json'), cli);
-  const clockId = randomUUID(), host = await resolveHost('pi');
+  const clockId = randomUUID(), host = await resolveHost('pi', { ordinary: true });
   assert.ok(host.identity.includes('/@earendil-works/pi-coding-agent/'));
   const costs = join(control, 'cost.jsonl'), transport = join(control, 'transport.jsonl'), tasks = join(control, 'tasks.jsonl'), sourceLedger = join(control, 'source.jsonl'), sdkLedger = join(control, 'sdk.jsonl'), objects = join(control, 'objects.jsonl');
   const costExtension = join(control, 'cost.mjs'), transportExtension = join(control, 'transport.mjs'), taskExtension = join(control, 'tasks.mjs'), sourcePreload = join(control, 'source.mjs'), sdkPreload = join(control, 'sdk.mjs');
   await writeFile(costExtension, consumptionCostExtensionSource({ output: costs, checkoutRoot: root, runId: clockId, sampleId: 'daily-candidate', clockId }), { mode: 0o600, flag: 'wx' });
   await writeFile(transportExtension, providerTransportExtensionSource({ output: transport, checkoutRoot: root, clockId }), { mode: 0o600, flag: 'wx' });
   await writeFile(taskExtension, candidateTaskExtensionSource({ referenceParser: join(config.brokerRoot, "src/native-reference.ts"), output: tasks, bodyFiles: config.expectedBodies ?? [] }), { mode: 0o600, flag: 'wx' });
-  await writeFile(sourcePreload, sourceObserverPreloadSource({ output: sourceLedger, checkoutRoot: root, clockId, cliPath: embedded.realpath, ownerParentPid: process.pid, ownerEntry: host.path }), { mode: 0o600, flag: 'wx' });
+  await writeFile(sourcePreload, sourceObserverPreloadSource({ output: sourceLedger, checkoutRoot: root, clockId, cliPath: embedded.realpath, ownerParentPid: process.pid, ownerPackage: { packageName: '@earendil-works/pi-coding-agent', binName: 'pi' } }), { mode: 0o600, flag: 'wx' });
   const state = join(cwd, 'ntn/state');
-  await writeFile(sdkPreload, "import fs from 'node:fs'; import fsPromises from 'node:fs/promises'; import {channel} from 'node:diagnostics_channel'; import {createHash} from 'node:crypto'; import {syncBuiltinESMExports} from 'node:module'; import {isMainThread} from 'node:worker_threads';\n"
+  await writeFile(sdkPreload, "import fs from 'node:fs'; import fsPromises from 'node:fs/promises'; import {channel} from 'node:diagnostics_channel'; import crypto,{createHash} from 'node:crypto'; import path from 'node:path'; import {execFileSync} from 'node:child_process'; import {syncBuiltinESMExports} from 'node:module'; import {isMainThread} from 'node:worker_threads';\n"
     + 'const hash=value=>createHash("sha256").update(value).digest("hex");\n' + safeRequestMetrics.toString() + '\n'
-    + 'if(isMainThread&&process.ppid===' + process.pid + '){const sdk=(' + observeGraphSdk.toString() + ')({channel,fs,safeMetrics:safeRequestMetrics,paths:' + JSON.stringify({ ledger: sdkLedger, responses, storeRoot: state }) + '});\n'
+    + 'if(' + sourceOwnerExpression({ ownerParentPid: process.pid, ownerPackage: { packageName: '@earendil-works/pi-coding-agent', binName: 'pi' } }) + '.owned){const sdk=(' + observeGraphSdk.toString() + ')({channel,fs,safeMetrics:safeRequestMetrics,paths:' + JSON.stringify({ ledger: sdkLedger, responses, storeRoot: state }) + '});\n'
     + 'const objects=(' + observeOwnedArtifactReads.toString() + ')({fs,fsPromises,hash,packages:' + JSON.stringify(join(state, 'packages'))
     + ',record:row=>fs.appendFileSync(' + JSON.stringify(objects) + ',JSON.stringify({monotonicNs:process.hrtime.bigint().toString(),...row})+"\\n",{mode:0o600})});syncBuiltinESMExports();let done=false;const finish=()=>{if(!done){done=true;objects.finish();sdk.close();}};process.once("beforeExit",finish);process.once("exit",finish);}\n', { mode: 0o600, flag: 'wx' });
   const hostHttpDirectory = join(control, 'http'); await mkdir(hostHttpDirectory, { mode: 0o700 });
@@ -1499,7 +1499,7 @@ export async function runCandidate(config, { packageClosure, fileIdentity }) {
       consumer = await observeCandidateConsumer(config, { environment: { ...env, NODE_OPTIONS: process.env.NODE_OPTIONS }, evidence, defaultEntry: standalone.realpath });
       result.initialServiceSync = await consumer.sync(config.library);
     }
-    rpc = await startRpc({ host: 'pi', cwd, env, args, timeoutMs: config.rpcTimeoutMs ?? 300000 });
+    rpc = await startRpc({ ordinary: true, host: 'pi', cwd, env, args, timeoutMs: config.rpcTimeoutMs ?? 300000 });
     const initial = await rpc.command('get_state');
     result.launch.readyNs = process.hrtime.bigint().toString(); result.launch.spawnReturnNs = rpc.lifecycle[0].monotonicNs;
     result.launch.readyAfterSpawnMs = Number(BigInt(result.launch.readyNs) - BigInt(result.launch.spawnReturnNs)) / 1e6;
@@ -1835,7 +1835,7 @@ export async function runCandidatePrint(config) {
   const observedSource = source.sources.find(source => source.id === config.sourceId);
   assert.equal(observedSource.discovery?.maxAge, '5m'); assert.equal(observedSource.activation?.maxAge, '5m');
   await save(join(control, 'source-config.json'), source); await save(join(evidence, 'config.json'), cliPolicy ? { ...config, publicCli: cliPolicy } : config);
-  const clockId = randomUUID(), host = await resolveHost('pi');
+  const clockId = randomUUID(), host = await resolveHost('pi', { ordinary: true });
   const costs = join(control, 'cost.jsonl'), transport = join(control, 'transport.jsonl'), tasks = join(control, 'tasks.jsonl');
   const sourceLedger = join(control, 'source.jsonl'), sdkLedger = join(control, 'sdk.jsonl'), hostOutput = join(control, 'host.json');
   const costExtension = join(control, 'cost.mjs'), transportExtension = join(control, 'transport.mjs'), taskExtension = join(control, 'tasks.mjs');
@@ -1861,9 +1861,9 @@ export async function runCandidatePrint(config) {
   await writeFile(transportExtension, providerTransportExtensionSource({ output: transport, checkoutRoot: root, clockId }), { flag: 'wx', mode: 0o600 });
   await writeFile(taskExtension, candidateTaskExtensionSource({ referenceParser: join(config.brokerRoot, "src/native-reference.ts"), output: tasks, bodyFiles: config.expectedBodies ?? [],
     payloadDirectory: payloads, hostOutput, projectRoot: project?.root ?? null }), { flag: 'wx', mode: 0o600 });
-  await writeFile(sourcePreload, sourceObserverPreloadSource({ output: sourceLedger, checkoutRoot: root, clockId, cliPath: baselineFiles[2].realpath, ownerParentPid: process.pid, ownerEntry: host.path }), { flag: 'wx', mode: 0o600 });
-  await writeFile(sdkPreload, "import fs from 'node:fs';import {channel} from 'node:diagnostics_channel';import {createHash} from 'node:crypto';import {isMainThread} from 'node:worker_threads';const hash=value=>createHash('sha256').update(value).digest('hex');\n"
-    + safeRequestMetrics.toString() + '\nif(isMainThread&&process.ppid===' + process.pid + '){const sdk=(' + observeGraphSdk.toString()
+  await writeFile(sourcePreload, sourceObserverPreloadSource({ output: sourceLedger, checkoutRoot: root, clockId, cliPath: baselineFiles[2].realpath, ownerParentPid: process.pid, ownerPackage: { packageName: '@earendil-works/pi-coding-agent', binName: 'pi' } }), { flag: 'wx', mode: 0o600 });
+  await writeFile(sdkPreload, "import fs from 'node:fs';import {channel} from 'node:diagnostics_channel';import crypto,{createHash} from 'node:crypto';import path from 'node:path';import {execFileSync} from 'node:child_process';import {isMainThread} from 'node:worker_threads';const hash=value=>createHash('sha256').update(value).digest('hex');\n"
+    + safeRequestMetrics.toString() + '\nif(' + sourceOwnerExpression({ ownerParentPid: process.pid, ownerPackage: { packageName: '@earendil-works/pi-coding-agent', binName: 'pi' } }) + '.owned){const sdk=(' + observeGraphSdk.toString()
     + ')({channel,fs,safeMetrics:safeRequestMetrics,paths:' + JSON.stringify({ ledger: sdkLedger, responses, storeRoot })
     + '});let done=false;const finish=()=>{if(!done){done=true;sdk.close();}};process.once("beforeExit",finish);process.once("exit",finish);}\n', { flag: 'wx', mode: 0o600 });
   const hostHttpDirectory = join(control, 'http'); await mkdir(hostHttpDirectory, { mode: 0o700 });

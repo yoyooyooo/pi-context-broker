@@ -95,7 +95,7 @@ list 必须报告 `explicit_library`、精确 `library_id`、穷尽覆盖、无�
 
 ## 输入与对象准备
 
-以下适用于 daily/no-native-skills。在 Broker 根目录工作。只使用当前配对 CLI/SDK 构建和正常 Pi 环境；确认凭据已通过正常环境提供。命令与日志不输出 token。准备阶段和被测 Pi 使用独立状态，不能复制 oracle 到被测缓存。
+以下适用于 daily/no-native-skills。从显式绑定的真实 `next` Broker 检出运行验证器，`cliRoot` 和 `brokerRoot` 指向实际安装的配对包。配置中的 `verification` 单独绑定两个源码检出的完整提交、权威 remote 名称和真实 URL、原始 paired-build 回执与两份归档。入口核对干净 `next`、该 remote 的实际 `next`、回执的源码文件和安装包完整字节；本地 seed remote 不能代替 GitHub 权威，安装目录不需要 Git，也不作为源码检出使用。确认凭据已通过正常环境提供。命令与日志不输出 token。准备阶段和被测 Pi 使用独立状态，不能复制 oracle 到被测缓存。
 
 准备器将 CLI config/state/cache/data 和 request scheduler 绑定到 fixture 自有根；被测 Pi 使用另一个本轮 state 根及 scheduler。`NTN_SKILLS_HOME` 不会改变 scheduler 的默认位置，必须同时设置 `NTN_SKILLS_SCHEDULER_ROOT`。运行初态回执记录实际 scheduler 路径，正常用户 scheduler 不作为 fixture 或模型验收的共享账本。
 
@@ -129,8 +129,19 @@ fixture 包含有限 kind、对象/版本/完整文件树、公开业务材料�
       "fixtureRoot": "/absolute/owned/new-fixture",
       "configPath": "/absolute/owned/new-workflow.json",
       "evidenceRoot": "/absolute/owned/evidence",
-      "brokerRoot": "/absolute/broker/packages/context-broker",
-      "cliRoot": "/absolute/cli/packages/cli",
+      "brokerRoot": "/absolute/ordinary-install/node_modules/pi-context-broker",
+      "cliRoot": "/absolute/ordinary-install/node_modules/ntn-skills",
+      "verification": {
+        "sources": {
+          "cli": { "root": "/absolute/cli-next", "commit": "REPLACE_WITH_40_HEX_CLI_COMMIT", "remote": "github", "url": "https://github.com/yoyooyooo/notion-skills-cli.git" },
+          "broker": { "root": "/absolute/broker-next", "commit": "REPLACE_WITH_40_HEX_BROKER_COMMIT", "remote": "github", "url": "https://github.com/yoyooyooo/pi-context-broker.git" }
+        },
+        "build": { "path": "/absolute/owned/original-build.json", "sha256": "REPLACE_WITH_64_HEX_BUILD_RECEIPT_SHA256" },
+        "archives": {
+          "cli": "/absolute/owned/ntn-skills.tgz",
+          "broker": "/absolute/owned/pi-context-broker.tgz"
+        }
+      },
       "sourceId": "notion",
       "library": "REPLACE_WITH_CANONICAL_LIBRARY_ROOT_UUID",
       "packageIndex": 0
@@ -148,7 +159,7 @@ fixture 包含有限 kind、对象/版本/完整文件树、公开业务材料�
     const input = JSON.parse(await readFile(process.argv[2], 'utf8'));
     const corpus = await loadAgentCorpus(input.scenarioFile);
     const [scenario] = selectAgentScenarios(corpus, { ids: [input.scenarioId] });
-    const index = JSON.parse(await readFile(join(input.cliRoot, '../../verification/skill-domains.json'), 'utf8'));
+    const index = JSON.parse(await readFile(join(input.verification.sources.cli.root, 'verification/skill-domains.json'), 'utf8'));
     checkAgentContractCoverage({ ...corpus, scenarios: [scenario] }, index);
     if (!scenario.profiles.includes(input.profile)) throw new Error('Scenario/profile precondition does not hold');
     await prepareAgentFixtures({
@@ -160,7 +171,7 @@ fixture 包含有限 kind、对象/版本/完整文件树、公开业务材料�
       version: 1, scope: 'notion-agent-workflow',
       scenarioFile: input.scenarioFile, scenarioId: input.scenarioId, profile: input.profile,
       bindingsFile: join(input.fixtureRoot, 'bindings.json'),
-      brokerRoot: input.brokerRoot, cliRoot: input.cliRoot,
+      brokerRoot: input.brokerRoot, cliRoot: input.cliRoot, verification: input.verification,
       sourceId: input.sourceId, library: input.library, packageIndex: input.packageIndex,
       evidenceRoot: input.evidenceRoot,
       model: 'magpie/group/worker', thinkingLevel: 'high',
@@ -180,16 +191,20 @@ fixture 包含有限 kind、对象/版本/完整文件树、公开业务材料�
 | version / scope | 1 / notion-agent-workflow |
 | scenarioFile / scenarioId / profile | 校验后的长期语料、选中 case、daily 或 no-native-skills |
 | bindingsFile | 本轮真实 fixture 绑定 JSON |
-| brokerRoot / cliRoot | 当前 next checkout 的 packages/context-broker 与 packages/cli；CLI checkout 提供同一份 verification 索引，不用任意同版本 npm 副本代替 |
+| brokerRoot / cliRoot | 实际安装的配对包根；逐项核原始归档与当前文件，不用版本字符串代替身份 |
+| verification.sources | 两个真实、干净 next 检出的 `{root,commit,remote,url}`；核实际 remote URL 后再查询其 next，完整提交须与该远端及 paired-build sources 一致。Broker 根还必须是正在执行的验证器检出，scenarioFile 必须来自该检出的现役语料。remote/url 必填，不能把保留为 origin 的本地 seed 当作权威 |
+| verification.build | 原始 `paired-build` JSON 的 `{path,sha256}`；保留原件，不为跨机目录改写其记录 |
+| verification.archives | CLI/Broker 两份实际归档的本机绝对路径；摘要和完整安装闭包必须与原 paired-build 的 packed candidate 相同 |
 | sourceId / library / packageIndex | 正常配置中所选 Notion source、canonical Library root UUID 与真实 Broker 注册位置 |
 | additionalLibrary | 仅 `library-journey` 使用 `{sourceId, library}`，明确声明唯一第二根；其他场景仍拒绝额外 enabled Notion Source |
 | evidenceRoot | 本轮自有原始结果根 |
 | model / thinkingLevel | magpie/group/worker / high |
 | timeoutMs / catalogTimeoutMs | 可选有界等待预算；每轮默认 30 分钟，目录默认 90 秒，实际值写入计划。公开管理命令自身可等待 10 分钟，每轮须额外容纳检查、读回和模型响应；不能无限重试 |
-| viewId | 可选的本轮真实 View 绑定；filtered-view 不能用假返回值代替 |
 | retestOf | 可选，关联保留的首次失败原件 |
 
 cwd 来自 bindings.private.fixture.projectRoot；ownership 来自 fixtureRoot/ownership.json，不由调用者随意声明。不要把 token、正确答案、期望工具调用或私有字段塞入 prompt、system prompt、context 文件或模型环境提示。
+
+不同机器可以有不同安装和归档路径，但必须保留同一原始 build 回执及归档字节。CLI 的 verification 索引和 receipt validator 只从已核的源码检出取得；运行结束再次核源码、安装包和回执，不再对安装根执行 Git 命令。该自然成绩证明普通 Pi 与实际装载包的模型行为；本轮使用自有 Store、配置和会话，普通生产 Store、用户服务和三机采用仍须另外实测。
 
 运行器在本轮私有 CLI config 写入 `default_library: config.library`，供普通输入接纳时固定 Library；不能把唯一 Source 当成隐式默认，也不改用户的全局 config。SDK `library` 解析是只读选库观察，按真实请求计数，不算正文读取。
 
@@ -197,7 +212,7 @@ cwd 来自 bindings.private.fixture.projectRoot；ownership 来自 fixtureRoot/o
 
 用同一已授权 token 准备两套真实根 A/B。正例必须分别实际 inspect、写入及完整读回；403、只读权限或一个库不存在不能证明跨库隔离。继续用 `prepareAgentFixtures`，在既有参数之外传 `libraries:{A:ROOT_A,B:ROOT_B}`，且 `libraryId:ROOT_A`。当前三份配方是 `library-management`、`library-references`、`library-original-operation`，每个对象声明 `library:A/B`；`identityKey` 只让跨库对象共享稳定 Skill ID，同库重复身份会在任何写入前拒绝。
 
-运行配置保持 `library:ROOT_A`，加 `additionalLibrary:{sourceId:"notion-library-b",library:ROOT_B}`。第二 Source 仅存在于本轮私有配置，使用独立缓存目录；正常全局配置与默认库不改变。保留 normal HOME、普通 Pi、扩展和 MCP。三个 journey 分别使用独立对象和 Store，顺序运行以免同 token 的独立调度器互相制造 429。
+运行配置保持 `library:ROOT_A`，加 `additionalLibrary:{sourceId:"notion-library-b",library:ROOT_B}`。第二 Source 仅存在于本轮私有配置，由同一 core Store 按库隔离；正常全局配置与默认库不改变。保留 normal HOME、普通 Pi、扩展和 MCP。三个 journey 分别使用独立对象和 Store，顺序运行以免同 token 的独立调度器互相制造 429。
 
 | 场景 | 实际证明 |
 | --- | --- |
