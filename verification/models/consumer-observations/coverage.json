@@ -14,7 +14,7 @@
     "packages/context-broker/src/host-skills.ts": "249b91c9b2531c6f731bf8c90d6a918a74f89463f5532b943ab4196fb2dc0c2a",
     "packages/context-broker/src/prepare-protocol.ts": "460fd2745d750c0bb82354d57c077b99816f8d68a4fe9982d327e13c244aec0d",
     "packages/context-broker/scripts/consumer-observation.test.ts": "efe207fb99e5d7db8e2ee63f30e1a2c28914bbf3a3be446931a6076675cd9ffb",
-    "packages/context-broker/scripts/host-prepare.test.ts": "e318c29a35896e96964723bc2643ad0cbbbe2a86ba16dc335af47051b09c6b62",
+    "packages/context-broker/scripts/host-prepare.test.ts": "55420c33b7246c4d8bfe605c8e8a9a3862057a06ff1e65c849a4764d19953dfd",
     "scripts/check-consumer-observation-mutations.mjs": "3515923fbc2da707a4b22d35dd62be5dd16027fe420b8c2dbf78c24d2f8183cc",
     "packages/context-broker/scripts/host-refresh.test.ts": "6b1b45d1dec57dd2f4e9dca1a1b967def712bb5064466792e6856cdf9ee873f4",
     "packages/context-broker/scripts/resource-read-host.test.ts": "fd687c953b0882fb9b3abf81979cb6f8259e7fb29ea85685623f9d829895c2da",

@@ -1482,30 +1482,39 @@ test("F1: explicit successful metadata refresh supersedes an older disabled obse
   expect(fixtureCatalog(f.ctx)).toBe(catalog);
 });
 
-test("an older explicit catalog reply cannot clear a newer read refusal or replace local V", async () => {
-  const f = await fixture(true), entered = Promise.withResolvers<void>(), release = Promise.withResolvers<void>();
-  let hold = false, denied = false;
-  const { host, search } = await f.install(async purpose => {
-    if (denied) throw exactDenial(f.root);
-    return [f.graph(purpose)];
-  }, { getRecords: async (_ctx, _signal, _refresh, sourceId) => {
-    if (hold && sourceId) { entered.resolve(); await release.promise; }
-    const validatedAt = Date.now();
-    return { records: f.records.map(record => ({ ...record, enabled: true, body: undefined, preparationBinding: undefined,
-      currentObservation: { origin: "remote" as const, validatedAt, validUntil: validatedAt + 60_000 } })), failures: [] };
-  } });
-  const catalog = fixtureCatalog(f.ctx);
-  hold = true;
-  const listing = search.execute("older-explicit-refresh", { query: "root", refresh: true }, undefined, undefined, f.ctx);
+test.each([0, 1])("an older explicit catalog reply cannot clear a newer read refusal or replace local V (clock step %ims)", async clockStep => {
+  const startedAt = 1_800_000_000_000;
+  let now = startedAt;
+  const clock = spyOn(Date, "now").mockImplementation(() => now);
   try {
-    await entered.promise;
-    denied = true;
-    await expect(host.activate(f.root, f.ctx)).rejects.toMatchObject({ code: "CONTENT_DISABLED" });
-    release.resolve();
-    const result = JSON.parse(sourceMessageText((await listing).content));
-    expect(result.records[0].availability).toBe("disabled");
-    expect(fixtureCatalog(f.ctx)).toBe(catalog);
-  } finally { release.resolve(); await listing; await f.emit("session_shutdown", {}, f.ctx); }
+    const f = await fixture(true), entered = Promise.withResolvers<void>(), release = Promise.withResolvers<void>();
+    let hold = false, denied = false;
+    const { host, search } = await f.install(async purpose => {
+      if (denied) throw exactDenial(f.root);
+      return [f.graph(purpose)];
+    }, { getRecords: async (_ctx, _signal, _refresh, sourceId) => {
+      if (hold && sourceId) { entered.resolve(); await release.promise; now += clockStep; }
+      const validatedAt = Date.now();
+      return { records: f.records.map(record => ({ ...record, enabled: true, body: undefined, preparationBinding: undefined,
+        currentObservation: { origin: "remote" as const, validatedAt, validUntil: validatedAt + 60_000 } })), failures: [] };
+    } });
+    const catalog = fixtureCatalog(f.ctx);
+    hold = true;
+    const listing = search.execute("older-explicit-refresh", { query: "root", refresh: true }, undefined, undefined, f.ctx);
+    try {
+      await entered.promise;
+      now += clockStep;
+      denied = true;
+      await expect(host.activate(f.root, f.ctx)).rejects.toMatchObject({ code: "CONTENT_DISABLED" });
+      release.resolve();
+      const result = JSON.parse(sourceMessageText((await listing).content));
+      // Keep response validation and admission on the same tick: an accidental
+      // clock advance must not let the non-live freshness guard hide a new ticket.
+      expect(Date.now()).toBe(startedAt + 2 * clockStep);
+      expect(result.records[0].availability).toBe("disabled");
+      expect(fixtureCatalog(f.ctx)).toBe(catalog);
+    } finally { release.resolve(); await listing; await f.emit("session_shutdown", {}, f.ctx); }
+  } finally { clock.mockRestore(); }
 });
 
 test("F2: a direct notion_use denial updates the same current availability as read", async () => {
