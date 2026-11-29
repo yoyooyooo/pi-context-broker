@@ -202,7 +202,12 @@ HTML/script、裸 `&`、字面实体、伪 closing tag 和多字节字符。
 禁止出现的正文仍扫描原 native entry 嵌套内容和转义文本，保留取消与 blocked 的负向覆盖。
 
 先运行现有 `node --test scripts/notion-sdk-pi.test.mjs scripts/verify-pi-daily-candidate.test.mjs scripts/verify-pi-daily-cache.test.mjs scripts/notion-agent-analysis.test.mjs`。
-随后按本页执行新的实际首引 → 立即新 PID D/A/B → 独立客户端；单测或旧 wire
+随后按本页执行新的实际首引 F → 立即新 PID A → 新 PID B → 后置 D → 独立客户端。
+普通安装使用 [即时复用入口](daily-installation-ui.md#首次物化后的即时复用)，由 F 的实际结果
+绑定 target/graph、原始普通输入、完整 provider 和 close，后置 D 核真实 find。
+A/B 全目标 Source HTTP 均须为 0，B 完成距 F prompt 完成少于五分钟；
+诊断不能插在 F 与 A 之间。普通插件的本地 Git 沿同页的实际代码/可执行文件/完整调用栈
+归因并保留原计数，source 或 unknown 非 0 仍失败。单测或旧 wire
 离线复算不代填这些阶段。原首引若已物化而验证助手失败，保留原 exit/status 和未跑的 warm；
 只读重算使用新结果，不能覆盖旧失败或重放该成员制造“首次”。
 

@@ -39,6 +39,63 @@ A/B 都通过实际 Pi RPC 提交 D 的公开 `find` 结果中的同一个 `$nam
 `cache-plan` 只准备输入；`cache-run --live` 证明普通安装、真实 Notion 与实际 Pi serializer 的缓存链路，受控 provider 不证明模型理解或自然任务。
 两者不替代 next 交付或下面的 metadata `run/aggregate`；后者仍要求 provider/tool/body 为 0，不将缓存正文复验混入其成绩。
 
+### 首次物化后的即时复用
+
+需要证明首次物化 F 结束后立即由新 Pi 复用时，在同一 `cache-run` 配置增加实际 F 回执的不可变绑定：
+
+```json
+{
+  "immediateReuse": {
+    "result": {
+      "path": "/absolute/owned/actual-first/result.json",
+      "sha256": "REPLACE_WITH_64_HEX_ACTUAL_FIRST_RESULT_SHA256",
+      "bytes": 1234
+    }
+  }
+}
+```
+
+`bytes` 可省略；其余字段必需。F 真实退出并保存回执后才生成这份配置，随后立即调用
+`cache-run --live`。预先只准备模板，不猜 F 的结果、page 或 hash。字段缺省仍为 D→A→B；
+字段存在但无效会在 Pi 启动前失败。即时模式执行 F→A→B→D，D 不得提前消耗目录有效期。
+
+入口重读 F 的原进程 close、SDK settlement、native session、完整 graph 和逐份 provider wire，
+按该 session 的 selected short-ref 绑定完整正文。F 必须已成功且未超过五分钟；
+它的 query、Library、physical page、实际 Pi/runtime 与当前配置一致。
+A/B 使用 F 的原始普通 `$name@notion` 输入及实际 graph 所选目标。后置 D 的真实 find
+须确认同一 selection/page。管理、Store 和原首物化准入仍由原入口负责。
+
+A 和 B 从进程启动到 close 的全部目标 Source HTTP、SDK HTTP、consume HTTP 均须为 0，
+包括目录、metadata 和根结构请求。每阶段关闭后立即检查，失败不启动后继。
+F/A/B 保持同一完整 graph、body/ref、snapshot、version、`validated_at` 和当前 eligibility；
+只允许 F 的 `refresh/product` 转为 A/B 的 `default/product`，不延长 TTL。
+F/A/B/D 各有新 PID/session，B 完成必须距 F prompt 完成少于五分钟。
+`result.phases` 按 A、B、D 排列；按 phase 名读取 B，不能把最后一个 D 当作暖读。
+
+### 普通插件的 Git 归因
+
+普通 Pi 可加载会执行本地 Git 的插件。需要区分来源 Git 与本地插件时，控制器调用
+`scripts/ordinary-pi-git-attribution.mjs`，保留所有原始 spawn/close、完整 argv/cwd/stack。
+配置 version 为 1、kind 为 `ordinary-pi-git-attribution`，含绝对 `cwd`、`piRoot`，以及
+`observer`、`git`、`plugin.package`、`plugin.captureModule`、`plugin.sessionModule` 五份
+`{path,bytes,sha256}`。plugin.kind 固定为 `pi-subagents-watchdog-baseline`。
+路径必须是实际规范路径；package 和两个 bundle 模块是已审阅的现役 pi-subagents 代码。
+
+```sh
+node scripts/ordinary-pi-git-attribution.mjs capture --config /absolute/owned/git.json --out /absolute/owned/before.json
+# 在两次 capture 之间执行原 F 和即时 A/B/D，保留每个 Pi 的实际 observer 账本。
+node scripts/ordinary-pi-git-attribution.mjs capture --config /absolute/owned/git.json --out /absolute/owned/after.json
+node scripts/ordinary-pi-git-attribution.mjs classify --config /absolute/owned/git.json --before /absolute/owned/before.json --after /absolute/owned/after.json --ledger /absolute/owned/A.jsonl --ledger /absolute/owned/B.jsonl --ledger /absolute/owned/D.jsonl --out /absolute/owned/git-result.json
+```
+
+capture 只读文件，无 `--live`；输出须为新文件。observer 按实际 spawn 的 PATH/cwd 解析
+可执行文件，在 spawn 前后读取同一规范路径的 bytes/hash，写入 `git_executable`，
+不能用控制器的 `which git` 代证。无法解析、路径漂移或字节不符均保留 unknown。
+只有匹配完整已绑定调用栈和精确本地 `rev-parse --show-toplevel HEAD` 参数、独立于 SDK，
+并观察到原 child close 的调用才计 known_local。结果分别列 source、known_local、unknown；
+source 或 unknown 非 0 失败。known_local 始终保留原计数，不写 global Git 0，
+也不把异步子进程观察扩展为 sync/worker 证明。运行后才读取的插件 hash 不能倒证旧运行。
+
 ## 历史 worktree 与候选入口
 
 ```sh
