@@ -16,6 +16,8 @@
 
 服务观察、Default 全文件安装、重试、恢复与 foreground 操作都计入同一窗口。共享 operation 的 SDK 指标与服务账本去重，不将同一物理请求按 waiter 相加，也不要求服务请求属于 Pi PID。服务存在未知字节时保留 unknown，不从前台零请求推断总成本为零。
 
+远端消费 RPC 被取消后，SDK 的显式 `null` 只说明单次归因不可用；`serviceSync` 的聚合同步也使用该值。自然旅程须等私有服务正常关闭，再封存并重读同轮 SDK response、Source、HTTP 与实际进程账本。绑定同一 runner、Pi/服务 PID、显式 state/config/cache 根身份、Source/Library 和完整时间窗口后，才可用全窗精确 Notion REST 读路由证明没有 Notion 语义写入。实际工具 owner/effects 守卫仍生效；缺失回调、损坏 trace、本地操作缺指标、MCP/OAuth、未知路由或跨 Store 证据不能豁免。单次 HTTP 数量仍为 unknown，精确请求数断言继续拒绝；其他 provider、Git wire 与无关插件也不据此计零。旧失败记录不重写，新配对复验使用独立 run 身份。
+
 ## 复用现有观察器
 
 `skill-consumption-cost.mjs`、`skill-consumption-provider.mjs`、`skill-consumption-source-observer.mjs` 和 `notion-request-metrics.mjs` 的当前metrics/provider oracle供实际Pi候选助手复用。保留原始请求归属、完整body/hash、zero-write、cancel和错误检测；不复制一套runner或证据矩阵。

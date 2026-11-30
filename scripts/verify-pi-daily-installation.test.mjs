@@ -14,7 +14,7 @@ import { resolveHost } from '../packages/context-broker/scripts/context-broker-e
 import { readSourceObservation, sourceObserverPreloadSource, sourceOwnerExpression } from './skill-consumption-source-observer.mjs';
 import { aggregateDailyDeliveries, classifyDailyHttp, classifyDailyNotionRequest, dailyObserverPreloadSource, observedDailyHostProcess, validateDailyDoctor, validateDailyDoctorCli, validateDailyFind, validateDailyLibraryRequests, validateDailySdkOperations, verifyDailyCliShim, verifyDailyPackageSource } from './verify-pi-daily-installation.mjs';
 import { workflowHostLoader } from './notion-agent-workflow-runtime.mjs';
-import { startObservedConsumer } from './pi-host-observation.mjs';
+import { startObservedConsumer, verifyClosedConsumerWindow, assertReadOnlyNotionRequest } from './pi-host-observation.mjs';
 import { finishCandidateConsumer } from './verify-pi-daily-candidate.mjs';
 
 test('daily aggregate requires an explicit new delivery and both machine receipts before any source or Pi operation', async () => {
@@ -557,6 +557,180 @@ function serviceHttpFixture() {
   ];
   return { consumer, observed, sourceObservation: sdkObservation() };
 }
+
+function cancelledServiceFixture(operation = 'consume', status = 'cancelled') {
+  const f = serviceHttpFixture(), windowId = '12345678-1234-4234-8234-123456789abc', consumerIdentity = 'c'.repeat(24);
+  const library = '11111111-1111-4111-8111-111111111111';
+  f.consumer.libraries = [library];
+  const source = f.sourceObservation.events;
+  source.splice(2, 1);
+  for (const row of source) if (row.requestId) row.requestId = 'sdk:10:' + sdkRequestId;
+  Object.assign(source[0], { window_id: windowId, consumer_identity: consumerIdentity, monotonicNs: '20' });
+  Object.assign(source[1], { operation, source_id: 'notion', library, monotonicNs: '30', sourceMonotonicNs: '25' });
+  Object.assign(source[2], { reported: true, unavailable: true, observed: false, complete: false, total_requests: null, trace_dropped: null, monotonicNs: '40' });
+  Object.assign(source[3], { operation, status, source_id: 'notion', library, monotonicNs: '50', sourceMonotonicNs: '45' });
+  Object.assign(source[4], { monotonicNs: '60', operations: 1, sdkStarts: 1, cliStarts: 0, unmatchedChildren: 0, errors: 0, pendingRequestIds: [] });
+  const service = f.observed[0];
+  Object.assign(service, { ppid: 2, window_id: windowId, consumer_identity: consumerIdentity, monotonic_ns: '10' });
+  Object.assign(f.observed.at(-1), { monotonic_ns: '100' });
+  const file = path => ({ path, realpath: path, bytes: 12, sha256: 'a'.repeat(64) });
+  const entry = file('/pi/dist/cli.js'), node = { ...file('/bin/node'), version: '26.13.1' };
+  const host = { event: 'process_start', pid: 10, ppid: 2, window_id: windowId, consumer_identity: consumerIdentity, monotonic_ns: '20',
+    args_sha256: createHash('sha256').update(JSON.stringify(['--mode', 'rpc'])).digest('hex'),
+    os_ancestry: { complete: true, stopPid: 2 }, host_identity: { entry, node,
+      package: { name: '@earendil-works/pi-coding-agent', version: '1.6.0', bin: 'pi', root: '/pi', entry_realpath: entry.realpath, manifest: file('/pi/package.json') } } };
+  f.observed.push(host, { event: 'process_exit', pid: 10, code: 0 }, { event: 'http_observer_end', pid: 10, complete: true, errors: 0, pending: [] });
+  f.observed.find(row => row.event === 'http_start').path = '/v1/data_sources/' + library + '/query';
+  return { ...f, windowId, consumerIdentity, host, library };
+}
+
+test('cancelled consumer RPC and explicit sync preserve null attribution inside one complete service window', () => {
+  for (const [operation, status] of [['consume', 'cancelled'], ['list', 'cancelled'], ['service-sync', 'completed']]) {
+    const f = cancelledServiceFixture(operation, status);
+    const partition = classifyDailyHttp(f.observed, new Set(), new Set([10]), f);
+    assert.equal(partition.source.length, 1); assert.equal(partition.service.length, 1); assert.equal(partition.sdk.length, 0);
+    assert.equal(partition.unattributedServiceOperations.length, 1);
+    assert.equal(partition.unattributedServiceOperations[0].total_requests, null);
+    assert.equal(partition.unattributedServiceOperations[0].reason, operation === 'service-sync' ? 'service-sync-aggregate' : 'cancelled-consumer-rpc');
+  }
+});
+
+test('unknown attribution cannot borrow another root, run, process, time window or missing callback', () => {
+  const cases = [
+    f => { f.sourceObservation.events[3].status = 'completed'; },
+    f => { f.sourceObservation.events[1].operation = f.sourceObservation.events[3].operation = 'local-commit'; },
+    f => { f.sourceObservation.events[1].operation = f.sourceObservation.events[3].operation = 'content-search'; },
+    f => { f.sourceObservation.events[2].reported = false; },
+    f => { f.sourceObservation.events[2].unavailable = false; },
+    f => { f.sourceObservation.events[2].total_requests = 0; },
+    f => { f.sourceObservation.events[0].consumer_identity = 'd'.repeat(24); },
+    f => { f.observed[0].window_id = 'foreign'; },
+    f => { delete f.observed[0].consumer_identity; },
+    f => { f.observed[0].ppid = 3; },
+    f => { f.consumer.libraries = ['another-library']; },
+    f => { f.sourceObservation.events[1].source_id = null; },
+    f => { f.sourceObservation.events[1].monotonicNs = '9'; },
+    f => { f.sourceObservation.events[3].monotonicNs = '101'; },
+    f => { f.sourceObservation.events[1].sourceMonotonicNs = '9'; },
+    f => { f.sourceObservation.events[3].sourceMonotonicNs = '101'; },
+    f => { delete f.sourceObservation.events[3].monotonicNs; },
+    f => { f.sourceObservation.events.splice(2, 0, { phase: 'attempt', requestId: 'sdk:10:' + sdkRequestId, request_id: 'extra' }); },
+    f => { f.observed = f.observed.filter(row => row.event !== 'http_observer_end'); },
+    f => { f.observed.push(...sdkHttp); },
+  ];
+  for (const mutate of cases) {
+    const f = cancelledServiceFixture(); mutate(f);
+    assert.throws(() => classifyDailyHttp(f.observed, new Set(), new Set([10]), f));
+  }
+});
+
+function sealedConsumerFixture(change = () => {}) {
+  const f = cancelledServiceFixture(); change(f);
+  const digest = value => createHash('sha256').update(value).digest('hex'), store = new Map();
+  const seal = (path, value) => {
+    const bytes = Buffer.from(typeof value === 'string' ? value : JSON.stringify(value) + '\n'); store.set(path, bytes);
+    return { path, bytes: bytes.length, sha256: digest(bytes) };
+  };
+  const ledger = rows => rows.map(row => JSON.stringify(row)).join('\n') + '\n';
+  let previous = null;
+  const source = f.sourceObservation.events.map((row, index) => {
+    const value = { ...row, version: 1, sequence: index + 1, clockId: 'owned-clock', previousSha256: previous };
+    previous = digest(JSON.stringify(value)); return { ...value, eventSha256: previous };
+  });
+  const candidate = seal('/run/started.json', { runId: f.windowId, configuration: { consumerIdentity: f.consumerIdentity },
+    host: { file: '/pi/dist/cli.js', path: '/pi/dist/cli.js', identity: '/pi/dist/cli.js', prefix: [], parent_pid: 2, launcher: f.host.host_identity.entry } });
+  const operation = source[1].operation, status = source[3].status, resultObserved = status === 'completed';
+  const metrics = source[2].observed ? { complete: source[2].complete, total_requests: source[2].total_requests,
+    trace_dropped: source[2].trace_dropped, trace: [] } : null;
+  const manifest = { version: 1, windowId: f.windowId, candidate, consumer: seal('/run/consumer/consumer-window.json', f.consumer),
+    consumerHttp: [seal('/run/consumer/observer-40.jsonl', ledger(f.observed.filter(row => row.pid === 40)))],
+    ownedProcesses: seal('/run/owned-processes.jsonl', ledger([{ event: 'spawn', pid: 10, file: '/pi/dist/cli.js', args: ['--mode', 'rpc'] },
+      { event: 'close', pid: 10, observedExit: true, code: 0, signal: null }])),
+    sourceConfiguration: seal('/run/source-config.json', { sources: [{ id: 'notion', type: 'notion', library: f.library }] }),
+    segments: [{ launcherPid: 10, args: ['--mode', 'rpc'], source: seal('/run/observation-1/source.jsonl', ledger(source)),
+      http: [seal('/run/observation-1/host-process/observer-10.jsonl', ledger(f.observed.filter(row => row.pid === 10)))],
+      sdk: seal('/run/observation-1/sdk.jsonl', ledger([{ phase: 'sdk-observer-start', pid: 10 },
+        { phase: 'sdk-start', pid: 10, requestId: sdkRequestId, operation, monotonic_ns: source[1].sourceMonotonicNs },
+        { phase: 'sdk-end', pid: 10, requestId: sdkRequestId, operation, monotonic_ns: source[3].sourceMonotonicNs, status, responseFile: sdkRequestId + '.json', metricsComplete: metrics?.complete === true, resultObserved },
+        { phase: 'sdk-observer-end', pid: 10, pending: 0 }])),
+      responses: [{ requestId: sdkRequestId, artifact: seal('/run/observation-1/sdk-responses/' + sdkRequestId + '.json',
+        { version: 2, transport: 'sdk', requestId: sdkRequestId, operation, status, sdk_started: true, metrics_observed: true, metrics, resultObserved }) }] }] };
+  const readVerified = async artifact => {
+    const bytes = store.get(artifact.path); assert.ok(bytes, 'Missing artifact');
+    assert.equal(bytes.length, artifact.bytes); assert.equal(digest(bytes), artifact.sha256, 'Changed artifact'); return bytes;
+  };
+  const readDirectory = async directory => [...store.keys()].filter(path => dirname(path) === directory).map(path => path.slice(directory.length + 1));
+  return { manifest, source, store, seal, readVerified, run: () => verifyClosedConsumerWindow(manifest, { readVerified, candidateArtifact: candidate, source, readDirectory }) };
+}
+
+test('closed service proof replays original SDK receipts, process ownership and physical HTTP exactly once', async () => {
+  const f = sealedConsumerFixture(), proof = await f.run();
+  assert.equal(proof.operations.length, 1); assert.equal(proof.operations[0].total_requests, null);
+  assert.equal(proof.physicalSourceHttp, 1); assert.equal(proof.notionRestRequests, 1);
+  assert.match(proof.notClaimed, /Other origins.*unknown/u);
+  for (const mutate of [
+    f => { f.manifest.windowId = 'foreign'; }, f => { f.manifest.candidate = { ...f.manifest.candidate, sha256: 'b'.repeat(64) }; },
+    f => { f.manifest.segments[0].http = []; }, f => { f.manifest.segments[0].responses = []; },
+    f => { f.manifest.segments[0].responses[0].artifact.path = '/foreign/one.json'; },
+    f => { f.manifest.segments[0].launcherPid = 11; }, f => { f.source[1].library = 'foreign'; },
+    f => { f.store.set(f.manifest.consumerHttp[0].path, Buffer.from('replacement\n')); },
+    f => { f.store.delete(f.manifest.segments[0].sdk.path); },
+  ]) { const changed = sealedConsumerFixture(); mutate(changed); await assert.rejects(changed.run); }
+  for (const change of [
+    f => { f.observed.find(row => row.event === 'http_start').method = 'PATCH'; },
+    f => { f.observed.find(row => row.event === 'http_start').path = '/v1/unknown'; },
+    f => { Object.assign(f.observed.find(row => row.event === 'http_start'), { method: 'GET', path: '/v1/unknown' }); },
+    f => { f.observed.splice(1, 0, { event: 'http_created', pid: 40, id: '40:partial', origin: 'https://api.notion.com', method: 'PATCH', path: '/v1/pages/' + f.library },
+      { event: 'http_error', pid: 40, id: '40:partial', code: 'UND_ERR_CONNECT_TIMEOUT' }); },
+  ]) await assert.rejects(sealedConsumerFixture(change).run, /mutation or an unknown route/u);
+  await assert.rejects(sealedConsumerFixture(f => { f.sourceObservation.events[1].sourceMonotonicNs = '9'; }).run,
+    /cover the actual SDK operation/u);
+});
+
+test('replay rejects an omitted Node HTTP ledger instead of trusting a shortened manifest', async () => {
+  const f = sealedConsumerFixture(), path = '/run/consumer/observer-41.jsonl';
+  const child = f.seal(path, [
+    { event: 'process_start', pid: 41, ppid: 40 },
+    { event: 'http_start', pid: 41, id: '41:1', origin: 'https://api.notion.com', method: 'PATCH', path: '/v1/pages/11111111-1111-4111-8111-111111111111' },
+    { event: 'http_end', pid: 41, id: '41:1', status: 200 },
+    { event: 'process_exit', pid: 41, code: 0 }, { event: 'http_observer_end', pid: 41, complete: true, errors: 0, pending: [] },
+  ].map(row => JSON.stringify(row)).join('\n') + '\n');
+  await assert.rejects(f.run, /every original HTTP process ledger/u);
+  f.manifest.consumerHttp.push(child);
+  await assert.rejects(f.run, /mutation or an unknown route/u);
+});
+
+test('replay checks both SDK operation sets and rereads ordinary completed response bytes', async () => {
+  const extra = sealedConsumerFixture(), sdk = extra.manifest.segments[0].sdk;
+  const rows = extra.store.get(sdk.path).toString('utf8').trimEnd().split('\n').map(JSON.parse);
+  rows.splice(1, 0, { phase: 'sdk-start', pid: 10, requestId: '22222222-2222-4222-8222-222222222222', operation: 'content-search' });
+  extra.manifest.segments[0].sdk = extra.seal(sdk.path, rows.map(row => JSON.stringify(row)).join('\n') + '\n');
+  await assert.rejects(extra.run, /operation sets must be identical/u);
+  const ordinary = () => sealedConsumerFixture(f => {
+    f.sourceObservation.events[1].operation = f.sourceObservation.events[3].operation = 'local-view';
+    f.sourceObservation.events[3].status = 'completed';
+    Object.assign(f.sourceObservation.events[2], { unavailable: false, observed: true, complete: true, total_requests: 0, trace_dropped: 0 });
+  });
+  assert.equal((await ordinary().run()).operations.length, 0);
+  const missing = ordinary(); missing.manifest.segments[0].responses = [];
+  await assert.rejects(missing.run, /every SDK operation/u);
+  const changed = ordinary(), response = changed.manifest.segments[0].responses[0];
+  const value = JSON.parse(changed.store.get(response.artifact.path)); value.metrics.total_requests = 1;
+  response.artifact = changed.seal(response.artifact.path, value);
+  await assert.rejects(changed.run);
+});
+
+test('Notion semantic proof accepts current read routes and rejects unknown GET, POST and writes', () => {
+  const origin = 'https://api.notion.com', id = '11111111-1111-4111-8111-111111111111';
+  for (const path of ['/v1/users/me', '/v1/pages/' + id, '/v1/blocks/' + id + '/children', '/v1/data_sources/' + id])
+    assert.doesNotThrow(() => assertReadOnlyNotionRequest({ origin, method: 'GET', path }));
+  for (const path of ['/v1/search', '/v1/data_sources/' + id + '/query', '/v1/views/' + id + '/queries'])
+    assert.doesNotThrow(() => assertReadOnlyNotionRequest({ origin, method: 'POST', path }));
+  for (const [method, path] of [['GET', '/v1/unknown'], ['POST', '/v1/pages'], ['POST', '/v1/databases/' + id + '/query'],
+    ['PATCH', '/v1/pages/' + id], ['DELETE', '/v1/blocks/' + id]])
+    assert.throws(() => assertReadOnlyNotionRequest({ origin, method, path }));
+  assert.throws(() => assertReadOnlyNotionRequest({ origin: 'https://unknown.example', method: 'GET', path: '/v1/users/me' }));
+});
 
 test('failure before the first Pi process retains the complete independent service cost', async () => {
   const f = serviceHttpFixture();

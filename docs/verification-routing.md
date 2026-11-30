@@ -43,6 +43,8 @@ C01–C11/T01–T24、单一 owner 与实际入口由 CLI `verification/skill-do
 
 成本必须覆盖同一窗口内服务的观察、下载、重试与用户请求。SDK 请求指标和服务账本按实际 operation 去重，不能将移到 daemon 的请求记成消失。冷启动、已完整项、待安装项、撤下、迟到完成、两个独立 Pi 共享工作及全部 Pi 退出后的服务运行分别留证。恢复历史会话时，即使完整正文证明有效，也须为新实例 reserve/commit 固定根与 Requires；失败不改选 newer。
 
+自然旅程在私有服务正常退出后分析已完成回合。取消消费 RPC 或显式 `serviceSync` 的 `null` 指标只可由同轮、同根、同实际进程的封存原件证明 Notion REST 无语义写入；不能替代单次请求数、MCP/OAuth 或其他 provider 的计量。完整原件须经 SHA 重读并重新核对进程、时间、Source/Library 与精确读路由，不能只接受成本摘要；原工具 owner/effects 检查仍保留。后续事件或服务关闭失败不抹去已完成回合，也不能把整轮改判通过。
+
 保留的有限模型由 observations 与 consumer-state 两套 coverage 维护。SDK capability、当前 import 的目录失效、包 pin/build 和真实 HTTP/serializer 是各自的实现检查，不因被写入 source hash 就获得形式证明。
 
 ## 结果交接

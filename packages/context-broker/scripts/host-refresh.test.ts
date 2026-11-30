@@ -295,9 +295,8 @@ test("fresh native inspection accepts an issued fixed ref without replacing acti
     expect(sourceMessageText(result.content)).toContain(current.body!);
     expect(result.details).toMatchObject({ contextBrokerRead: { purpose: "inspect", snapshotId: current.snapshotId } });
     const calls = h.f.calls.slice(start);
-    expect(calls.filter(call => call.operation === "list")).toHaveLength(1);
-    expect(calls.find(call => call.operation === "list")?.options.refresh).toBe(true);
-    expect(calls.find(call => call.operation === "consume")?.input).toMatchObject({ purpose: "inspect", targets: [current.ref], freshness: { policy: "refresh" } });
+    expect(calls.map(call => call.operation)).toEqual(["consume"]);
+    expect(calls[0]!.input).toMatchObject({ purpose: "inspect", targets: [current.id], freshness: { policy: "refresh" } });
     expect(h.branch.filter(entry => entry.customType === "context-broker-selected-graph")).toHaveLength(before);
     expect(h.selected().scopes.get(root.sourceScope!)?.bindings.get(root.id!)?.snapshot_id).toBe(root.snapshotId);
     expect([...h.active().sources.values()].find(item => item.record.id === root.id)?.snapshotId).toBe(root.snapshotId);
@@ -326,6 +325,47 @@ test("refresh adopts only the requested root from its existing fixed ref and pre
     expect(selected.bindings.get(root.id!)?.snapshot_id).toBe(current.snapshotId);
     expect(selected.bindings.get(independent.id!)?.snapshot_id).toBe(independent.snapshotId);
     // Preparation alone is not a successful provider delivery.
+    expect([...h.active().sources.values()].find(item => item.record.id === root.id)?.snapshotId).toBe(root.snapshotId);
+  } finally { await h.close(); }
+});
+
+test("refresh submits issued roots once by exact owner and adopts the current main without listing the Library", async () => {
+  const h = await activeNotionSession();
+  try {
+    const old = await h.seed(["root", "second"]);
+    const roots = ["root", "second"].map(name => old.records.find(record => record.name === name)!);
+    const refs = roots.map(record => h.fixedRef(record));
+    const required = h.revise("required", "Current shared Required.\n");
+    const current = [h.revise("root", "Current first root.\n"), h.revise("second", "Current second root.\n")];
+    const before = h.f.calls.length;
+    const result = await h.tool("notion_use").execute("refresh-exact-roots", { ref: refs, refresh: true }, undefined, undefined, h.ctx);
+    const calls = h.f.calls.slice(before);
+    expect(calls.map(call => call.operation)).toEqual(["consume"]);
+    expect(calls[0]!.input).toMatchObject({ targets: roots.map(record => record.id!), purpose: "use", freshness: { policy: "refresh" } });
+    expect(calls[0]!.options.library).toBe(h.f.source.library);
+    const text = sourceMessageText(result.content);
+    for (const record of [...current, required]) expect(text).toContain(record.body!.trim());
+    const selected = h.selected().scopes.get(roots[0]!.sourceScope!)!;
+    expect([...selected.roots].sort()).toEqual(roots.map(record => record.id!).sort());
+    for (const record of [...current, required]) expect(selected.bindings.get(record.id!)?.snapshot_id).toBe(record.snapshotId);
+    expect(selected.bindings.get(current[0]!.id!)?.ref).toBe(current[0]!.preparationBinding!.ref);
+    expect(selected.bindings.get(current[0]!.id!)?.ref).not.toBe(roots[0]!.preparationBinding!.ref);
+    for (const root of roots) expect([...h.active().sources.values()].find(item => item.record.id === root.id)?.snapshotId).toBe(root.snapshotId);
+  } finally { await h.close(); }
+});
+
+test("current inspection resolves the new main in one consume while retaining the issued selection", async () => {
+  const h = await activeNotionSession();
+  try {
+    const old = await h.seed(), root = old.records.find(record => record.name === "root")!;
+    const ref = h.fixedRef(root), current = h.revise("root", "Current inspection with a new main version.\n");
+    const before = h.f.calls.length;
+    const result = await h.read(ref, true);
+    const calls = h.f.calls.slice(before);
+    expect(calls.map(call => call.operation)).toEqual(["consume"]);
+    expect(calls[0]!.input).toMatchObject({ targets: [root.id!], purpose: "inspect", freshness: { policy: "refresh" } });
+    expect(sourceMessageText(result.content)).toStartWith(current.body!);
+    expect(h.selected().scopes.get(root.sourceScope!)?.bindings.get(root.id!)?.snapshot_id).toBe(root.snapshotId);
     expect([...h.active().sources.values()].find(item => item.record.id === root.id)?.snapshotId).toBe(root.snapshotId);
   } finally { await h.close(); }
 });
@@ -379,15 +419,21 @@ test("failed current inspection keeps old pins and an observed authorization den
   } finally { await h.close(); }
 });
 
-test("current metadata cannot retarget an issued root to another physical owner", async () => {
+test("fresh consumption cannot retarget an issued root to another physical owner", async () => {
   const h = await activeNotionSession();
   try {
     const old = await h.seed(), root = old.records.find(record => record.name === "root")!, ref = h.fixedRef(root);
-    h.f.state.catalog.records = h.f.state.catalog.records.map(record => record.id === root.id
-      ? { ...record, locator: { ...record.locator, page_id: "00000000-0000-4000-8000-000000009999" } } : record);
-    const before = h.f.calls.filter(call => call.operation === "consume").length;
-    await expect(h.read(ref, true)).rejects.toThrow("SOURCE_IDENTITY_MISMATCH");
-    expect(h.f.calls.filter(call => call.operation === "consume")).toHaveLength(before);
+    const current = h.revise("root", "Same logical ID, different physical page.\n");
+    if (current.locator?.type !== "shared_skill") throw new Error("Expected exact shared owner");
+    const locator = { ...current.locator, page_id: "00000000-0000-4000-8000-000000009999" };
+    current.locator = locator;
+    current.preparationBinding = { ...current.preparationBinding!, record: { ...current.preparationBinding!.record, locator } };
+    current.fileBindings = current.fileBindings?.map(binding => ({ ...binding, page_id: locator.page_id }));
+    const before = h.f.calls.length;
+    await expect(h.read(ref, true)).rejects.toThrow("SOURCE_PREPARATION_INVALID");
+    await expect(h.tool("notion_use").execute("changed-physical-owner", { ref, refresh: true }, undefined, undefined, h.ctx))
+      .rejects.toMatchObject({ code: "SOURCE_PREPARATION_INVALID" });
+    expect(h.f.calls.slice(before).map(call => call.operation)).toEqual(["consume", "consume"]);
     expect(h.selected().scopes.get(root.sourceScope!)?.bindings.get(root.id!)?.snapshot_id).toBe(root.snapshotId);
   } finally { await h.close(); }
 });
@@ -412,6 +458,37 @@ test("cancelled current preparation cannot adopt a late successful result or rep
     const next = await h.turn("Continue using the previous complete instructions.", old.records);
     expect(next.error).toBeUndefined(); expect(next.provider).toBe(true);
   } finally { await h.close(); }
+});
+
+test("a late refresh cannot replace a newer session's accepted graph", async () => {
+  const h = await activeNotionSession();
+  const entered = Promise.withResolvers<void>(), release = Promise.withResolvers<void>(), completed = Promise.withResolvers<void>();
+  try {
+    const old = await h.seed(), root = old.records.find(record => record.name === "root")!;
+    const ref = h.fixedRef(root);
+    h.revise("root", "Late refreshed root.\n");
+    h.f.state.consume = async input => {
+      entered.resolve(); await release.promise;
+      const result = await h.ready(input); completed.resolve(); return result;
+    };
+    const pending = h.tool("notion_use").execute("old-session-refresh", { ref, refresh: true }, undefined, undefined, h.ctx)
+      .then(() => undefined, error => error.code);
+    await entered.promise;
+    h.branch.splice(0);
+    h.ctx.sessionManager!.getSessionId = () => "new-session-during-refresh";
+    h.ctx.sessionManager!.getSessionFile = () => join(h.f.root, "new-session-during-refresh.jsonl");
+    await h.emit("session_switch");
+    h.f.state.consume = input => h.ready(input);
+    const independent = h.record("independent");
+    await h.tool("notion_use").execute("new-session-root", { ref: independent.ref, refresh: true }, undefined, undefined, h.ctx);
+    const selected = h.selected(), active = h.active();
+    expect([...selected.scopes.get(independent.sourceScope!)!.roots]).toEqual([independent.id!]);
+    release.resolve(); await completed.promise;
+    expect(await pending).toMatch(/CANCELLED/);
+    await new Promise<void>(resolve => setImmediate(resolve));
+    expect(h.selected()).toEqual(selected); expect(h.active()).toEqual(active);
+    expect(h.selected().scopes.get(root.sourceScope!)?.bindings.has(root.id!)).toBe(false);
+  } finally { release.resolve(); await h.close(); }
 });
 
 
@@ -471,7 +548,7 @@ for (const changeRoot of [false, true]) test(`public refresh preserves independe
     const selected = h.selected().scopes.get(root.sourceScope!)!;
     expect(h.active().selection.scopes.get(root.sourceScope!)?.bindings).toEqual(selected.bindings);
     expect([...h.active().selection.scopes.get(root.sourceScope!)!.roots].sort()).toEqual(roots);
-    expect(h.f.calls.filter(call => call.operation === "consume").at(-1)?.input).toMatchObject({ purpose: "use", targets: [current.ref], freshness: { policy: "refresh" } });
+    expect(h.f.calls.filter(call => call.operation === "consume").at(-1)?.input).toMatchObject({ purpose: "use", targets: [current.id], freshness: { policy: "refresh" } });
   } finally { await h.close(); }
 });
 

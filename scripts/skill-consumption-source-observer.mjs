@@ -3,6 +3,14 @@ import { createHash } from 'node:crypto';
 import { safeRequestMetrics } from './notion-request-metrics.mjs';
 import { directoryInventoryPlan, reviewedDirectoryInventoryStartup, reviewedDirectoryInventoryProgram, captureDirectoryInventorySpawn } from './notion-agent-inventory-evidence.mjs';
 
+// Same explicit root tuple as the public CLI service identity. Default-root
+// inference is deliberately absent: an unobserved owner stays unbound.
+export function explicitConsumerIdentity(environment, path, hash) {
+  const roots = ['NTN_SKILLS_HOME', 'NTN_SKILLS_CONFIG_HOME', 'NTN_SKILLS_CACHE_HOME'].map(key => environment[key]);
+  if (!roots.every(value => typeof value === 'string' && path.isAbsolute(value))) return null;
+  return hash(JSON.stringify(roots.map(value => path.resolve(value)))).slice(0, 24);
+}
+
 /** Passive public diagnostics in the owned Pi process. No process, stream or SDK
  * method is replaced. Raw CLI stdout is retained only in bounded memory, parsed
  * after an actual close, and discarded; only public safe metrics are written. */
@@ -43,11 +51,13 @@ export function observeSourceTransport(settings) {
       record(event.event, { ...visible,
         ...(event.event === 'wait' ? { wait_kind: event.kind } : {}), kind: 'http', requestId });
     }
-    record('metrics', { kind: 'metrics', requestId, observed: decoded !== undefined,
+    record('metrics', { kind: 'metrics', requestId, reported: eligible === true, unavailable: eligible === true && value === null,
+      observed: decoded !== undefined,
       complete: decoded?.complete ?? false, total_requests: decoded?.total_requests ?? null, trace_dropped: decoded?.trace_dropped ?? null });
   };
   const safeCode = value => typeof value === 'string' && /^[A-Z0-9_]{1,80}$/i.test(value) ? value : null;
   record('source_observer_start', { kind: 'observer', pid: process.pid, node: process.versions.node,
+    window_id: settings.windowId ?? null, consumer_identity: explicitConsumerIdentity(process.env, path, hash),
     method: 'public-diagnostics-sdk-and-direct-bundled-cli', cliPathSha256: hash(canonicalCli), maxStdoutBytes: maxBytes,
     stdoutMethod: 'data-events-only-after-an-existing-flowing-consumer; no read/resume/pipe',
     unmatchedChildLifecycleVersion: 1,
@@ -58,7 +68,7 @@ export function observeSourceTransport(settings) {
       || typeof event.monotonic_ns !== 'string' || !/^\d+$/.test(event.monotonic_ns)) throw new Error('SDK_EVENT_INVALID');
     const requestId = 'sdk:' + process.pid + ':' + event.id;
     // These are the SDK's public routing fields, not inferred configuration.
-    // Absence remains absence for older diagnostics; explicit null stays null.
+    // Unrouted local selection keeps absent/null fields; never infer a route.
     const attribution = Object.fromEntries(['source_id', 'library'].filter(key => Object.hasOwn(event, key)).map(key => {
       const value = event[key];
       if (value !== null && (typeof value !== 'string' || !value.trim() || value.length > 1024 || /[\u0000-\u001f\u007f]/u.test(value)))
@@ -363,6 +373,7 @@ export function sourceOwnerExpression(settings) {
 export function sourceObserverPreloadSource(settings) {
   return "import diagnostics from 'node:diagnostics_channel';\nimport fs from 'node:fs';\nimport crypto from 'node:crypto';\nimport path from 'node:path';\nimport {errorMonitor} from 'node:events';\nimport {isMainThread} from 'node:worker_threads';\nimport {execFileSync} from 'node:child_process';\n"
     + 'const settings = ' + JSON.stringify(settings) + ';\n'
+    + 'const explicitConsumerIdentity = (' + explicitConsumerIdentity.toString() + ');\n'
     + 'const identifyPackageEntry = (' + identifySourcePackageEntry.toString() + ');\n'
     + 'const directoryInventoryPlan = (' + directoryInventoryPlan.toString() + ');\n'
     + 'const reviewedDirectoryInventoryStartup = (' + reviewedDirectoryInventoryStartup.toString() + ');\n'

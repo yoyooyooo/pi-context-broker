@@ -721,6 +721,21 @@ test('zero semantic writes needs complete metrics and descendant coverage', asyn
   assert.deepEqual(effect.backgroundChildren, [{ childId: 'background-hook', transport: 'unknown' }]);
 });
 
+test('cancelled null metrics cannot be waived by a cost summary or borrowed service manifest', async () => {
+  for (const operation of ['consume', 'service-sync', 'local-release', 'content-search']) {
+    const f = fixture();
+    f.observed.source = [{ phase: 'started', kind: 'sdk', requestId: 'sdk:10:one', pid: 10, operation },
+      { phase: 'metrics', requestId: 'sdk:10:one', reported: true, unavailable: true, observed: false, complete: false, total_requests: null, trace_dropped: null },
+      { phase: 'completed', kind: 'sdk', requestId: 'sdk:10:one', pid: 10, operation, status: 'cancelled', sdkStarted: true }];
+    f.observed.sourceCost = { semanticWrites: 0, complete: true };
+    const result = await f.run([{ kind: 'no-semantic-writes' }, { kind: 'source-network-attempts', max: 0 }]);
+    assert.equal(result.status, 'blocked');
+    assert.ok(result.assertions.filter(row => ['no-semantic-writes', 'source-network-attempts'].includes(row.kind)).every(row => row.status === 'blocked'));
+    f.observed.closedConsumerWindow = { path: '/foreign/proof.json', bytes: 1, sha256: 'a'.repeat(64) };
+    assert.equal((await f.run([{ kind: 'no-semantic-writes' }])).status, 'blocked');
+  }
+});
+
 test('a shell command is not assumed read-only because its final answer says so', async () => {
   const f = fixture({ calls: [{ name: 'bash', arguments: { command: 'anything' } }] });
   f.observed.source = [{ phase: 'unmatched_child_start', childId: 'subject-shell' }];

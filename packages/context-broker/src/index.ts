@@ -50,7 +50,7 @@ import {
   InvocationError,
 } from "./discovery-records";
 import { bindNotionSource, discoverSourceCatalog, loadSourceSkill, normalizeSources, formatSourceFailures, hasEnabledNotionSource } from "./sources";
-import { diagnoseNotionSource, sourceFailureMessage, SourceError, ReferenceMiss, prepareNotionSkills, retainNotionSkills, loadNotionResource, readNotionResources, readFixedNotionResource, resolveNotionReference, resolveNotionReferenceInSource, resolveNotionRelativeReference, readNotionCandidateSnapshot, materializeCompletionCandidate, discoverNotionSourceMembers, discoverNotionRequiredSourceMembers, syncNotionSource } from "./notion-source";
+import { diagnoseNotionSource, sourceFailureMessage, SourceError, ReferenceMiss, prepareNotionSkills, retainNotionSkills, loadNotionResource, readNotionResources, readFixedNotionResource, resolveNotionReference, resolveNotionRelativeReference, readNotionCandidateSnapshot, materializeCompletionCandidate, discoverNotionSourceMembers, discoverNotionRequiredSourceMembers, syncNotionSource } from "./notion-source";
 import { createFinalRequestLedger, formatFinalRequestDiagnostic } from "./final-request";
 import { installHostSkills } from "./host-skills";
 import { handleSourceConnection } from "./source-connection";
@@ -1756,13 +1756,6 @@ export default async function contextBroker(pi: ExtensionAPI, hostAdapter?: Host
       if (!source || source.type !== "notion") throw new SourceError("SOURCE_UNAVAILABLE", record.sourceId ?? "notion");
       return resolveNotionRelativeReference(record, from, path, bindNotionSource(source, record), ctx.cwd ?? process.cwd(), signal, policy);
     },
-    resolveCurrentRoot: (record, ctx, signal) => ownCatalog(owned => {
-      const source = normalizeSources(config.sources)?.find(source => source.id === record.sourceId && source.type === "notion" && source.enabled !== false);
-      if (!source || source.type !== "notion" || !record.id) throw new SourceError("SOURCE_UNAVAILABLE", record.sourceId ?? "notion");
-      // Resolve the current main in its original authenticated source, without
-      // carrying a historical path or immutable snapshot into the request.
-      return resolveNotionReferenceInSource(record.id, bindNotionSource(source, record), ctx.cwd ?? process.cwd(), { signal: owned, refresh: true });
-    }, signal),
     loadRecord: (record, signal, snapshotId, policy) => loadSourceSkill(record, config, undefined, { signal, snapshotId, ...policy }),
     loadResource: async (record, path, ctx, signal, policy) => {
       const source = normalizeSources(config.sources)?.find(source => source.id === record.sourceId && source.type === "notion" && source.enabled !== false);

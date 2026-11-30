@@ -9,7 +9,7 @@ import { errorMonitor } from 'node:events';
 import { tmpdir } from 'node:os';
 import { pathToFileURL } from 'node:url';
 import { safeRequestMetrics } from './notion-request-metrics.mjs';
-import { observeSourceTransport, sourceObserverPreloadSource, readSourceObservation, captureSourceProcessAncestry } from './skill-consumption-source-observer.mjs';
+import { observeSourceTransport, sourceObserverPreloadSource, readSourceObservation, captureSourceProcessAncestry, explicitConsumerIdentity } from './skill-consumption-source-observer.mjs';
 import { settleSource } from './skill-consumption-source-observer.mjs';
 
 const secret = 'private-source-marker', privateUrl = 'https://private.example/secret-source';
@@ -129,6 +129,37 @@ function publishSdk(id, event, extra = {}) {
   diagnostics.channel('context-broker.notion-sdk').publish(Object.freeze(value));
   assert.equal(JSON.stringify(value), before);
 }
+
+test('consumer identity binds only three explicit absolute roots and never guesses ordinary defaults', () => {
+  const hash = value => crypto.createHash('sha256').update(value).digest('hex');
+  const roots = { NTN_SKILLS_HOME: '/private/state', NTN_SKILLS_CONFIG_HOME: '/private/config', NTN_SKILLS_CACHE_HOME: '/private/cache' };
+  assert.equal(explicitConsumerIdentity(roots, path, hash), hash(JSON.stringify(Object.values(roots))).slice(0, 24));
+  for (const key of Object.keys(roots)) {
+    const missing = { ...roots }; delete missing[key]; assert.equal(explicitConsumerIdentity(missing, path, hash), null);
+    assert.equal(explicitConsumerIdentity({ ...roots, [key]: 'relative' }, path, hash), null);
+    assert.notEqual(explicitConsumerIdentity({ ...roots, [key]: roots[key] + '/other' }, path, hash), explicitConsumerIdentity(roots, path, hash));
+  }
+});
+
+test('explicit unavailable SDK attribution is distinct from a missing callback, undefined or invalid metrics', async t => {
+  const item = fixture(), observer = observe(item); t.after(observer.finish);
+  const cases = [
+    { metrics_observed: true, request_metrics: null, reported: true, unavailable: true },
+    { metrics_observed: false, request_metrics: null, reported: false, unavailable: false },
+    { metrics_observed: true, request_metrics: undefined, reported: true, unavailable: false },
+    { metrics_observed: true, request_metrics: { trace: ['invalid'] }, reported: true, unavailable: false },
+  ];
+  const ids = cases.map(value => {
+    const id = crypto.randomUUID(); publishSdk(id, 'start');
+    publishSdk(id, 'end', { ...value, status: 'cancelled', sdk_started: true, elapsed_ms: 1 }); return id;
+  });
+  observer.finish(); const trace = await readSourceObservation(item.output); assert.equal(trace.complete, true);
+  for (const [index, id] of ids.entries()) {
+    const metric = trace.events.find(row => row.phase === 'metrics' && row.requestId.endsWith(id));
+    assert.equal(metric.reported, cases[index].reported); assert.equal(metric.unavailable, cases[index].unavailable);
+    assert.equal(metric.observed, false); assert.equal(metric.complete, false); assert.equal(metric.total_requests, null);
+  }
+});
 test('SDK observations retain explicit zero-attempt metrics and failed or pending calls without mutating diagnostics', async t => {
   const item = fixture(), observer = observe(item); t.after(observer.finish);
   const zero = crypto.randomUUID(), failure = crypto.randomUUID(), pending = crypto.randomUUID();

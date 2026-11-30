@@ -47,7 +47,6 @@ export type HostSkillOptions = {
   lookupReference?(ctx: ExtensionContext, signal?: AbortSignal): Promise<DiscoveryResult<SkillRecord>>;
   resolveSkillReference?(ref: string, ctx: ExtensionContext, signal?: AbortSignal, refresh?: boolean, sourceId?: string): Promise<{ record: SkillRecord; ref: string }>;
   resolveRelativeReference?(record: SkillRecord, from: string, path: string, ctx: ExtensionContext, signal: AbortSignal, policy: ConsumptionPolicy): Promise<string>;
-  resolveCurrentRoot?(record: SkillRecord, ctx: ExtensionContext, signal: AbortSignal): Promise<{ record: SkillRecord; ref: string }>;
   loadRecord(record: SkillRecord, signal?: AbortSignal, snapshotId?: string, policy?: ConsumptionPolicy): Promise<SkillRecord>;
   loadResource?(record: SkillRecord, path: string, ctx: ExtensionContext, signal?: AbortSignal, policy?: ConsumptionPolicy): Promise<string>;
   readFixedResource?(record: SkillRecord, ref: string, ctx: ExtensionContext, signal?: AbortSignal, policy?: ConsumptionPolicy): Promise<FixedResourceRead | undefined>;
@@ -261,15 +260,18 @@ export async function installHostSkills(api: ExtensionAPI, options: HostSkillOpt
     acceptExplicitDiscovery({ records: [result.record], failures: [] }, ctx, qualification);
     return result;
   }
-  function assertRefreshMain(reference: ExactNativeReference, record: SkillRecord, ctx: ExtensionContext, short?: HostShortRefResolution): void {
+  function refreshRootReference(reference: ExactNativeReference, record: SkillRecord, ctx: ExtensionContext, short?: HostShortRefResolution): ExactNativeReference {
     let main = short?.kind === "selected" ? short.selection.entrypoint : record.entrypoint;
     if (reference.snapshot !== undefined && short?.kind !== "selected") {
       const binding = options.sessionBinding?.(record, ctx);
       if (binding && binding.scope === record.sourceScope && binding.record.id === record.id
         && binding.snapshot_id === reference.snapshot) main = binding.record.entrypoint;
     }
-    if (short?.kind === "resource" || record.kind === "prompt" || reference.path && reference.path !== main)
+    if (record.source !== "notion" || !record.id || short?.kind === "resource" || record.kind === "prompt" || reference.path && reference.path !== main)
       throw hostError("PREPARE_ROOT_NOT_MAIN");
+    // The issued main proves which owner may refresh. The one fresh consume
+    // selects that owner's current main and graph, without a preliminary list.
+    return { selector: record.id, path: "" };
   }
   function assertRefreshRootRoles(references: readonly { reference: ExactNativeReference; short?: HostShortRefResolution; record?: SkillRecord }[], ctx: ExtensionContext): void {
     let selection = sessionSelection(ctx);
@@ -323,27 +325,6 @@ export async function installHostSkills(api: ExtensionAPI, options: HostSkillOpt
     throw Object.assign(new Error(JSON.stringify({ ok: false, status: "failed",
       error: "Refresh cannot promote an existing Requires-only Skill to an independent task root. Requires load automatically. Refresh the current task roots. Only if the user independently requests that Skill as a root, use it without refresh first. Existing selections are unchanged.",
       effects, diagnostic })), { code: diagnostic.code, details: { ...diagnostic, effects } });
-  }
-  async function currentRoot(record: SkillRecord, ctx: ExtensionContext, signal: AbortSignal): Promise<ResolvedHostReference & { record: SkillRecord }> {
-    const observedGeneration = generation, sessionId = ctx.sessionManager?.getSessionId?.(), sessionFile = ctx.sessionManager?.getSessionFile?.();
-    const qualification = captureExplicitDiscovery(ctx, record.sourceId ? [record.sourceId] : [], signal), ticket = qualification.ticket;
-    const current = () => {
-      checkPreparationSignal(signal);
-      if (observedGeneration !== generation || sessionId !== ctx.sessionManager?.getSessionId?.() || sessionFile !== ctx.sessionManager?.getSessionFile?.()) throw preparationCancelled();
-    };
-    if (!options.resolveCurrentRoot || record.source !== "notion" || record.kind === "prompt") throw hostError("PREPARE_ROOT_NOT_MAIN");
-    let selected: { record: SkillRecord; ref: string };
-    try { selected = await options.resolveCurrentRoot(record, ctx, signal); }
-    catch (error) { current(); observeFailure(error, ticket, [record], undefined, ctx); throw error; }
-    current();
-    const next = selected.record, reference = parseNativeReference(selected.ref);
-    if (next.source !== "notion" || next.sourceId !== record.sourceId || next.sourceScope !== record.sourceScope || next.id !== record.id
-      || next.kind !== record.kind || !isDeepStrictEqual(next.locator, record.locator) || !next.ref || reference.snapshot !== undefined
-      || reference.selector !== parseNativeReference(next.ref).selector || reference.path !== next.entrypoint)
-      throw hostError("SOURCE_IDENTITY_MISMATCH");
-    acceptExplicitDiscovery({ records: [next], failures: [] }, ctx, qualification);
-    assertRecordSourceAvailable(next);
-    return { record: next, reference, canonicalRef: selected.ref };
   }
   let records: SkillRecord[] = [];
   let generation = 0;
@@ -1955,12 +1936,12 @@ export async function installHostSkills(api: ExtensionAPI, options: HostSkillOpt
       if (input.refresh === true) assertRefreshRootRoles(inputs, ctx);
       const roots: SkillRecord[] = [], pins = new Map<string, string>(), resolved: ResolvedHostReference[] = [];
       for (let value of inputs) {
-        let record = await exactRecord(value.reference, ctx, combined, value.short, value.record);
+        const record = await exactRecord(value.reference, ctx, combined, value.short, value.record);
         if (input.refresh === true) assertRefreshRootRoles([{ ...value, record }], ctx);
         const main = value.short?.kind === "selected" ? value.short.selection.entrypoint : record.entrypoint;
         if (input.refresh === true) {
-          assertRefreshMain(value.reference, record, ctx, value.short);
-          value = await currentRoot(record, ctx, combined); record = value.record!;
+          const reference = refreshRootReference(value.reference, record, ctx, value.short);
+          value = { record, reference, canonicalRef: formatNativeReference(reference) };
         } else if (value.reference.path && value.reference.path !== main || record.kind === "prompt") throw hostError("PREPARE_ROOT_NOT_MAIN");
         if (value.reference.snapshot && record.id) {
           if (pins.has(record.id) && pins.get(record.id) !== value.reference.snapshot) throw hostError("SOURCE_SESSION_CONFLICT");
@@ -2307,15 +2288,14 @@ export async function installHostSkills(api: ExtensionAPI, options: HostSkillOpt
     let confirmedFixedRead = false;
     if (explicit) {
       try {
-        let resolved = relativeInput ? await resolveRelativeRead(relativeInput, ctx, signal, policy) : await resolveToolReference(requested, ctx, signal, refresh);
+        const resolved = relativeInput ? await resolveRelativeRead(relativeInput, ctx, signal, policy) : await resolveToolReference(requested, ctx, signal, refresh);
         exactReference = resolved.reference; short = resolved.short;
         canonicalRef = resolved.canonicalRef;
         const located = await exactReadRecord(exactReference, ctx, signal, short, resolved.record);
         selected = located.record; confirmedFixedRead = located.routing === "confirmed-fixed";
         if (refresh) {
-          assertRefreshMain(exactReference, selected, ctx, short);
-          resolved = await currentRoot(selected, ctx, signal);
-          selected = resolved.record!; exactReference = resolved.reference; canonicalRef = resolved.canonicalRef; short = undefined;
+          exactReference = refreshRootReference(exactReference, selected, ctx, short);
+          canonicalRef = formatNativeReference(exactReference); short = undefined;
         }
         reference = exactReference.path;
       } catch (error) { return blocked(error); }

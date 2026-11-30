@@ -83,7 +83,6 @@ async function fixture(protectMain = true, withSessionBinding = false, currentIn
     ...(withSessionBinding ? { sessionBinding: () => { state.bindingReads++; return state.binding; } } : {}),
     isLoaded: () => state.loaded, onPreparation: entry => { state.entry = entry; },
     loadRecord: async () => { state.mainReads++; if (protectMain) throw new Error("Resource reads cannot load the main"); return selected; },
-    resolveCurrentRoot: async () => ({ record: metadata, ref: metadata.ref! }),
     ...(protectMain ? { prepareGraph: async (_records, _ctx, _signal, purpose): Promise<PreparedHostGraph[]> => {
       state.graphReads++;
       if (!currentInspection || purpose !== "inspect") throw new Error("Resource reads cannot prepare a graph");

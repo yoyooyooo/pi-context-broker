@@ -460,7 +460,6 @@ async function logicalReferenceFixture(options: { use?: boolean; shortRefs?: boo
     resolveSkillReference: async (value: string, _ctx: ExtensionContext, signal?: AbortSignal, refresh?: boolean) => {
       state.calls.push(value); state.refreshes.push(refresh); return state.resolve(value, signal);
     },
-    resolveCurrentRoot: async () => ({ record: { ...owner, body: undefined }, ref: owner.ref! }),
     loadRecord: async (_record, _signal, pin) => { state.loads.push(pin); return owner; },
     ...(options.use ? { prepareGraph: async (records: readonly SkillRecord[]) => {
       state.graphRoots.push(records.map(record => record.ref));
