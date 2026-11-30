@@ -15,7 +15,7 @@ NTN_SKILLS_BUILD_ENTRY=/absolute/installed/ntn-skills/dist/ntn-skills.js node sc
 
 安装消费从空缓存访问受控 current Notion HTTP，覆盖超过 100 条目录/Files 的分页、准确主文、完整 manifest/File 绑定、暖缓存、use、标量与批量文本/二进制资源、错误 scope/物理 owner 和两处取消。HTTP 只允许 GET 与查询 POST；任何未声明请求或语义写入失败。SDK 消费不启动 CLI 子进程，校验不改写安装文件。
 
-此流程的 Pi 1.6.0 私有依赖只提供 TypeScript loader，不启动 Pi 会话。报告必须明确 `Pi session`、`provider/model`、`live Notion`、`OMP`、`Tern` 为 `not_run`。实际 Pi 日用沿 AH-1370 取得当前配对证据，不能从直接 SDK 成功推断。
+此流程的 Pi 1.6.0 私有依赖只提供 TypeScript loader，不启动 Pi 会话。报告必须明确 `Pi session`、`provider/model`、`live Notion` 为 `not_run`；OMP/Tern 没有当前分发或验收入口。实际 Pi 日用沿 AH-1370 取得当前配对证据，不能从直接 SDK 成功推断。
 
 两份 workflow 都运行 `bun run check:broker`、发布规则回归和以上安装检查，并在成功或失败时保存实际安装目录、请求账本和 fixture。只保存本次结果，不维护新的版本、证据矩阵或总验证平台。发布仍受原 tag/version 校验、`npm-publish` environment 与 provenance 规则约束；本检查不发布。
 

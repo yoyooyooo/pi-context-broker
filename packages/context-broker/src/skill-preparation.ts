@@ -212,24 +212,6 @@ export function createPreparationGate(lockSubmission = true) {
       }
       input?.(data);
     };
-    const native = next.handleNativeEvent?.bind(next);
-    next.handleNativeEvent = event => {
-      if (active) {
-        if (event.act === "interrupt") { cancel(); return; }
-        if (event.type === "send" || event.act === "submit") return;
-        next.disableSubmit = true;
-      }
-      native?.(event);
-    };
-    const layout = next.describeLayout?.bind(next);
-    if (layout) next.describeLayout = (...args) => {
-      const hostState = next.composerState;
-      if (!active || !hostState) return layout(...args);
-      // The host assigns composerState after factory construction. Project only while describing.
-      next.composerState = () => ({ ...hostState(), running: true });
-      try { return layout(...args); }
-      finally { next.composerState = hostState; }
-    };
     return next;
   };
   return {

@@ -22,10 +22,8 @@ export function isBundledBuiltin(record: SkillRecord): boolean {
 }
 
 export function bundledBuiltinRoot(moduleUrl: string = import.meta.url): string | undefined {
-  // Adjacent in Tern's bundled query; dist/ beside the npm package's src/.
-  return ["./builtin-skills/", "../dist/builtin-skills/"]
-    .map(relative => fileURLToPath(new URL(relative, moduleUrl)))
-    .find(path => existsSync(join(path, "ntn-skills", "SKILL.md")));
+  const root = fileURLToPath(new URL("../dist/builtin-skills/", moduleUrl));
+  return existsSync(join(root, "ntn-skills", "SKILL.md")) ? root : undefined;
 }
 
 export function readBundledBuiltinRecords(root: string, requireAutoload = false, options: ScanConfig = {}): SkillRecord[] {

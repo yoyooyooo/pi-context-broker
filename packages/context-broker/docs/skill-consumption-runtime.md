@@ -10,9 +10,9 @@ Pi 注册 `notion_list({query?, source?, limit?, cursor?, refresh?})`、`notion_
 
 CLI/core 持有唯一真实文件 Store，用户级消费服务持有远端工作。服务完整安装 Enabled、Default 且非 Prompt 的根及 Requires 全文件后发布 V 和受管软链 S。Broker 在冷 session_start 与下一独立用户输入前，只读预约本地 V，再原子替换同一 Pi ResourceLoader 的模型目录、命令与补全；受管 S 不重复登记。运行中续跑、steering、follow-up 和 retry 在 agent_settled 前保留旧目录。没有 idle 轮询或第二份 Default View 权威。
 
-非 Default 通过明确的 list/source-member/read/use 按需发现和消费；所有远端工作经同一服务。完整固定内容与资源直接由本地 core reader 返回，无需服务在线。Broker 不复制正文，普通 read 使用 Store 真路径。Builtin 随包离线。已退役的 source.command、cacheDir、prefetch、default_view_id 和 profile_id 在配置边界拒绝。管理和 doctor 保留配对 CLI；OMP/Tern 本轮验收延期。
+非 Default 通过明确的 list/source-member/read/use 按需发现和消费；所有远端工作经同一服务。完整固定内容与资源直接由本地 core reader 返回，无需服务在线。Broker 不复制正文，普通 read 使用 Store 真路径。Builtin 随包离线。已退役的 source.command、cacheDir、prefetch、default_view_id 和 profile_id 在配置边界拒绝。管理和 doctor 保留配对 CLI；OMP/Tern 新适配延期，旧运行入口、配置 reader 与分发产物已退役。
 
-`notion_use` 使用 Pi 的 `exposure: model-only`、`defaultActive: true`，只允许模型顶层调用。`notion_ctl` 为 `deferred`、默认不激活，按需导出固定 canonical ref 或显式 CLI source。当前 `skill_prepare` 投影回执仍沿同一严格验证器，历史 toolName 和作者正文不重写。已退役的主文 read v1 与资源 read v1 不再被运行时接受；已有有效证明经一次性身份、文件字节与真实 span 核验转换。内部返回、摘要、截断和只落盘不形成完整外层交付；正式边界仍由实际 provider 的完整正文和有效证明决定。
+`notion_use` 使用 Pi 的 `exposure: model-only`、`defaultActive: true`，只允许模型顶层调用。`notion_ctl` 为 `deferred`、默认不激活，按需导出固定 canonical ref 或显式 CLI source。当前消费使用 `notion_list`、`notion_use`、原生 `read` 与按需发现的 `notion_ctl`。旧 `skill_search`、`skill_prepare`、`skill_graph` 结果，以及 preparation v1、主文 read v1 和资源 read v1 均不再被运行时接纳。历史 toolName、作者正文与原始证明保全；只有通过准确身份、文件字节和实际 span 核验的一次转换才能建立当前证明，不能机械升版。内部返回、摘要、截断和只落盘不形成完整外层交付；正式边界仍由实际 provider 的完整正文和有效证明决定。
 
 被动 `context-broker.notion-sdk` 观察目录/正文操作及安全请求指标；私有验证驱动可显式订阅 `context-broker.notion-sdk-result` 取得同一调用 ID 的实际返回值。默认运行不订阅原文结果，metrics 不含凭据或正文。现有消费专项包含新工具、分页/覆盖、旧版本回执和 SDK 缺导出反例；安装态、真实 Notion/模型与双机验收另留每次产物身份，旧运行结果不自动升级为新合同结果。
 
@@ -165,4 +165,4 @@ version-1 `effects` 只包含 `version`、`remote_writes` 和 `author_content`�
 `bun run check:broker` 与独立安装/current HTTP 只证明各自受控边界。实际 Pi 沿根目录
 `scripts/notion-sdk-pi.mjs` 的当前 SDK 4 场景执行，见[当前验收复现](https://github.com/yoyooyooo/pi-context-broker/blob/next/docs/current-context-candidate.md)。
 真实 Notion、自然模型、正常安装和原生终端各自报告实际候选与观察，未执行项保持
-not_run。没有当前独立证据时，不宣称 OMP/Tern 或其他宿主已通过。
+not_run。OMP/Tern 新适配延期且旧生产入口已退役，不从当前 Pi 结果推断其他宿主可用。

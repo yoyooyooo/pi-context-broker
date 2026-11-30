@@ -14,7 +14,7 @@ import { providerTransportExtensionSource, readProviderTransport } from './skill
 import { sourceObserverPreloadSource, readSourceObservation, sourceOwnerExpression } from './skill-consumption-source-observer.mjs';
 import { readNotionAgentCliProcesses } from './notion-agent-cli-process.mjs';
 import { observeGraphSdk } from './notion-skill-graph-model-evidence.mjs';
-import { safeRequestMetrics } from './notion-default-context.mjs';
+import { safeRequestMetrics } from './notion-request-metrics.mjs';
 import { verifyArchiveInstallation, verifyBundledRuntime } from './verify-package-closure.mjs';
 import { fileInventory, selectedCliInputs, verifyInventory } from './next-build-identity.mjs';
 import { verifyCurrentBuild, verifyNextSource } from './verify-next-worktrees.mjs';
@@ -419,7 +419,8 @@ function workflowPlan(config, scenario, verification) {
     differences: [...(config.profile === 'no-native-skills' ? ['-ns disables default Pi native discovery; Broker local and explicit reads remain'] : []),
       ...(projectOverrides.compaction ? ['Owned project compaction.keepRecentTokens=' + projectOverrides.compaction.keepRecentTokens + '; real RPC compaction and model summarization remain unchanged'] : [])],
     projectOverrides,
-    limits: { promptTimeoutMs: config.timeoutMs ?? 1_800_000, catalogTimeoutMs: config.catalogTimeoutMs ?? 90000 },
+    limits: { promptTimeoutMs: config.timeoutMs ?? 1_800_000, consumerSettleTimeoutMs: config.timeoutMs ?? 1_800_000,
+      catalogTimeoutMs: config.catalogTimeoutMs ?? 90000 },
     mcpAuthorization: scenario.fixture.environment?.mcpAuthorization === 'cli-login'
       ? { actor: 'fixture-controller', command: ['auth', 'mcp', 'login', '--no-browser'], timeoutMs: 300000, state: 'new-owned-run-roots' }
       : { status: 'not_required' },
@@ -665,7 +666,7 @@ export async function runAgentWorkflow(config) {
       cwd, env, evidence, expectedCli: cliFiles[1] });
     if (!scenario.fixture.environment?.offline && !await workflowCatalogFault(bindings, ownedStateRoot)) {
       consumer = await observeCandidateConsumer({ library: config.library, additionalLibrary: config.additionalLibrary?.library },
-        { environment: env, evidence, defaultEntry: cliFiles[1].realpath });
+        { environment: env, evidence, defaultEntry: cliFiles[1].realpath, settleTimeoutMs: plan.limits.consumerSettleTimeoutMs });
       try {
         result.initialServiceSync = await consumer.sync(config.library);
         if (config.additionalLibrary) result.additionalServiceSync = await consumer.sync(config.additionalLibrary.library);
@@ -780,7 +781,8 @@ export async function runAgentWorkflow(config) {
     result.status = result.turns.every(turn => turn.status === 'passed') ? 'passed'
       : result.turns.some(turn => turn.status === 'failed') ? 'failed' : 'blocked';
   } catch (error) {
-    result.status = 'failed'; result.error = { code: error.code ?? error.name, message: error.message };
+    result.status = 'failed'; result.error = { code: error.code ?? error.name, message: error.message,
+      ...(error.command ? { command: error.command } : {}) };
     const active = result.turns.find(turn => turn.status === 'running'); if (active) { active.status = 'failed'; active.error = result.error; }
   } finally {
     if (rpc) {

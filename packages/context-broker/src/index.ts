@@ -56,7 +56,6 @@ import { installHostSkills } from "./host-skills";
 import { handleSourceConnection } from "./source-connection";
 import { searchNotionContent } from "./notion-source";
 import { installCliWriteInvalidation } from "./cli-write-invalidation";
-import { createOmpHostAdapter } from "./omp-host-adapter";
 import { createPiHostAdapter } from "./pi-host-adapter";
 import { installPiLocalCatalog } from "./pi-local-catalog";
 import { releaseNotionConsumers } from "./notion-sdk";
@@ -149,19 +148,7 @@ function defaultAgentDirs(options: HostPathOptions = {}): string[] {
   if (options.agentDir) return [expandPath(options.agentDir)];
   const envAgentDir = process.env.PI_CODING_AGENT_DIR;
   if (envAgentDir) return [expandPath(envAgentDir)];
-  const override = process.env.CONTEXT_BROKER_HOST?.trim().toLowerCase();
-  const argv = [process.execPath, ...process.argv].map((part) => basename(part).toLowerCase());
-  const host = override === "pi" || override === "omp" ? override : options.host
-    ?? (argv.some(part => part === "omp" || part.startsWith("omp-") || part.includes("oh-my-pi")) ? "omp"
-      : argv.some(part => part === "pi" || part.includes("earendil-works")) ? "pi"
-      : process.env.PI_CONFIG_DIR ? "omp" : undefined);
-  const home = homeDir();
-  if (host === "omp") return [join(home, process.env.PI_CONFIG_DIR || ".omp", "agent")];
-  if (host === "pi") return [join(home, ".pi", "agent")];
-  return [
-    join(home, ".pi", "agent"),
-    join(home, process.env.PI_CONFIG_DIR || ".omp", "agent"),
-  ];
+  return [join(homeDir(), ".pi", "agent")];
 }
 
 function candidateConfigPaths(agentDir: string): string[] {
@@ -793,46 +780,14 @@ function messagesFromActiveSessionContext(ctx: ExtensionContext): AgentMessage[]
   return Array.isArray(activeMessages) ? activeMessages : [];
 }
 
-function notionWorkflowGuidance(reader: "read" | "CLI read", discovery: "notion_list" | "skill_search" | "CLI list" | undefined,
-  adoption: "notion_use(ref)" | "CLI use EXACT_REF" | "skill_prepare purpose use" | "the supplied prepared host entry" | undefined): string {
+function notionWorkflowGuidance(reader: "read" | "CLI read", discovery: "notion_list" | "CLI list" | undefined,
+  adoption: "notion_use(ref)" | "CLI use EXACT_REF" | undefined): string {
   const action = adoption ? `To apply: ${adoption}, same ref + Requires` : "Inspect only; adoption unavailable";
   return `Explicit Notion workflow: ${reader} exact ref in chosen source; ${discovery ? `${discovery} there if needed` : "discovery unavailable"}. ${action}. Pending/failed: no builtin fallback. Edited item: inspect only.`;
 }
 
-function buildCliGuidance(config: ConfigFile, activeTools?: readonly string[]): Omit<AgentMessage, "role" | "timestamp"> {
-  if (activeTools !== undefined) return buildToolGuidance(config, new Set(activeTools));
-  const sources = (config.sources ?? []).filter((source): source is Extract<SourceConfig, { type: "notion" }> => source.type === "notion" && source.enabled !== false);
-  const scopes = sources.filter(source => source.library !== undefined).map(source => hostCliScope([source]));
-  const content = [
-    "<ntn-skills-guidance>",
-    "Use ntn-skills to discover, read, maintain and sync Skills when requested by the user.",
-    "Use the native read tool with the exact advertised location path or skill:// reference to read a selected Skill or resource. Copy that path or reference unchanged from the directory or a successful tool result. When skill_search is available, use it for metadata discovery. These operations work without shell access. The local Default catalog controls native discovery; authorized non-Default references remain readable through explicit consumption.",
-    "Native read inspects an entry or file, including in hosts that expose only read. When asked to use or follow a Skill, use the host's explicit Skill entry or skill_prepare with exact root refs and purpose use; these prepare the complete Required closure, including for read-only tasks that forbid scripts or writes. An already supplied host preparation satisfies this step. For inspection or explanation without adoption, use native read or skill_prepare with purpose inspect when available. References alone do not authorize execution; Members remain candidates until selected.",
-    "This branch keeps selected versions across compaction and restart. skill_graph exports its identity and delivery evidence. An explicit skill_prepare refresh:true with unfixed roots creates a new selection after complete preparation; it preserves the original tool history and replaces only verified old instructions in the provider context.",
-    "Keep the supplied Library, stable Skill ID and snapshot in each reference. Do not guess names, replace an owner, use stale aliases, or search local cache directories. A resource path resolves only in its selected immutable manifest; File identity stays internal.",
-    ...scopes.map(scope => {
-      const library = scope.library ? ["--library", scope.library] : [];
-      return [
-        `<cli${scope.sourceId ? ` source="${escapeAttribute(scope.sourceId)}"` : ""}${scope.library ? ` library="${escapeAttribute(scope.library)}"` : ""}>${escapeText(JSON.stringify(scope.command))}`,
-        `<list-args>${escapeText(JSON.stringify(["list", ...library, "--query", "TERM"]))}</list-args>`,
-        `<read-args>${escapeText(JSON.stringify(["read", "EXACT_REF", ...library]))}</read-args>`,
-        `<files-args>${escapeText(JSON.stringify(["files", "SNAPSHOT", ...library]))}</files-args>`,
-        `<resource-read-args>${escapeText(JSON.stringify(["read", "SNAPSHOT", "--path", "RELATIVE", ...library]))}</resource-read-args>`,
-        "</cli>",
-      ].join("\n");
-    }),
-    "Append an argument array to its cli executable argv, replacing TERM/EXACT_REF/SNAPSHOT/RELATIVE with task values. Keep the supplied Library root scope on list/read/files.",
-    "Each cli scope belongs to the named source and Library. Choose the write target separately from the workflow's origin; never choose the first source implicitly. Keep selected Notion content in its exact source. Failed or partial discovery does not prove absence.",
-    ...(sources.length ? [packagedWorkflowGuidance(new Set(["read"])), notionWorkflowGuidance("read", "CLI list", "the supplied prepared host entry")] : [`For explicitly requested bootstrap or offline help, append skills get ntn-skills-maintain or skills get ntn-skills-sync to ${JSON.stringify(hostCliScope().command)}. This reads packaged Markdown instructions.`]),
-    ...(!scopes.length ? ["No verified Library scope is ready for remote CLI commands. Obtain cli_source:null from notion_ctl or skill_graph, or select an accessible Library before using remote CLI operations."] : []),
-    "A successful Notion read returns top-level content (the body), pinned ref, and snapshot_id (the files/resource-read target). The record field is metadata. Keep JSON output for Notion commands so ok/error and snapshot identity can be checked. Packaged skills get returns Markdown by default; --json is optional.",
-    "Choose from supplied metadata; otherwise search with a short name or keyword, broadening an empty query. Select one suitable record before reading its body. Discover through metadata or the CLI, not cache directories.",
-    "A complete Skill body supplied by the host/Broker or a successful read is already read. Use it directly. For introductions and summaries, do not reread the entry, list its cache directory, or inspect package/agent metadata.",
-    "Read referenced resources only when the current task needs their contents. Resolve a requested relative file directly from a visible Skill directory, without first listing directories or searching the cwd. For CLI resources, pass the quoted canonical fixed reference to read REF or files REF. Keep the selected snapshot and supplied Library root scope.",
-    "Check ok/error in JSON results before using them. Use COMMAND --help for syntax details or an invalid option. When asked to inspect, introduce or summarize a Skill without adoption, describe its instructions as content; do not adopt its workflow, style, prerequisite discovery, repository checks or delegation steps unless the user asks to perform them.",
-    "</ntn-skills-guidance>",
-  ].join("\n");
-  return { customType: CLI_GUIDANCE_TYPE, content, display: false };
+function buildCliGuidance(config: ConfigFile, activeTools: readonly string[] = []): Omit<AgentMessage, "role" | "timestamp"> {
+  return buildToolGuidance(config, new Set(activeTools));
 }
 
 function hasCliGuidance(messages: AgentMessage[], guidance: Omit<AgentMessage, "role" | "timestamp">): boolean {
@@ -853,74 +808,27 @@ function packagedWorkflowGuidance(tools: ReadonlySet<string>): string {
 }
 
 function buildToolGuidance(config: ConfigFile, tools: ReadonlySet<string>): Omit<AgentMessage, "role" | "timestamp"> {
-  if (tools.has("notion_list") || tools.has("notion_use") || tools.has("notion_ctl")) {
-    const read = tools.has("read"), list = tools.has("notion_list"), use = tools.has("notion_use");
-    const cliSources = tools.has("bash") && (tools.has("notion_ctl") || tools.has("tool_search"))
-      ? (config.sources ?? []).filter(source => source.type === "notion" && source.enabled !== false).map(source => source.id)
-      : [];
-    const content = [
-      "<ntn-skills-guidance>",
-      "Local @Skills keep native availability. Honor explicit source and prior choice. Business Skills: equal same-name local/Notion fits: clarify; storage gives no priority. Clear fit/equivalent copies: no question. Editor flags grant no permissions.",
-      "Reuse complete content. Inspection never activates. Loading authorizes no commands/writes/delegation.",
-      list ? "notion_list: beyond local Defaults. Named Notion existence/availability: query:name,refresh:true; metadata only, keeping pins. Also after writes. Check freshness/coverage; failed/partial/offline is not absence." : "Failed/partial discovery is not absence.",
-      ...(read ? ["read(path) inspects. refresh:true checks latest main; pins fixed. Notion page URLs: exact owners. Keep owner/snapshot; never edit sr: handles. paths: same snapshot."] : []),
-      ...(use ? ["Use/follow even read-only: notion_use(ref) applies with Requires; refresh:true adopts latest on request, conflicting roots together. Members: candidates. Outside Code mode."] : []),
-      packagedWorkflowGuidance(tools),
-      ...(read || tools.has("bash") ? [notionWorkflowGuidance(read ? "read" : "CLI read", list ? "notion_list" : tools.has("bash") ? "CLI list" : undefined,
-        use ? "notion_use(ref)" : tools.has("bash") ? "CLI use EXACT_REF" : undefined)] : []),
-      ...(tools.has("notion_ctl") ? ["notion_ctl working_set manages active roots and byte budgets; release preserves shared Requires, history and cache."] : []),
-      ...(cliSources.length ? [`CLI management: ${tools.has("notion_ctl") ? "notion_ctl cli_source" : "tool_search for notion_ctl, then its cli_source"} (null: accepted Library; ID: Source). ${JSON.stringify(cliSources)}. Use returned command/scope, never a global CLI. No execution or authorization.`] : []),
-      ...((!read || !list || !use) && tools.has("bash") ? (config.sources ?? []).filter(source => source.type === "notion" && source.enabled !== false && source.library !== undefined).map(source => {
-        const scope = hostCliScope([source]);
-        return `Unavailable native operations can use this source's CLI: ${JSON.stringify({ source: source.id, command: scope.command, library: scope.library, operations: [...(!list || !use ? ["list --query TEXT --json"] : []), ...(!read ? ["read REF --json"] : []), ...(!use ? ["use REF --json"] : [])] })}. CLI refs must be canonical; match the selected record identity in this source's CLI list. Session sr: handles belong to this Pi session.`;
-      }) : []),
-      ...(!read && !tools.has("bash") ? ["Inspection and resource reading are unavailable; report missing content rather than claiming it was read."] : []),
-      "</ntn-skills-guidance>",
-    ].join("\n");
-    return { customType: CLI_GUIDANCE_TYPE, content, display: false };
-  }
-  const read = tools.has("read"), search = tools.has("skill_search"), prepare = tools.has("skill_prepare"), graph = tools.has("skill_graph"), bash = tools.has("bash");
-  const sources = (config.sources ?? []).filter((source): source is Extract<SourceConfig, { type: "notion" }> => source.type === "notion" && source.enabled !== false);
-  const fallback = bash && (!read || !search || !prepare);
-  const cliList = !search || !prepare;
+  const read = tools.has("read"), list = tools.has("notion_list"), use = tools.has("notion_use");
+  const cliSources = tools.has("bash") && (tools.has("notion_ctl") || tools.has("tool_search"))
+    ? (config.sources ?? []).filter(source => source.type === "notion" && source.enabled !== false).map(source => source.id)
+    : [];
   const content = [
     "<ntn-skills-guidance>",
-    "Skill directories describe candidates, not loaded bodies. Reuse a complete body already supplied by the host or a successful read for ordinary follow-up questions, without rereading it or probing packages, executables, prerequisites or cache directories. Still perform discovery, read, inspect or use operations explicitly requested by the current user through an available, authorized route.",
-    "Loading or selecting a Skill does not authorize executing its workflow. Use/follow requests still select for read-only tasks; forbidding scripts or writes limits execution only. For inspection, introduction or explanation without adoption, treat its instructions as source content; do not perform its prerequisite checks, commands, writes or delegation unless the user requested those actions. Distinguish documented procedures from checks actually performed.",
-    ...(read ? ["Use read with an exact advertised sr:C, sr:S, sr:R or skill:// reference, or a visible location path. Preserve Library, stable Skill ID, exact path and selected snapshot. Do not append paths to sr: handles. Prefer a supplied fixed resource ref. For an authored relative file link or a contextual skill:// reference, pass its original path and from: the fixed ref of the actual containing file. A nested document uses its resource ref, not the main Skill ref. Source-backed cross-Skill links use the shared Source mapping; do not guess neighboring cache paths. Relative reads only inspect, keep the target's own selected version, and do not load Requires. Local filesystem resources resolve under their visible Skill directory. Read resources only when their contents are needed."] : []),
-    ...(search ? ["Use skill_search for metadata discovery, including authorized non-Default entries. Default visibility does not restrict exact authorized consumption. Select an exact candidate before reading its body; ambiguity and source failures are not empty results."] : []),
-    ...(prepare ? ["Use skill_prepare with exact roots and purpose inspect to inspect only those roots, or purpose use to select the complete Required closure when asked to use or follow a Skill. An existing preparation does not replace a skill_prepare operation explicitly requested by the current user. Members remain candidates until selected; inspection does not activate Requires or authorize execution."] : ["An explicit host Skill selection may already supply its prepared Required closure. Do not infer that inspecting one entry prepared its dependencies."]),
-    ...(graph ? ["skill_graph exports this branch's fixed identities and delivery evidence. Selected versions persist across restart and compaction; use existing supplied bodies and resource refs."] : []),
-    ...(prepare ? ["An explicit skill_prepare refresh:true with unfixed roots starts a new selection only after complete preparation; it does not rewrite original tool history."] : []),
-    ...(sources.length ? [packagedWorkflowGuidance(tools)] : []),
-    ...(sources.length && (read || bash) ? [notionWorkflowGuidance(read ? "read" : "CLI read", search ? "skill_search" : bash ? "CLI list" : undefined,
-      prepare ? "skill_prepare purpose use" : bash ? "CLI use EXACT_REF" : undefined)] : []),
-    ...(bash && graph && sources.length ? [
-      `For a user-requested maintenance or sync action that requires the CLI, request skill_graph with cli_source:null for this accepted turn’s Library, or an exact configured source ID for another explicit target. Available source IDs: ${JSON.stringify(sources.map(source => source.id))}. This returns the host-local command prefix and Library root scope without executing anything or granting authorization. Append the requested command's arguments to that prefix; do not assume a global ntn-skills command is installed or probe package paths. Choose the intended target source explicitly, never the first source.`,
-    ] : []),
-    ...(fallback ? [
-      "The following CLI fallback covers currently unavailable native discovery/read/use operations. It is not a request to run commands or check the environment. Use only the selected source and its supplied Library root scope; keep JSON output and check ok/error.",
-      "Failed or partial discovery does not prove absence. An explicitly selected Notion workflow keeps its source and identity; failure never switches it to a packaged workflow.",
-      ...(!sources.some(source => source.library !== undefined) ? [`No verified Library scope is ready for remote CLI operations. Obtain cli_source:null from notion_ctl or skill_graph, or select an accessible Library. Explicit bootstrap/offline help can append skills get ntn-skills-maintain or skills get ntn-skills-sync to ${JSON.stringify(hostCliScope().command)}.`] : []),
-      "CLI commands cannot resolve session sr: handles. Use a canonical ref returned by that source's CLI metadata or a fixed snapshot/path from a successful preparation. If native read and prepare are unavailable, use this source's list command to obtain the same candidate's canonical ref, matching its exact record identity rather than guessing a name.",
-      ...sources.filter(source => source.library !== undefined).map(source => hostCliScope([source])).map(scope => {
-        const library = scope.library ? ["--library", scope.library] : [];
-        return [
-          `<cli${scope.sourceId ? ` source="${escapeAttribute(scope.sourceId)}"` : ""}${scope.library ? ` library="${escapeAttribute(scope.library)}"` : ""}>${escapeText(JSON.stringify(scope.command))}`,
-          ...(cliList ? [`<list-args>${escapeText(JSON.stringify(["list", ...library, "--query", "TERM"]))}</list-args>`] : []),
-          ...(!prepare ? [`<use-args>${escapeText(JSON.stringify(["use", "EXACT_REF", ...library, "--json"]))}</use-args>`] : []),
-          ...(!read ? [
-            `<read-args>${escapeText(JSON.stringify(["read", "EXACT_REF", ...library]))}</read-args>`,
-            `<files-args>${escapeText(JSON.stringify(["files", "EXACT_REF", ...library]))}</files-args>`,
-            `<resource-read-args>${escapeText(JSON.stringify(["read", "FIXED_RESOURCE_REF", ...library]))}</resource-read-args>`,
-          ] : []),
-          "</cli>",
-        ].join("\n");
-      }),
-      "Append a fallback argument array to its exact cli command prefix. Replace only TERM/EXACT_REF/FIXED_RESOURCE_REF with selected task values; quote canonical skill:// references without treating them as filesystem paths.",
-    ] : []),
-    ...(!read && !prepare && !bash ? ["No Skill body/resource read route is currently active. Use already supplied content and report unavailable content instead of inventing a command or claiming it was read."] : []),
-    ...(!search && !bash ? ["No metadata discovery route is currently active. Do not treat unavailable discovery as an empty catalog."] : []),
+    "Local @Skills keep native availability. Honor explicit source and prior choice. Business Skills: equal same-name local/Notion fits: clarify; storage gives no priority. Clear fit/equivalent copies: no question. Editor flags grant no permissions.",
+    "Reuse complete content. Inspection never activates. Loading authorizes no commands/writes/delegation.",
+    list ? "notion_list: beyond local Defaults. Named Notion existence/availability: query:name,refresh:true; metadata only, keeping pins. Also after writes. Check freshness/coverage; failed/partial/offline is not absence." : "Failed/partial discovery is not absence.",
+    ...(read ? ["read(path) inspects. refresh:true checks latest main; pins fixed. Notion page URLs: exact owners. Keep owner/snapshot; never edit sr: handles. paths: same snapshot."] : []),
+    ...(use ? ["Use/follow even read-only: notion_use(ref) applies with Requires; refresh:true adopts latest on request, conflicting roots together. Members: candidates. Outside Code mode."] : []),
+    packagedWorkflowGuidance(tools),
+    ...(read || tools.has("bash") ? [notionWorkflowGuidance(read ? "read" : "CLI read", list ? "notion_list" : tools.has("bash") ? "CLI list" : undefined,
+      use ? "notion_use(ref)" : tools.has("bash") ? "CLI use EXACT_REF" : undefined)] : []),
+    ...(tools.has("notion_ctl") ? ["notion_ctl working_set manages active roots and byte budgets; release preserves shared Requires, history and cache."] : []),
+    ...(cliSources.length ? [`CLI management: ${tools.has("notion_ctl") ? "notion_ctl cli_source" : "tool_search for notion_ctl, then its cli_source"} (null: accepted Library; ID: Source). ${JSON.stringify(cliSources)}. Use returned command/scope, never a global CLI. No execution or authorization.`] : []),
+    ...((!read || !list || !use) && tools.has("bash") ? (config.sources ?? []).filter(source => source.type === "notion" && source.enabled !== false && source.library !== undefined).map(source => {
+      const scope = hostCliScope([source]);
+      return `Unavailable native operations can use this source's CLI: ${JSON.stringify({ source: source.id, command: scope.command, library: scope.library, operations: [...(!list || !use ? ["list --query TEXT --json"] : []), ...(!read ? ["read REF --json"] : []), ...(!use ? ["use REF --json"] : [])] })}. CLI refs must be canonical; match the selected record identity in this source's CLI list. Session sr: handles belong to this Pi session.`;
+    }) : []),
+    ...(!read && !tools.has("bash") ? ["Inspection and resource reading are unavailable; report missing content rather than claiming it was read."] : []),
     "</ntn-skills-guidance>",
   ].join("\n");
   return { customType: CLI_GUIDANCE_TYPE, content, display: false };
@@ -942,29 +850,21 @@ function projectCliGuidance(messages: AgentMessage[], guidance: Omit<AgentMessag
   return projected;
 }
 
-function installSkillGuidance(pi: ExtensionAPI, config: ConfigFile, paths: HostPathOptions,
+function installSkillGuidance(pi: ExtensionAPI, config: ConfigFile,
   configForContext?: (ctx: ExtensionContext) => ConfigFile): void {
-  const knownPi = paths.host === "pi" && typeof pi.getActiveTools === "function";
-  const enabled = paths.host !== "pi" || hasEnabledNotionSource(config);
-  const legacy = !enabled || knownPi || configForContext ? undefined : buildCliGuidance(config);
-  const guidance = (ctx: ExtensionContext) => !enabled ? undefined : knownPi
-    ? buildCliGuidance(configForContext?.(ctx) ?? config, pi.getActiveTools!())
-    : configForContext ? buildCliGuidance(configForContext(ctx)) : legacy;
+  const guidance = (ctx: ExtensionContext) => hasEnabledNotionSource(config)
+    ? buildCliGuidance(configForContext?.(ctx) ?? config, pi.getActiveTools?.() ?? []) : undefined;
   pi.on("before_agent_start", (_event, ctx) => {
     const current = guidance(ctx);
     if (current && !hasCliGuidance(messagesFromActiveSessionContext(ctx), current)) return { message: current };
     return undefined;
   });
   const project = (event: ContextEvent, ctx: ExtensionContext) => {
-    const current = guidance(ctx);
-    if (!knownPi && current) return hasCliGuidance(event.messages, current) ? undefined
-      : { messages: [...event.messages, { ...current, role: "custom", timestamp: Date.now() }] };
-    const messages = projectCliGuidance(event.messages, current);
+    const messages = projectCliGuidance(event.messages, guidance(ctx));
     return messages ? { messages } : undefined;
   };
   pi.on("context", project);
-  // Pi's public final context hook observes tool changes made by earlier context handlers.
-  if (knownPi) pi.on("context_with_system", project);
+  pi.on("context_with_system", project);
 }
 
 function configuredPathMode(config: ConfigFile): PathMode {
@@ -990,14 +890,12 @@ function recordDetail(injection: ContextInjection, config: ConfigFile): Record<s
     kind: recordKind(injection.record),
     identity: recordIdentity(injection.record),
     loaded: true,
-    ...({
-      sourceId: (injection.record as SkillRecord).sourceId,
+    sourceId: (injection.record as SkillRecord).sourceId,
       recordId: injection.record.id,
       snapshotId: (injection.record as SkillRecord).snapshotId,
       versionId: (injection.record as SkillRecord).versionId,
       freshness: (injection.record as SkillRecord).freshness,
       token: recordToken(injection.record),
-    }),
     name: recordName(injection.record),
     path: formatPathForPayload(recordPath(injection.record), config),
     query: injection.query,
@@ -1486,7 +1384,9 @@ async function dispatchContextBrokerCommand(args: string, ctx: ExtensionContext,
 }
 
 export default async function contextBroker(pi: ExtensionAPI, hostAdapter?: HostCapabilities): Promise<void> {
-  const adapter = hostAdapter ?? (pi.pi !== undefined ? createOmpHostAdapter(pi) : createPiHostAdapter(pi, undefined, await installPiLocalCatalog()));
+  if ("pi" in pi || hostAdapter?.paths.host !== undefined && hostAdapter.paths.host !== "pi")
+    throw Object.assign(new Error("Context Broker supports the Pi host only."), { code: "HOST_UNSUPPORTED" });
+  const adapter = hostAdapter ?? createPiHostAdapter(pi, undefined, await installPiLocalCatalog());
   const paths = adapter.paths;
   const config = readConfig(paths);
   const librarySelection = createLibrarySelection(config);
@@ -1794,7 +1694,7 @@ export default async function contextBroker(pi: ExtensionAPI, hostAdapter?: Host
       return selected.required_by ? { role: selected.roles[0], required_by: selected.required_by } : { role: "root" };
     },
     sourceReference: record => {
-      if (paths.host !== "pi" || record.source !== "notion" || !record.preparationBinding) return undefined;
+      if (record.source !== "notion" || !record.preparationBinding) return undefined;
       const directoryRedacted = configuredPathMode(config) === "hash" || configuredPathMode(config) === "basename";
       if (mode === "restored" || directoryRedacted || !record.preparationDirectory || !pi.getActiveTools?.().includes("read")) return record.preparationBinding.ref;
       return host.selectedModelReference(record, ctx) ?? record.preparationBinding.ref;
@@ -1818,7 +1718,7 @@ export default async function contextBroker(pi: ExtensionAPI, hostAdapter?: Host
     getRecords: (ctx, signal, refreshSourceIds, sourceId) => ownCatalog(async owned => {
       // Pi supplies its session Library selection at session_start. Do not start a
       // context-free discovery that the first session immediately cancels.
-      if (paths.host === "pi" && adapter.metadataDiscovery === "deferred" && ctx === undefined) return { records: [], failures: [] };
+      if (adapter.metadataDiscovery === "deferred" && ctx === undefined) return { records: [], failures: [] };
       ctx = librarySelection.capture(ctx);
       if (sourceId !== undefined) {
         const source = (await librarySelection.sources(ctx)).find(source => source.id === sourceId);
@@ -1871,11 +1771,11 @@ export default async function contextBroker(pi: ExtensionAPI, hostAdapter?: Host
     },
     readResources: async (record, refs, budget, ctx, signal, policy) => {
       const source = normalizeSources(config.sources)?.find(source => source.id === record.sourceId && source.type === "notion" && source.enabled !== false);
-      if (paths.host !== "pi" || !source || source.type !== "notion") throw new SourceError("SOURCE_RESOURCE_BATCH_UNAVAILABLE", record.sourceId ?? "notion");
+      if (!source || source.type !== "notion") throw new SourceError("SOURCE_RESOURCE_BATCH_UNAVAILABLE", record.sourceId ?? "notion");
       return readNotionResources(record, refs, budget, bindNotionSource(source, record), ctx.cwd ?? process.cwd(), signal, policy);
     },
     readFixedResource: async (record, ref, ctx, signal, policy) => {
-      if (paths.host !== "pi") return undefined;
+
       const source = normalizeSources(config.sources)?.find(source => source.id === record.sourceId && source.type === "notion" && source.enabled !== false);
       if (!source || source.type !== "notion") throw new SourceError("SOURCE_UNAVAILABLE", record.sourceId ?? "notion");
       return readFixedNotionResource(record, ref, bindNotionSource(source, record), ctx.cwd ?? process.cwd(), signal, policy);
@@ -1970,8 +1870,8 @@ export default async function contextBroker(pi: ExtensionAPI, hostAdapter?: Host
     },
     persistGraphs: (graphs, ctx, mode) => persistSessionSelection(pi, ctx, graphs, mode),
     sessionGraph: ctx => exportSessionSelection(ctx, projectSelectedSourceMessages(messagesFromActiveSessionContext(ctx), sessionSelection(ctx))),
-    projectContext: (messages, ctx, pending) => projectSelectedSourceMessages(messages, paths.host === "pi" ? activeSelection(ctx, pending) : sessionSelection(ctx)),
-    restoreActive: paths.host === "pi" ? createActiveSourceRestorer({
+    projectContext: (messages, ctx, pending) => projectSelectedSourceMessages(messages, activeSelection(ctx, pending)),
+    restoreActive: createActiveSourceRestorer({
       assertAvailable: record => host.assertCanRestore(record),
       retain: async (members, ctx, signal) => {
         const groups = new Map<string, SkillRecord[]>();
@@ -2018,8 +1918,8 @@ export default async function contextBroker(pi: ExtensionAPI, hostAdapter?: Host
       }),
       render: (records, ctx, selection) => records.length ? buildInjectedPayloadFromInjections(records.map(record => ({ record,
         query: record.token ?? record.name, ruleIds: [] })), config, injectionPresentation(ctx, "restored", selection)) : undefined,
-    }) : undefined,
-    confirmDelivery: paths.host === "pi" ? (records, messages, ctx) => confirmActiveSources(pi, ctx, records, messages) : undefined,
+    }),
+    confirmDelivery: (records, messages, ctx) => confirmActiveSources(pi, ctx, records, messages),
     isLoaded: (record, ctx) => hasLoadedRecord(projectSelectedSourceMessages(messagesFromActiveSessionContext(ctx), sessionSelection(ctx)), record),
     sessionSnapshot: (record, ctx) => {
       const selection = sessionSelection(ctx);
@@ -2111,7 +2011,7 @@ export default async function contextBroker(pi: ExtensionAPI, hostAdapter?: Host
         ctx.ui?.notify?.("The management write completed, but the consumption service has not accepted its synchronization request. Start the paired service and run /context-broker refresh.", "warning");
     },
   });
-  installSkillGuidance(pi, config, paths, ctx => {
+  installSkillGuidance(pi, config, ctx => {
     const captured = librarySelection.capture(host.turnContext(ctx));
     const selected = libraryContext(captured)?.local();
     return { ...config, sources: [...(config.sources ?? []).filter(source => source.type !== "notion"), ...selected?.sources ?? []] };
@@ -2146,7 +2046,7 @@ export default async function contextBroker(pi: ExtensionAPI, hostAdapter?: Host
     await host.refresh(ctx);
   };
   pi.on("before_agent_start", async (event, ctx) => {
-    if (paths.host === "pi" && adapter.metadataDiscovery === "deferred") return undefined;
+    if (adapter.metadataDiscovery === "deferred") return undefined;
     ctx = host.turnContext(ctx);
     try {
       const result = await host.withPreparedPrompt(event.prompt, ctx, async (signal, native, original, prepared, receipt) => {
@@ -2197,7 +2097,7 @@ export default async function contextBroker(pi: ExtensionAPI, hostAdapter?: Host
     },
   };
   pi.registerCommand?.("context-broker", command);
-  if (pi.pi === undefined) await preparePiDollarAutocompleteEditor(pi);
+  await preparePiDollarAutocompleteEditor(pi);
 }
 
 export {

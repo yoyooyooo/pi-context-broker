@@ -18,7 +18,7 @@ Broker 找到 `design-review`，把指令交给模型；正文仍在当前会话
 
 在 [Notion Skills](https://github.com/yoyooyooo/notion-skills-cli/blob/next/README.zh-CN.md) 方案中，Broker 是可选的 Pi 适配器。CLI 负责建库、凭据、内容维护和来源同步；Broker 在 Pi 内提供发现、选择、资源读取和会话上下文控制。创建或连接 Notion 库请从 [CLI 快速开始](https://github.com/yoyooyooo/notion-skills-cli/blob/next/README.zh-CN.md#快速开始)进入。
 
-当前 `next` 开发面向 Pi 与配对的 Notion SDK。仓库保留 OMP 和可选 Tern 配套插件，其当前验收工作延期。独立安装路径见 [OMP 与 Tern](#omp-与-tern)。
+当前 `next` 支持 Pi 与配对的 Notion SDK。OMP/Tern 的新适配延期，旧运行入口、配置 reader 与分发产物已退役。
 
 ## 安装
 
@@ -170,7 +170,7 @@ Pi 通过 `notion_list`、`notion_use` 与原生 `read` 提供会话引用：`sr
 
 Context Broker 让完整 Default Skill 通过 Pi 原生命令和读取使用，也提供其他 Notion Skill 的明确发现入口。任务期间固定选中根与 Requires 版本，必要时恢复完整指令。服务准备文件不会发送模型请求，也不会激活会话指令。
 
-Pi 可通过 `/skill:` 或 `$` 选择已安装 Default，用原生 `read` 检查文件，用 `notion_list` 发现其他 Notion 记录。`notion_use` 取得选中根与完整 Requires，Members 保留为候选。普通本地 Skill 保持原生发现和读取。每次 provider 输入保留一份与当前工具匹配的精简 `<ntn-skills-guidance>`。明确管理使用按需发现的 `notion_ctl`。OMP 与 Tern 的 `next` 验收延期。
+Pi 可通过 `/skill:` 或 `$` 选择已安装 Default，用原生 `read` 检查文件，用 `notion_list` 发现其他 Notion 记录。`notion_use` 取得选中根与完整 Requires，Members 保留为候选。普通本地 Skill 保持原生发现和读取。每次 provider 输入保留一份与当前工具匹配的精简 `<ntn-skills-guidance>`。明确管理使用按需发现的 `notion_ctl`。
 
 Pi 可用一次 `read({ paths: [...] })` 读取同一 Skill 快照中最多 16 个选中资源，输入使用固定 `sr:R` 句柄或带 snapshot 的 `skill://` 文件引用。文本完整交付；二进制返回已验证的文件信息与本地路径。普通 `read({ path, offset?, limit? })` 保持 Pi 原生行为。选择、预算和投递语义见[固定资源批读](./packages/context-broker/docs/fixed-resource-batches.md)。
 
@@ -194,7 +194,7 @@ Pi 按需发现的 `notion_ctl` 还管理当前 Notion 工作集。`working_set:
 
 ## 选择与会话行为
 
-Pi 在宿主创建 agent operation 后，于可取消的 `context` 阶段准备选中内容。准备期间可继续编辑和排队输入；原生编辑器保留 running 与 **Stop**。点击 **Stop**、按 Escape 或发送 RPC `abort` 会取消本轮。每次模型请求前的 context 阶段，Broker 的元数据等待、正文准备与恢复共用最多 60 秒预算。准备成功后，首个 provider 请求包含原提示词、图片及完整选中 Skill 正文。Broker 自身失败或超时只给出 warning，继续原用户请求，不注入失败或不完整的 Skill 内容，也不宣称已经 loaded。切换会话仍阻止迟到结果进入新会话。Broker 的目录查询、Skill 加载、来源单项 read 和 CLI scope 验证也各有 60 秒边界；内容搜索沿用 360 秒预算，资源 batch 沿用调用预算，普通 read 保持宿主原生执行合同。
+Pi 在宿主创建 agent operation 后，于可取消的 `context` 阶段准备选中内容。准备期间可继续编辑和排队输入；原生编辑器保留 running 与 **Stop**。点击 **Stop**、按 Escape 或发送 RPC `abort` 会取消本轮。普通正文读取与恢复保留 60 秒边界；首次明确 Source 物化使用独立的发现、管理和最终消费预算，详见[首次明确选择](./packages/context-broker/docs/reference.zh-CN.md#首次显式选择已登记的-source-成员)。准备成功后，首个 provider 请求包含原提示词、图片及完整选中 Skill 正文。Broker 自身失败或超时只给出 warning，继续原用户请求，不注入失败或不完整的 Skill 内容，也不宣称已经 loaded。切换会话仍阻止迟到结果进入新会话。Broker 的目录查询、Skill 加载、来源单项 read 和 CLI scope 验证也各有 60 秒边界；内容搜索沿用 360 秒预算，资源 batch 沿用调用预算，普通 read 保持宿主原生执行合同。
 
 Pi 仅在 `after_provider_response` 收到 2xx 响应头，且完整正文与本次请求的固定选择匹配后，才确认 Skill 为 active。这只表示逻辑上的请求接受，不表示模型响应已经完成，也不是最终 wire 投递。普通 `openai-completions` 的 wire 证明是单独的 Node Undici 实体哈希核对；其他传输不会被记成 wire 已确认。缓存字节和 ready 准备结果都不能单独证明 active。
 
@@ -206,10 +206,9 @@ Pi 仅在 `after_provider_response` 收到 2xx 响应头，且完整正文与本
 
 CLI 目录只返回 `records`，每条必须包含 `id/kind/locator/name/alias/description/default_context/entrypoint/ref`。Broker 拒绝未知 kind、错误 locator 和旧 `skills/skill` 字段。选中消费将完整主文与文件清单绑定到同一 source、scope、record 和不可变快照。入口文件为 `SKILL.md`、`ROUTER.md` 和 `PROMPT.md`。
 
-用 `$alias@notion` 显式选择 Prompt。每次提交新建 invocation、会话 generation 与 prepared 集合，同轮预检和派发共用固定快照；下一轮再次引用会完整加入本轮用户任务，保留原文与图片。Prompt 不进入原生 Skill、Default 安装、关键词自动激活或 system prompt。用户取消和切会话阻止旧轮派发；Pi 中超时只撤下未完成的 Prompt 内容，以 warning 继续原请求。双宿主及 detached 补全在 v1 中共享 `identity/kind/source/ref` 与原 UTF-16 编辑范围；接受候选只改草稿。
+用 `$alias@notion` 显式选择 Prompt。每次提交新建 invocation、会话 generation 与 prepared 集合，同轮预检和派发共用固定快照；下一轮再次引用会完整加入本轮用户任务，保留原文与图片。Prompt 不进入原生 Skill、Default 安装、关键词自动激活或 system prompt。用户取消和切会话阻止旧轮派发；Pi 中超时只撤下未完成的 Prompt 内容，以 warning 继续原请求。Pi 接受补全候选只修改草稿，并保留所选记录的准确身份与编辑范围。
 
-旧 Bundle catalog 和 session 标记通过 `node scripts/migrate-content-assets.mjs INPUT OUTPUT` 显式转换。运行时只接受 Router；转换写独立输出，保留不可变快照和资源路径。
-转换只修改 catalog 记录字段及已识别的 Broker session details，包括结构化 Router 引用和来源回执身份。正文、snapshot ID、资源路径及未知嵌套数据即使含 `bundle:` 或 `kind="bundle"` 也原样保留。混合 catalog 结构及非法 member 会拒绝；原件和已存在输出不会被覆盖。
+运行时 catalog 只接受当前 Router 记录与规范成员身份。一次转换前先保全原作者内容、固定引用与未结操作；只有精确身份和字节都可证明时才转换机器元数据，否则要求明确重新选择。运行时 reader 不接纳已退役格式。
 
 ## 维护与同步
 
@@ -228,7 +227,7 @@ CLI 目录只返回 `records`，每条必须包含 `id/kind/locator/name/alias/d
 检查选定库的来源，预览这次需要执行的同步。
 ```
 
-当前 Agent 读取选中的工作流，取得目标来源的真实 CLI argv 与数据库范围。Pi 在启用 `bash` 后，可按需发现并调用 `notion_ctl({cli_source:"SOURCE_ID"})` 获取当前机器的调用元数据；取得该信息不会执行命令或授予工作流权限。配置多个 Notion source 时须明确选择目标，不隐式取第一个。Notion 写入与同步沿用 CLI 自身的预览、精确目标和操作结果合同。同包 CLI 的 native Skill `create/update/register/remove`、import 和 Source 路由，只有被观察到的单条 literal 调用及匹配写入回执才使对应配置来源的目录失效；不推断复合 shell 或外部写入。验证刚写入的条目或查询最新目录时，调用 `notion_list({query:"名称",source:"来源ID",refresh:true})`；省略 source 则刷新所有已配置的 Notion 来源。分别检查返回的 freshness 与 coverage。配置为离线的来源保持离线；已采用的 Skill 版本、已接受草稿和固定引用保持不变。
+当前 Agent 读取选中的工作流，取得目标来源的真实 CLI argv 与数据库范围。Pi 在启用 `bash` 后，可按需发现并调用 `notion_ctl({cli_source:"SOURCE_ID"})` 获取当前机器的调用元数据；取得该信息不会执行命令或授予工作流权限。配置多个 Notion source 时须明确选择目标，不隐式取第一个。Notion 写入与同步沿用 CLI 自身的预览、精确目标和操作结果合同。同包 CLI 的 native Skill `create/update/register/remove`、import 和 Source 路由，只有被观察到的单条 literal 调用及匹配写入回执才使对应配置来源的目录失效；不推断复合 shell 或外部写入。验证刚写入的条目或查询最新目录时，调用 `notion_list({query:"名称",source:"来源ID",refresh:true})`；省略 source 则刷新本次已接纳输入选定的 Library。分别检查返回的 freshness 与 coverage。配置为离线的来源保持离线；已采用的 Skill 版本、已接受草稿和固定引用保持不变。
 
 `/context-broker` 保留 Library 选择、明确的元数据刷新与诊断。旧 `/ntn-skills` 命令镜像、专用 `save` 和 Tern 管理面板已退役。把自然语言要求与附件留在普通 prompt 中；选择 Skill 只编辑草稿。
 
@@ -236,48 +235,13 @@ CLI 目录只返回 `records`，每条必须包含 `id/kind/locator/name/alias/d
 
 ## 更新随包 Skill
 
-随包 Skill 跟随已安装的 Broker/配套插件版本更新。升级这两个包后重启宿主，OMP 使用 `/restart`，即可采用新版工作流与参考文件。`@builtin` 指向随包工作流。Notion 和本地业务 Skill 保持各自的身份与生命周期；当前任务保留已选指引，直到明确刷新。
+随包 Skill 跟随已安装的 Broker 版本更新。升级 Broker 后重启 Pi，即可采用新版工作流与参考文件。`@builtin` 指向随包工作流。Notion 和本地业务 Skill 保持各自的身份与生命周期；当前任务保留已选指引，直到明确刷新。
 
 Notion 数据和已连接来源目录继续由 CLI 管理，相应任务通过维护或同步 Skill 完成。升级 Broker 才会更新其中配对的 CLI/SDK 与工作流；单独升级全局 CLI 不会替换 Broker 已打包的运行时。详见[随包 Skills](./packages/context-broker/docs/reference.zh-CN.md#随包-skills)与[构建输入](./CONTRIBUTING.md#bundling-cli-and-skills)。
 
-## OMP 与 Tern
+## 宿主支持
 
-OMP 与 Tern 使用独立宿主集成。仓库保留其产品代码，当前 `next` 面向 Pi，它们的验收工作延期。
-
-```sh
-omp install npm:pi-context-broker
-```
-
-在 OMP 安装或升级后，输入 `/restart`，恢复当前会话并执行新版扩展代码。`/reload-plugins` 只刷新发现状态，不重新执行已加载扩展。
-
-OMP（包括 Tern 中运行的 OMP）将有效上下文中的完整 Skill 正文视为已读。`$` 注入标明调用引用、source 的原生宿主名与资源目录，模型可直接使用正文，仅在需要时读取附加资源。目录路径继续遵守 `pathMode` 隐私设置。详见[宿主消费合同](./packages/context-broker/docs/reference.zh-CN.md#宿主发现与选中激活)。
-
-Tern/OMP 加载选中的 source Skill 时，在会话中追加持久、可折叠的 `Read ntn-skills://<alias>` 记录，显示来源、耗时及 `running`、`done` 或 `error` 状态。展示目标省略 namespace，重名时保留页面后缀。终态记录完成后保留，resume 时恢复；未完成的旧记录标为中断。`ntn-skills://` 仅为展示标识，真实读取仍使用 `skill://`。记录及展开详情不进入 provider 消息、压缩或 branch 摘要。其他终端使用文字反馈。启用 Notion source 即可发现和使用，无需安装 builtin。详见[激活合同](./packages/context-broker/docs/reference.zh-CN.md#内置-sources)。
-
-### Tern 补全
-
-OMP 18.10.3+ 中输入 `$` 或 `$前缀`，broker 会自动显示候选下拉。方向键选择，Tab 或 Enter 接受，Esc 关闭。接受后显示原生胶囊；提交时展开回 `$name` 并注入。前缀可以紧接正文，一份草稿也可以包含多个引用。
-
-鼠标点击已接受胶囊的文字内部只移动光标，不会重新打开下拉，与原生 `/skill:` 胶囊一致。输入新的 `$` 前缀仍会正常触发补全。
-
-安装 Tern 配套插件后，`$` 下拉使用更宽的 720 像素布局，为名称留出更多空间；窄 pane 会自动收缩。原生 `/` 菜单保留宿主布局。更新配套插件后，在 OMP 执行 `/restart` 加载对应 broker 扩展。
-
-可选 Tern 配套插件在本地 OMP native pane 提供 **Ctrl+Alt+Shift+K** 手动搜索。从[正式 GitHub Release](https://github.com/yoyooyooo/pi-context-broker/releases)下载完整 `tern-context-broker.tar.gz`，解压后安装目录：
-
-```bash
-broker_release_dir="$(mktemp -d)"
-curl -fL https://github.com/yoyooyooo/pi-context-broker/releases/latest/download/tern-context-broker.tar.gz -o "$broker_release_dir/tern-context-broker.tar.gz"
-mkdir "$broker_release_dir/plugin"
-tar -xzf "$broker_release_dir/tern-context-broker.tar.gz" -C "$broker_release_dir/plugin"
-tern plugin install "$broker_release_dir/plugin"
-tern plugin list --json
-```
-
-归档包含 query、随包 CLI、三份 Skill 及资源、生产依赖和许可声明。Tern 安装目录，不直接安装 tar URL。升级时重新下载并解压，在安装命令后加 `--force`。源码开发先进入[隔离开发指南](https://github.com/yoyooyooo/pi-context-broker/blob/next/docs/isolated-development.md)，再按[构建输入](./CONTRIBUTING.md#bundling-cli-and-skills)明确选择 Tern。两种补全都只编辑草稿；提交后由 Broker 加载选中内容。
-
-两个插件可以同时安装：Tern 呈现原生界面，OMP 继续执行 broker 扩展，并负责上下文注入。从自动下拉切换到手动搜索时，先按 **Esc**，再按 **Ctrl+Alt+Shift+K**。两个菜单目前没有显式互斥，验收未覆盖同时打开。详见[双插件共存说明](./packages/tern-context-broker/README.zh-CN.md#双插件共存)。
-
-配置、更新和卸载见 [Tern 子包指南](./packages/tern-context-broker/README.zh-CN.md)。源码修改遵循[隔离开发指南](https://github.com/yoyooyooo/pi-context-broker/blob/next/docs/isolated-development.md)。
+当前宿主为 Pi，OMP/Tern 新适配延期。包内不再提供 OMP adapter、Tern 配套插件、独立补全 executable 或备用宿主配置 reader。退役旧安装时保全唯一内容、有效会话引用和未结管理操作，不以继续运行旧消费者维持兼容。
 
 ## 开发
 
@@ -288,9 +252,8 @@ tern plugin list --json
 ## 文档
 
 - [文档导航](./packages/context-broker/docs/README.md)：双语合同、示例与验证入口。
-- [Broker 参考](./packages/context-broker/docs/reference.zh-CN.md)：sources、宿主 Skill 目录/read、canonical tokens、snapshots、Skill 优先级、Router、配置、规则、payload 和补全 CLI。
+- [Broker 参考](./packages/context-broker/docs/reference.zh-CN.md)：sources、宿主 Skill 目录/read、canonical tokens、snapshots、Skill 优先级、Router、配置、规则、payload 和 Pi 补全。
 - [Skill 消费运行时](./packages/context-broker/docs/skill-consumption-runtime.md)：Pi SDK 路径、会话引用、可取消准备、active 确认与固定快照恢复。
-- [Tern 子包指南](./packages/tern-context-broker/README.zh-CN.md)：手动搜索、profile、草稿保护，以及 GitHub 与本地构建切换。
 - [配置示例](./packages/context-broker/examples/config.example.yml)和 [catalog 示例](./packages/context-broker/examples/discovery-catalog.example.yaml)。
 - [Broker verification Skill](https://github.com/yoyooyooo/pi-context-broker/blob/next/.agents/skills/verify-context-broker/SKILL.md) 与 [Notion integration verification Skill](https://github.com/yoyooyooo/pi-context-broker/blob/next/.agents/skills/verify-notion-skills-integration/SKILL.md)：checkout 操作规程与 feature maps；[日常安装与原生菜单](https://github.com/yoyooyooo/pi-context-broker/blob/next/.agents/skills/verify-notion-skills-integration/features/daily-installation-ui.md) 单独验证实际安装、斜杠菜单、真实 Notion 与模型消费。CLI consumption 验证位于 [CLI 仓库](https://github.com/yoyooyooo/notion-skills-cli/tree/next)的 `.cursor/skills/verify-notion-consumption/SKILL.md`。这些路由不表示已经通过验收。
 - [贡献指南](./CONTRIBUTING.md)：开发检查、验收和发布流程。
@@ -300,6 +263,6 @@ tern plugin list --json
 
 Broker 使用宿主 agent 的本地权限。选中的 Skill 内容会发送到你配置的模型 provider，并保存在会话历史中；Router 暴露成员 metadata 和路径，成员正文另行加载。请使用可信 roots、catalogs 与 Notion databases。Notion 凭据由 `ntn-skills` 管理；元数据与选中的正文/资源缓存在本地。Source 错误只暴露安全错误码，不回显原始 stderr 或秘密。路径默认尽量采用 home-relative；`pathMode: hash` 可以进一步隐藏路径，decision 日志默认不记录路径。
 
-本地 Pi/OMP 检查在 macOS 运行过，CI 在 Linux 运行 CLI 和产物检查。Windows path-list 分隔符已适配，但 Windows 运行行为尚未验证。Tern 原生 UI 检查需要 macOS；手动配套插件不支持远程 pane 或 Tern web client。
+Pi、CLI 与产物检查分别记录实际宿主版本、操作系统和安装包。Windows path-list 分隔符已适配，但这本身不证明 Windows 运行兼容性。
 
-Bug 请提交到 [GitHub Issues](https://github.com/yoyooyooo/pi-context-broker/issues)，漏洞使用[私密安全报告入口](https://github.com/yoyooyooo/pi-context-broker/security/advisories/new)。项目采用 [MIT](./LICENSE) 许可证；分发查询程序包含依赖许可声明。
+Bug 请提交到 [GitHub Issues](https://github.com/yoyooyooo/pi-context-broker/issues)，漏洞使用[私密安全报告入口](https://github.com/yoyooyooo/pi-context-broker/security/advisories/new)。项目采用 [MIT](./LICENSE) 许可证；分发包包含依赖许可声明。

@@ -18,7 +18,7 @@
 
 ## 复用现有观察器
 
-`skill-consumption-cost.mjs`、`skill-consumption-provider.mjs`、`skill-consumption-source-observer.mjs` 和 `notion-default-context.mjs` 的当前metrics/provider oracle供实际Pi候选助手复用。保留原始请求归属、完整body/hash、zero-write、cancel和错误检测；不复制一套runner或证据矩阵。
+`skill-consumption-cost.mjs`、`skill-consumption-provider.mjs`、`skill-consumption-source-observer.mjs` 和 `notion-request-metrics.mjs` 的当前metrics/provider oracle供实际Pi候选助手复用。保留原始请求归属、完整body/hash、zero-write、cancel和错误检测；不复制一套runner或证据矩阵。
 
 代码与包范围按 [integration](../SKILL.md) 的当前检查执行。实际Pi使用 `notion-sdk-pi.mjs` 的明确场景；真实日用使用已保留的安装/候选助手。`all`、某个专项和CI安装检查各自报告真实执行范围，不能把历史 all14 成绩变成当前门槛或当前通过。
 

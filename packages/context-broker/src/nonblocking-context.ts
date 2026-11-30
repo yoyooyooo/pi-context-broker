@@ -8,7 +8,7 @@ const hash = (value: string) => createHash("sha256").update(value).digest("hex")
 const withheld = "Context Broker could not verify these Skill instructions. They were not loaded for this request. Continue the user's request without relying on them.";
 const sourceTool = (message: AgentMessage) => {
   const details = message.details;
-  return message.role === "toolResult" && (message.toolName === "notion_use" || message.toolName === "skill_prepare"
+  return message.role === "toolResult" && (message.toolName === "notion_use"
     || object(details) && ["contextBrokerRead", "contextBrokerPreparation", "contextBrokerResource"].some(key => key in details));
 };
 const sourceCustom = (message: AgentMessage) => message.role === "custom"

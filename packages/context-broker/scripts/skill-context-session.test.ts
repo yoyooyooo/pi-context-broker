@@ -54,7 +54,7 @@ function preparation(records = [alpha, beta], toolCallId = "prepare", withDirect
       budget: { maxNodes: 64, maxDepth: 16, maxInstructionBytes: 1048576, maxContextBytes: 262144 },
       usage: { prepared_nodes: records.length, instruction_bytes: records.reduce((n, value) => n + Buffer.byteLength(value.body), 0),
         context_bytes: Buffer.byteLength(compiled.content), max_depth: 0 } }], projection: compiled.projection } };
-  return { role: "toolResult", toolName: "skill_prepare", toolCallId, isError: false,
+  return { role: "toolResult", toolName: "notion_use", toolCallId, isError: false,
     content: [{ type: "text" as const, text: compiled.content }], details };
 }
 
@@ -199,12 +199,13 @@ test("derivation cannot bless a corrupt parent, changed metadata, unlisted bodie
   expect(deduplicateSourceReads([damaged])[0]).toBe(damaged);
 });
 
-test("version-one historical tool receipts remain readable without manufacturing compiler evidence", () => {
+test("retired preparation receipts cannot supply current loaded-body evidence", () => {
   const text = JSON.stringify({ records: [{ content: alpha.body }] });
   const receipt = sourceDeliveryReceipt(alpha, text, "json", text.indexOf(JSON.stringify(alpha.body)) + 1);
-  const message: AgentMessage = { role: "toolResult", toolName: "skill_prepare", toolCallId: "legacy", content: text,
+  const message: AgentMessage = { role: "toolResult", toolName: "notion_use", toolCallId: "legacy", content: text,
     details: { contextBrokerPreparation: { version: 1, toolCallId: "legacy", records: [receipt] } } };
-  expect(sourceBodyLoaded([message], alpha)).toBe(true);
+  expect(sourceBodyLoaded([message], alpha)).toBe(false);
+  expect(sourceBodyLoaded([{ ...message, toolName: "skill_prepare" }], alpha)).toBe(false);
   expect(sourceBodyLoaded([{ ...message, content: "hash only" }], alpha)).toBe(false);
 });
 

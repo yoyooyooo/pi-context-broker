@@ -8,7 +8,7 @@ import * as cp from 'node:child_process';
 import { errorMonitor } from 'node:events';
 import { tmpdir } from 'node:os';
 import { pathToFileURL } from 'node:url';
-import { safeRequestMetrics } from './notion-default-context.mjs';
+import { safeRequestMetrics } from './notion-request-metrics.mjs';
 import { observeSourceTransport, sourceObserverPreloadSource, readSourceObservation, captureSourceProcessAncestry } from './skill-consumption-source-observer.mjs';
 import { settleSource } from './skill-consumption-source-observer.mjs';
 

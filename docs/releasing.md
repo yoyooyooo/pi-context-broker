@@ -66,7 +66,7 @@ Publication is serialized for the package with
 1. Checks the selected annotated tag, its allowed source changes and the exact
    paired CLI checkout.
 2. Builds from frozen locks and runs Broker and release policy checks.
-3. Packs once through the existing `scripts/pack.mjs --target broker` path
+3. Packs once through the existing `scripts/pack.mjs` path
    (which invokes npm pack). It inspects the manifest inside that actual tgz
    and rejects unresolved `catalog:`, `workspace:` and local dependencies.
 4. Passes that same archive to the independent installed SDK verifier using
@@ -173,4 +173,4 @@ registry verification.
 Use the [integration verification Skill](https://github.com/yoyooyooo/pi-context-broker/blob/next/.agents/skills/verify-notion-skills-integration/SKILL.md)
 for current installed SDK consumption. CLI publication has its own
 [release contract](https://github.com/yoyooyooo/notion-skills-cli/blob/next/docs/releasing.md).
-Tern remains outside this Broker publication path.
+Broker is the only publication artifact. The retired Tern companion and detached completion executable are not packaged or published.

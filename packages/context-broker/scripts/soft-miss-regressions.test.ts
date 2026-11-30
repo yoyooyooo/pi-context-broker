@@ -1,5 +1,4 @@
 import { createPiHostAdapter } from "./fixtures/pi-host";
-import { createOmpHostAdapter } from "../src/omp-host-adapter";
 import assert from "node:assert/strict";
 import { mkdtemp, realpath, writeFile } from "node:fs/promises";
 import { execFileSync } from "node:child_process";
@@ -130,26 +129,26 @@ export async function softMissRegressions(parentRoot: string): Promise<void> {
     assert.equal((mixed!.messages![0]!.content as unknown[])[1], image);
     assert.match(JSON.stringify(mixed), /context-broker-unavailable/);
 
-    for (const host of ["omp", "pi"] as const) {
+    {
+      const host = "pi" as const;
       defaultLibrary = primary.descriptor.library_id;
       await setFault({ skill: "root-miss" });
       const configPath = join(root, host + "-config.json");
       await writeFile(configPath, JSON.stringify({ sources }));
       process.env.CONTEXT_BROKER_CONFIG = configPath;
-      process.env.CONTEXT_BROKER_HOST = host;
       delete process.env.CONTEXT_BROKER_ROOTS;
       const listeners = new Map<string, Listener[]>(), commands = new Map<string, Command>();
       const sent: MessageContent[] = [], notices: string[] = [], drafts: string[] = [];
       let aborts = 0, nativeExpansions = 0, operation: AbortController | undefined;
       const ctx: ExtensionContext = { cwd: root, mode: "tui", hasUI: false, sessionManager: { getSessionId: () => host + "-soft-miss", getEntries: () => [] }, ui: { notify: text => notices.push(text), setEditorText: text => drafts.push(text) }, abort: () => { aborts++; operation?.abort(); } };
       const api: ExtensionAPI = {
-        ...(host === "omp" ? { pi: { buildSkillPromptMessage: async () => { nativeExpansions++; throw Error("A missing native Skill must not expand"); } } } : {}),
+        ...(({})),
         on(name, handler) { listeners.set(name, [...(listeners.get(name) ?? []), handler as unknown as Listener]); },
         registerCommand(name, command) { commands.set(name, command); },
         sendUserMessage(content) { sent.push(content); },
       };
       const registrationStart = (await calls()).length;
-      await contextBroker(api, host === "pi" ? createPiHostAdapter(api) : createOmpHostAdapter(api));
+      await contextBroker(api, (createPiHostAdapter(api)));
       const emit = async (name: string, event: unknown) => {
         const values = [];
         let current = event;
@@ -164,7 +163,7 @@ export async function softMissRegressions(parentRoot: string): Promise<void> {
       await emit("session_start", {});
       // Reuse the installed official Pi runner when this existing test setting is supplied.
       const hostRoot = process.env.PI_COMMAND_TEST_HOST_ROOT;
-      const runnerModule = host === "pi" && hostRoot ? await import(pathToFileURL(join(hostRoot, "dist/core/extensions/runner.js")).href) : undefined;
+      const runnerModule = (hostRoot) ? await import(pathToFileURL(join(hostRoot, "dist/core/extensions/runner.js")).href) : undefined;
       const runnerErrors: unknown[] = [];
       const runner = { extensions: [{ path: "soft-miss-plugin", handlers: listeners }], createContext: () => ctx, emitError: (error: unknown) => runnerErrors.push(error) };
       const projectPi = async (submitted: string) => {
@@ -183,24 +182,16 @@ export async function softMissRegressions(parentRoot: string): Promise<void> {
           ? await runnerModule.ExtensionRunner.prototype.emitInput.call(runner, text, [image], "interactive")
           : (await emit("input", { text, images: [image], source: "interactive" }))[0];
         let submitted = text;
-        if (host === "omp" && input !== undefined) {
-          const command = object(input).text;
-          assert.equal(typeof command, "string");
-          await commands.get("context-broker-submit")!.handler((command as string).split(" ")[1]!, ctx);
-          assert.equal(sent.length, before + 1, "OMP dispatches each input once");
-          assert.deepEqual((sent.at(-1) as unknown[])[1], image, "The admitted image retains its exact content after receipt copying");
-          const content = sent.at(-1)!;
-          submitted = typeof content === "string" ? content : content.flatMap(part => part.type === "text" && typeof part.text === "string" ? [part.text] : []).join("\n");
-        } else {
+        {
           assert.equal(sent.length, before, "An unchanged input or Pi transform never resends");
           if (input && object(input).action === "transform") {
             submitted = object(input).text as string;
             assert.deepEqual(object(input).images, [image]);
-          } else if (host === "pi") assert.equal(object(input).action, "continue");
+          } else assert.equal(object(input).action, "continue");
         }
         const results = await emit("before_agent_start", { prompt: submitted, systemPrompt: "base" });
         let task = submitted;
-        if (host === "pi") {
+        {
           const contexts = await projectPi(submitted);
           const messages = object(contexts.at(-1)).messages as Array<{ role: string; content: MessageContent; customType?: string }>;
           const user = messages.find(message => message.role === "user")!;
@@ -208,7 +199,7 @@ export async function softMissRegressions(parentRoot: string): Promise<void> {
           submitted = String(object(user.content[0]).text);
           task = messages.filter(message => message.customType === "context-broker-task").map(message => message.content).join("\n");
           results.push(...contexts);
-        } else { await emit("agent_start", {}); await emit("agent_end", {}); }
+        }
         return { submitted, results, task };
       };
       const ordinary = await submit("$ui-alpha use the default Library only");
@@ -238,7 +229,7 @@ export async function softMissRegressions(parentRoot: string): Promise<void> {
         const { submitted, results, task } = await submit(text);
         assert.ok(submitted.startsWith(text), "Original material and missing refs remain intact");
         assert.equal(task.split(canary).length - 1, 1, "One Prompt body per submission in the actual task projection: " + JSON.stringify({ host, notices, calls: (await calls()).slice(before), submitted }));
-        if (host === "pi") assert.match(task, new RegExp(fixtures[1]!.descriptor.library_id), "An explicit Source keeps its own full Library identity");
+        assert.match(task, new RegExp(fixtures[1]!.descriptor.library_id), "An explicit Source keeps its own full Library identity");
         assert.match(JSON.stringify(results), /kind=\\?"router/);
         assert.doesNotMatch(JSON.stringify(results), /kind=\\?"skill/);
         const turn = (await calls()).slice(before);
@@ -272,8 +263,7 @@ export async function softMissRegressions(parentRoot: string): Promise<void> {
       for (const text of ["$missing@skill $skill/missing $ui-alpha@prompt unavailable namespace material", "/skill:skill-missing $ui-alpha@prompt unavailable native namespace material"]) {
         const before = (await calls()).length;
         const result = await submit(text);
-        if (host === "pi") assert.equal(result.submitted, text, "Pi preserves unmatched user material without manufacturing a native invocation");
-        else assert.ok(result.submitted.startsWith(text), "An unmatched ref in an unavailable namespace remains user material");
+        assert.equal(result.submitted, text, "Pi preserves unmatched user material without manufacturing a native invocation");
         assert.equal(result.task.split(canary).length - 1, 1, "The valid Prompt still expands once beside an unavailable namespace");
         const turn = (await calls()).slice(before);
         assert.equal(turn.filter(call => call.source === "skill" && ["consume", "read"].includes(call.operation)).length, 0);
@@ -295,8 +285,7 @@ export async function softMissRegressions(parentRoot: string): Promise<void> {
         const before = sent.length;
         const text = "$ui-alpha@skill keep this failed draft";
         const [input] = await emit("input", { text, images: [image], source: "rpc" });
-        if (host === "omp") await commands.get("context-broker-submit")!.handler((object(input).text as string).split(" ")[1]!, ctx);
-        else {
+        {
           assert.equal(object(input).action, "continue");
           await emit("before_agent_start", { prompt: text, systemPrompt: "base" });
           const projected = await projectPi(text);
@@ -306,20 +295,17 @@ export async function softMissRegressions(parentRoot: string): Promise<void> {
           assert.equal(aborts, 0, "A failed Skill preparation cannot abort Pi's user turn");
         }
         assert.equal(sent.length, before, "A failed selection must not dispatch a duplicate submission");
-        if (host === "omp") {
-          assert.equal(drafts.at(-1), text);
-          assert.ok(notices.some(notice => notice.includes(code!)), fault + " stays a visible failure");
-        }
+        ;
       }
       delayed = Promise.withResolvers<void>();
       await setFault({ skill: "delayed-miss" });
       await commands.get("context-broker")!.handler("refresh", ctx);
       const sendsBeforeCancel = sent.length;
       const input = emit("input", { text: "$ui-alpha@skill delayed material", images: [image], source: "rpc" });
-      const pending = host === "omp" ? input.then(([result]) => commands.get("context-broker-submit")!.handler((object(result).text as string).split(" ")[1]!, ctx)) : input.then(async () => {
+      const pending = (input.then(async () => {
         await emit("before_agent_start", { prompt: "$ui-alpha@skill delayed material", systemPrompt: "base" });
         await projectPi("$ui-alpha@skill delayed material");
-      });
+      }));
       const settled = pending;
       await delayed.promise;
       await emit("session_before_switch", {});

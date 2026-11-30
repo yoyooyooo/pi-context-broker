@@ -7,7 +7,8 @@ import { createInputReceipt, type InputReceipt } from "../src/skill-preparation"
 import { completionMenu } from "./fixtures/completion-menu";
 import { createDollarSkillAutocompleteProvider } from "../src/dollar";
 import { recordIdentity, recordToken, preciseRecordToken } from "../src/discovery-records";
-import { completeDollarRequest } from "../src/completion";
+import { buildDollarRegistry } from "../src/index";
+import { dollarAutocompleteItems } from "../src/dollar";
 import { installHostSkills } from "../src/host-skills";
 import { createLibrarySelection, libraryContext, LIBRARY_SELECTION_ENTRY } from "../src/library-selection";
 import { hasLoadedSkill, invokeBeforeAgentStart, invokeForContext, matchDiscoveryRecord } from "../src/index";
@@ -36,9 +37,9 @@ async function deferredInputReceipts(firstRecord: DiscoveryRecord, secondRecord:
           messages: branch.flatMap(entry => entry.message ? [entry.message] : []) }) },
       ui: { notify: message => notices.push(message) } };
     const api: ExtensionAPI = { on(name, handler) { hooks.set(name, [...hooks.get(name) ?? [], handler as unknown as Listener]); }, registerCommand() {} };
-    const adapter: HostCapabilities = { paths: { host: "pi" }, metadataDiscovery: "deferred", submission: { mode: "transform", receipt: "handoff" },
+    const adapter: HostCapabilities = { paths: { host: "pi" }, metadataDiscovery: "deferred",
       handledInput: { action: "handled" }, continuedInput: { action: "continue" }, transformInput: (text, images) => ({ action: "transform", text, images }),
-      registerCatalog: async () => false, installEditor: async () => {}, reload: async () => {}, updatedRead: input => ({ input }),
+      registerCatalog: async () => false, installEditor: async () => {}, reload: async () => {},
       buildPrompt: async () => { throw new Error("No native expansion in input-identity replay"); } };
     const consume = (stage: string, context: ExtensionContext, receipt?: InputReceipt) => {
       assert.ok(receipt, "Every explicit input must retain its receipt");
@@ -246,8 +247,8 @@ try {
   const retry = await invokeForContext({ messages: [...messages, { role: "user", content: "$selected-skill retry" }] }, Promise.resolve([]), {}, Promise.resolve([selected, other]));
   assert.match(JSON.stringify(retry), /Restored body/, "The next user submission may retry; an unavailable receipt never means loaded");
 
-  const manual = await completeDollarRequest({ version: 1, text: "$selected", cursor: 9, cwd: root }, { skillRoots: [selectedRoot, otherRoot] });
-  const manualChoice = manual.items.find(item => item.identity === recordIdentity(selected))!;
+  const manual = dollarAutocompleteItems((await buildDollarRegistry({ skillRoots: [selectedRoot, otherRoot] }, root)).records, "selected", { precise: true });
+  const manualChoice = manual.find(item => item.identity === recordIdentity(selected))!;
   assert.equal(manualChoice.value, "$" + preciseRecordToken(selected));
   assert.equal(matchDiscoveryRecord(manualChoice.value.slice(1), [selected]).decision, "inject");
   assert.equal(matchDiscoveryRecord(manualChoice.value.slice(1), [{ ...selected, name: "renamed", alias: "renamed", normalizedName: "renamed" }]).decision, "inject", "Canonical identity survives an alias rename");
@@ -267,8 +268,9 @@ try {
   const literal = await invokeBeforeAgentStart({ prompt: "$selected-skill $ordinary-unknown $ordinary-unknown@namespace $10 $1.25 $bunfs/root/chunks/example.js", systemPrompt: "" }, ctx, Promise.resolve([]), {}, Promise.resolve([other]));
   assert.equal(literal, undefined, "An unknown token without an accepted identity remains ordinary text");
   assert.deepEqual(notices, []);
-  // Both real host submission modes use the existing preparation gate's synchronous boundary.
-  for (const mode of ["command", "transform"] as const) {
+  // Pi input transformation retains the preparation gate's synchronous boundary.
+  {
+    const mode = "transform" as const;
     type Listener = (event: never, context: ExtensionContext) => unknown;
     const events = new Map<string, Listener>();
     const commands = new Map<string, { handler(args: string, context: ExtensionContext): unknown }>();
@@ -287,9 +289,9 @@ try {
       sendUserMessage(content) { assert.equal(typeof content, "string"); queued.push(content as string); },
     };
     const adapter: HostCapabilities = {
-      paths: {}, submission: { mode, receipt: mode === "command" ? "handoff" : "input-digest" },
-      handledInput: { handled: true }, continuedInput: undefined, transformInput: text => ({ text }),
-      registerCatalog: async () => true, installEditor: async () => {}, reload: async () => {}, updatedRead: input => ({ input }),
+      paths: {},
+      handledInput: { action: "handled" }, continuedInput: { action: "continue" }, transformInput: text => ({ action: "transform", text }),
+      registerCatalog: async () => true, installEditor: async () => {}, reload: async () => {},
       buildPrompt: async () => { throw Error("No native Skill expansion in this boundary check"); },
     };
     const host = await installHostSkills(api, {
@@ -308,10 +310,7 @@ try {
     const emit = (name: string, event: unknown) => events.get(name)!(event as never, context);
     const begin = async (text: string) => {
       const input = await emit("input", { text, source: "rpc" });
-      if (mode === "command") {
-        assert.ok(input && typeof input === "object" && "text" in input);
-        await commands.get("context-broker-submit")!.handler(String(input.text).split(" ")[1]!, context);
-      }
+      ;
     };
     choices.remember(context, first);
     const preparing = begin("$same-choice submission A");
@@ -319,12 +318,12 @@ try {
     choices.remember(context, secondChoice);
     release.resolve();
     await preparing;
-    const submittedA = mode === "command" ? queued.at(-1)! : "$same-choice submission A";
+    const submittedA = ("$same-choice submission A");
     await emit("before_agent_start", { prompt: submittedA, systemPrompt: "" });
     await host.withPreparedPrompt(submittedA, context, async (_signal, _native, _original, _prepared, receipt) => { assert.equal(recordIdentity(readChoice(receipt)), recordIdentity(first), "The final injection consumer retains A's accepted identity"); });
     await emit("agent_start", {});
     choices.remember(context, secondChoice);
-    await emit("agent_end", {});
+    await emit("agent_settled", {});
     assert.equal(recordIdentity(choices.forContext(context).get("same-choice")!), recordIdentity(secondChoice), "A ending cannot clear B's draft choice");
     assert.deepEqual(seen, [recordIdentity(first), recordIdentity(first)]);
     pause = false;

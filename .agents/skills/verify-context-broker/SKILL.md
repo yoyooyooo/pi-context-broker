@@ -22,7 +22,7 @@ description: "验证当前 Context Broker 的 Pi 注入、目录与资源消费�
 | 自然用户旅程与 Agent 选路 | [工作流验证 Skill](../verify-notion-agent-workflows/SKILL.md) | 真实 worker、当前请求和独立业务读回；不以结构检查代填 |
 | 真实 Notion 与日用 Pi | [日用地图](../verify-notion-skills-integration/features/daily-installation-ui.md) 的公开动作；缓存复验用 `cache-plan/cache-run` | 两机 aggregate 只证明本次普通入口与 metadata；普通安装缓存、取消与模型结果分别记录 |
 
-OMP/Tern 产品代码保留，当前验收延期。旧双宿主控制器、旧 CLI fixture 总入口和依赖旧消费协议的原生 UI/PTY 驱动已删除。当前小型 `pi-dollar-pty` 入口复用 SDK HTTP fixture 并操作实际 Pi；它与实 Editor 回放分别覆盖终端和状态边界，不恢复旧协议。原生菜单、光标和 UI 操作须有对应实测，不能由源码、RPC 或安装包结果推断。
+OMP/Tern 新适配延期；旧 adapter、配置 reader、独立补全 executable、Tern 包及其专属验证入口已删除。旧双宿主控制器、旧 CLI fixture 总入口和依赖旧消费协议的原生 UI/PTY 驱动已删除。当前小型 `pi-dollar-pty` 入口复用 SDK HTTP fixture 并操作实际 Pi；它与实 Editor 回放分别覆盖终端和状态边界，不恢复旧协议。原生菜单、光标和 UI 操作须有对应实测，不能由源码、RPC 或安装包结果推断。
 
 ## 构建和源码检查
 
@@ -33,7 +33,7 @@ node scripts/skill-consumption-contract.mjs check-gates
 bun run check:broker
 ```
 
-接线检查只验证实际 check、CI/publish 和安装路径连接正确；第二条才执行 Broker 当前检查。仅修改局部逻辑时先跑地图指定的现有测试；满足所需范围后不重复全套。`build:broker` 只构建当前 Broker，不隐式构建 Tern。
+接线检查只验证实际 check、CI/publish 和安装路径连接正确；第二条才执行 Broker 当前检查。仅修改局部逻辑时先跑地图指定的现有测试；满足所需范围后不重复全套。`build:broker` 经 `scripts/build-broker.mjs` 构建当前 Broker；pack 只产生一个 Broker 归档，不接受 `--target`。
 
 ## 实际 Pi 与日用
 

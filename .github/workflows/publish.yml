@@ -88,7 +88,7 @@ jobs:
       - name: Release policy regression
         run: node --test scripts/release.test.mjs
       - name: Package release artifacts
-        run: bun scripts/pack.mjs --target broker --out-dir "$RUNNER_TEMP/broker-release"
+        run: bun scripts/pack.mjs --out-dir "$RUNNER_TEMP/broker-release"
       - name: Select release archive
         run: |
           shopt -s nullglob

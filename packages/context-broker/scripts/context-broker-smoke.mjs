@@ -14,7 +14,6 @@ const dollarMod = await import("../src/dollar.ts");
 const builtinMod = await import("../src/bundled-builtins.ts");
 const configuredOnly = records => records.filter(record => !builtinMod.isBundledBuiltin(record));
 const hostSkillsMod = await import("../src/host-skills.ts");
-const ompAdapterMod = await import("../src/omp-host-adapter.ts");
 const piAdapterMod = await import("./fixtures/pi-host.ts");
 const sessionSourceMod = await import("../src/session-source-snapshot.ts");
 
@@ -162,7 +161,7 @@ try {
   assert.ok(registry.some((skill) => skill.name === "review-context"));
   const designContextSkill = registry.find((skill) => skill.name === "design-context");
   assert.ok(designContextSkill);
-  const hashedPayload = mod.buildInjectedPayload(designContextSkill, "design-context", { pathMode: "hash", logPaths: false }, ompAdapterMod.createOmpHostAdapter({ pi: {} }));
+  const hashedPayload = mod.buildInjectedPayload(designContextSkill, "design-context", { pathMode: "hash", logPaths: false }, piAdapterMod.createPiHostAdapter({}));
   assert.match(String(hashedPayload.content), /path="sha256:[a-f0-9]{16}"/, "hash path mode must redact concrete file paths in payload XML");
   assert.match(String(hashedPayload.details.path), /^sha256:[a-f0-9]{16}$/, "hash path mode must redact concrete file paths in metadata");
   assert.doesNotMatch(String(hashedPayload.content), new RegExp(temp.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")), "redacted payload must not leak the fixture root");
@@ -347,16 +346,15 @@ try {
   ].join("\n"));
   process.env.HOME = fakeHome;
   delete process.env.PI_CONFIG_DIR;
-  assert.deepEqual(mod.defaultAgentDirs(), [fakePiAgentDir, fakeOmpAgentDir]);
+  assert.deepEqual(mod.defaultAgentDirs(), [fakePiAgentDir]);
   assert.deepEqual(mod.resolveConfigPaths(), [
     join(fakePiAgentDir, "context-broker", "config.yml"),
-    join(fakeOmpAgentDir, "context-broker", "config.yml"),
   ]);
   const mergedConfig = mod.readConfig();
-  assert.deepEqual(mergedConfig.skillRoots, [join(temp, "pi-root"), join(temp, "omp-root")]);
+  assert.deepEqual(mergedConfig.skillRoots, [join(temp, "pi-root")]);
   process.env.CONTEXT_BROKER_HOST = "omp";
-  assert.deepEqual(mod.defaultAgentDirs(), [fakeOmpAgentDir]);
-  assert.deepEqual(mod.readConfig().skillRoots, [join(temp, "omp-root")]);
+  assert.deepEqual(mod.defaultAgentDirs(), [fakePiAgentDir]);
+  assert.deepEqual(mod.readConfig().skillRoots, [join(temp, "pi-root")], "Retired host environment cannot activate a second configuration reader");
   delete process.env.CONTEXT_BROKER_HOST;
   process.env.PI_CODING_AGENT_DIR = configAgentDir;
 
@@ -1140,195 +1138,22 @@ try {
   const nativePrompt = `<skill><name>native-builtin-alias</name><description>Native alias</description><location>${join(sharedRoot, builtin.alias, "SKILL.md")}</location></skill>`;
   const merged = await dollarMod.buildDollarRegistryForContext({ getSystemPrompt: () => nativePrompt }, Promise.resolve(bundledRecords));
   assert.equal(merged.length, builtinMod.BUNDLED_SKILL_NAMES.length, "A native physical alias cannot duplicate packaged builtin content");
-  const deferred = () => {
-    let resolve;
-    let reject;
-    const promise = new Promise((yes, no) => { resolve = yes; reject = no; });
-    return { promise, resolve, reject };
-  };
-  async function preparationHost(preflight, records = [], loadRecord = async record => record) {
-    const listeners = new Map();
-    const commands = new Map();
-    const sends = [];
-    const notices = [];
-    let session = "original";
-    let aborted = 0;
-    const ctx = { mode: "tui", hasUI: false, cwd: temp,
-      sessionManager: { getSessionId: () => session },
-      ui: { notify: message => notices.push(message) }, abort: () => { aborted++; } };
-    const api = {
-      pi: {},
-      on(name, handler) { listeners.set(name, [...(listeners.get(name) ?? []), handler]); },
-      registerCommand(name, command) { commands.set(name, command); },
-      sendUserMessage(content) { sends.push(content); },
-    };
-    let skills;
-    skills = await hostSkillsMod.installHostSkills(api, {
-      config: { sources: [] }, getRecords: async () => ({ records, failures: [] }), loadRecord,
-      needsPreflightPrompt: text => text.includes("$"),
-      preflightPrompt: (text, context, signal) => preflight(text, context, signal, skills),
-    }, ompAdapterMod.createOmpHostAdapter(api));
-    return { ctx, skills, sends, notices, get aborted() { return aborted; },
-      switchSession() { session = "replacement"; },
-      async emit(name, event = {}) {
-        let result;
-        for (const handler of listeners.get(name) ?? []) result = (await handler(event, ctx)) ?? result;
-        return result;
-      },
-      submit(result) {
-        assert.match(result.text, /^\/context-broker-submit \S+$/);
-        return commands.get("context-broker-submit").handler(result.text.split(" ")[1], ctx);
-      },
-    };
-  }
-
-  {
-    const pending = deferred();
-    const started = deferred();
-    const host = await preparationHost(async (text, _ctx, signal) => {
-      if (text === "$slow original") { started.resolve(signal); await pending.promise; }
-    });
-    const accepted = await host.emit("input", { source: "interactive", text: "$slow original" });
-    const command = host.submit(accepted);
-    const signal = await started.promise;
-    await host.emit("session_before_switch");
-    host.switchSession();
-    pending.resolve();
-    await command;
-    assert.equal(signal.aborted, true, "Switching sessions cancels the accepted preparation");
-    assert.deepEqual(host.sends, [], "Late completion must not dispatch into the replacement session");
-    const images = [{ type: "image", data: "replacement-image", mimeType: "image/png" }];
-    const next = await host.emit("input", { source: "interactive", text: "$fresh original prompt", images });
-    await host.submit(next);
-    assert.deepEqual(host.sends, [[{ type: "text", text: "$fresh original prompt" }, ...images]],
-      "The replacement session can submit its own original prompt and images");
-    await host.emit("before_agent_start", { prompt: "$fresh original prompt" });
-    await host.emit("agent_start");
-  }
-
-  {
-    const record = { name: "boundary-source", token: "boundary-source", description: "Boundary fixture",
-      sourceId: "boundary", id: "page", path: designContextPath, };
-    const first = deferred();
-    const firstStarted = deferred();
-    const second = deferred();
-    const secondStarted = deferred();
-    let reads = 0;
-    const host = await preparationHost(async () => {}, [record], async () => {
-      reads++;
-      if (reads === 1) { firstStarted.resolve(); return first.promise; }
-      secondStarted.resolve();
-      return second.promise;
-    });
-    const controller = new AbortController();
-    const cancelled = host.skills.activate(record, host.ctx, controller.signal).then(
-      value => ({ value }), error => ({ error }));
-    await firstStarted.promise;
-    controller.abort();
-    // Start the independent consumer before the cancelled exporter settles.
-    const independent = host.skills.activate(record, host.ctx);
-    await secondStarted.promise;
-    second.resolve({ ...record, body: "FRESH COMPLETE BODY with final section" });
-    assert.equal((await independent).body, "FRESH COMPLETE BODY with final section",
-      "A new read must load its own complete body instead of inheriting an aborted pending read");
-    first.resolve({ ...record, body: "STALE CANCELLED BODY" });
-    const outcome = await cancelled;
-    assert.equal(outcome.error?.code, "SOURCE_ACTIVATION_CANCELLED",
-      "The cancelled consumer must reject even when its exporter resolves successfully");
-    assert.equal((await host.skills.activate(record, host.ctx)).body, "FRESH COMPLETE BODY with final section",
-      "Late cancelled completion must not overwrite the independent read's published result");
-  }
-
-  {
-    const snapshots = [];
-    for (const revision of ["first", "second"]) {
-      const path = await writeSkill(join(temp, `resource-revision-${revision}`), "skill", "name: resource-revision\ndescription: Resource revision fixture", "Read references/guide.md.");
-      await mkdir(join(path, "../references"));
-      await writeFile(join(path, "../references/guide.md"), `${revision} resource contents`);
-      snapshots.push(path);
-    }
-    const record = { name: "resource-revision", token: "resource-revision", description: "Resource revision fixture",
-      sourceId: "resource-revision", id: "page", path: snapshots[0] };
-    let snapshot = snapshots[0];
-    const host = await preparationHost(async () => {}, [record], async () => ({ ...record, path: snapshot, body: await readFile(snapshot, "utf8") }));
-    const first = await host.skills.activate(record, host.ctx);
-    assert.equal(await readFile(join(first.path, "../references/guide.md"), "utf8"), "first resource contents");
-    snapshot = snapshots[1];
-    const second = await host.skills.activate(record, host.ctx);
-    assert.equal(await readFile(join(second.path, "../references/guide.md"), "utf8"), "second resource contents",
-      "The accepted record uses the producer's exact complete tree");
-    assert.equal(await readFile(join(first.path, "../references/guide.md"), "utf8"), "first resource contents",
-      "A later version cannot rewrite an earlier installed tree");
-  }
-
-  {
-    const failure = deferred();
-    const started = deferred();
-    const sources = ["first", "second"].map(name => ({ name, token: name, description: "Referenced source",
-      sourceId: "multiple", id: name, path: designContextPath, }));
-    const host = await preparationHost(async (text, ctx, signal, skills) => {
-      if (text === "$first $second") for (const record of sources) await skills.activate(record, ctx, signal);
-    }, sources, async record => {
-      if (record.name === "second") { started.resolve(); await failure.promise; }
-      return { ...record, body: "FIRST SOURCE COMPLETE BODY" };
-    });
-    const accepted = await host.emit("input", { source: "interactive", text: "$first $second" });
-    const command = host.submit(accepted);
-    await started.promise;
-    failure.reject(new Error("Second referenced source failed"));
-    await command;
-    assert.deepEqual(host.sends, [], "Failure preparing any referenced source prevents the whole submission");
-    const retry = await host.emit("input", { source: "interactive", text: "$recovered" });
-    await host.submit(retry);
-    assert.deepEqual(host.sends, ["$recovered"], "A failed preparation releases the submission gate for retry");
-    await host.emit("before_agent_start", { prompt: "$recovered" });
-    await host.emit("agent_start");
-  }
-  {
-    const host = await preparationHost(async () => {});
-    const accepted = await host.emit("input", { source: "interactive", text: "$handoff original" });
-    await host.submit(accepted);
-    assert.deepEqual(host.sends, ["$handoff original"]);
-    const blocked = await host.emit("input", { source: "interactive", text: "$second draft" });
-    assert.deepEqual(blocked, { handled: true }, "Void dispatch keeps the gate until its matching agent handoff");
-    await host.emit("session_before_switch");
-    host.switchSession();
-    assert.deepEqual(await host.emit("input", { source: "interactive", text: "$handoff original" }), { handled: true },
-      "Cancellation must retain the receipt so a same-prompt retry cannot replace the pending consumer");
-    assert.deepEqual(host.sends, ["$handoff original"], "Blocked retry cannot dispatch a second turn");
-    const before = host.aborted;
-    await host.emit("before_agent_start", { prompt: "$handoff original" });
-    assert.equal(host.aborted, before + 1,
-      "A cancelled void dispatch must abort its late provider consumer rather than prepare it again");
-    await assert.rejects(host.skills.withPreparedPrompt("$handoff original", host.ctx, async () => {
-      assert.fail("A cancelled consumer must never build provider context");
-    }), { code: "SOURCE_ACTIVATION_CANCELLED" }, "The context consumer must acknowledge cancellation before retry");
-    assert.equal(host.aborted, before + 2, "The context consumer must explicitly abort its provider turn before releasing retry");
-    const retry = await host.emit("input", { source: "interactive", text: "$replacement" });
-    await host.submit(retry);
-    await host.emit("before_agent_start", { prompt: "$replacement" });
-    assert.equal(await host.skills.withPreparedPrompt("$replacement", host.ctx, async () => "replacement-context"),
-      "replacement-context", "The replacement consumer can build context after cancellation acknowledgment");
-    await host.emit("agent_start");
-    assert.deepEqual(host.sends, ["$handoff original", "$replacement"],
-      "A matching replacement handoff remains usable after cancellation");
-  }
   // A submission pins Prompt once across preflight/final consumption; a later turn reads anew.
-  for (const mode of ["pi", "omp"]) {
+  {
+    const mode = "pi";
     const events = new Map(), commands = new Map(), sends = [];
     const api = { on(name, handler) { events.set(name, [...(events.get(name) ?? []), handler]); }, registerCommand(name, command) { commands.set(name, command); }, sendUserMessage(value) { sends.push(value); } };
-    const ctx = { mode: mode === "omp" ? "tui" : "rpc", sessionManager: { getSessionId: () => "prompt-session" } };
+    const ctx = { mode: ("rpc"), sessionManager: { getSessionId: () => "prompt-session" } };
     const prompt = { kind: "prompt", id: "skill://task?library=4d5b7e72-294c-5979-9ee5-f001de765cf4", enabled: true, ref: "skill://task/PROMPT.md?library=4d5b7e72-294c-5979-9ee5-f001de765cf4", locator: { type: "shared_skill", library_id: "4d5b7e72-294c-5979-9ee5-f001de765cf4", skill_id: "task", page_id: "11111111-1111-4111-8111-111111111111", database_id: "22222222-2222-4222-8222-222222222222", data_source_id: "33333333-3333-4333-8333-333333333333" }, sourceId: "notion", source: "notion", sourceScope: "scope", name: "task", token: "notion/task", path: "/metadata/PROMPT.md", entrypoint: "PROMPT.md", description: "Task", aliases: [], normalizedName: "task", normalizedAliases: [], normalizedDescription: "task", autoloadEnabled: false, defaultDiscovery: false };
     let reads = 0, upstream = 1, host;
-    const adapter = { paths: {}, submission: mode === "omp" ? { mode: "command", receipt: "handoff" } : { mode: "transform", receipt: "input-digest" }, handledInput: { action: "handled" }, continuedInput: { action: "continue" }, transformInput: (text, images) => ({ action: "transform", text, images }), registerCatalog: async records => { assert.ok(records.every(record => record.kind !== "prompt")); return true; }, buildPrompt: async () => { throw Error("Prompt must not use native Skill prompt"); }, installEditor: async () => {}, reload: async () => {}, updatedRead: input => ({ input }) };
+    const adapter = { paths: {},  handledInput: { action: "handled" }, continuedInput: { action: "continue" }, transformInput: (text, images) => ({ action: "transform", text, images }), registerCatalog: async records => { assert.ok(records.every(record => record.kind !== "prompt")); return true; }, buildPrompt: async () => { throw Error("Prompt must not use native Skill prompt"); }, installEditor: async () => {}, reload: async () => {},  };
     host = await hostSkillsMod.installHostSkills(api, { config: {}, getRecords: async () => ({ records: [prompt], failures: [] }), loadRecord: async record => { reads++; return { ...record, path: `/snapshots/s${upstream}/PROMPT.md`, body: `TASK_REQUIREMENTS_s${upstream}`, snapshotId: `snapshot-${upstream}` }; }, needsPreflightPrompt: () => true, preflightPrompt: async (_text, context, signal) => { await host.activate(prompt, context, signal); }, taskPrompt: async (text, context, signal) => text + "\n" + (await host.activate(prompt, context, signal)).body }, adapter);
     const emit = async (name, event) => { let result; for (const handler of events.get(name) ?? []) result = await handler(event, ctx) ?? result; return result; };
     for (const material of ["FIRST_MATERIAL", "SECOND_MATERIAL"]) {
       const images = [{ type: "image", data: material }];
       const input = await emit("input", { source: "rpc", text: "$task " + material, images });
       let submitted = input.text;
-      if (mode === "omp") { await commands.get("context-broker-submit").handler(input.text.split(" ")[1], ctx); const sent = sends.at(-1); submitted = sent[0].text; assert.deepEqual(sent[1], images[0]); }
-      else assert.deepEqual(input.images, images);
+      assert.deepEqual(input.images, images);
       const submittedVersion = upstream;
       assert.ok(submitted.includes(material) && submitted.includes(`TASK_REQUIREMENTS_s${submittedVersion}`));
       await emit("before_agent_start", { prompt: submitted });

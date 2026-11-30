@@ -6,7 +6,6 @@ import { pathToFileURL } from "node:url";
 import { BUNDLED_SKILL_NAMES, bundledBuiltinRoot, configuredBundledBuiltinRecords, isBundledBuiltin, readBundledBuiltinRecords } from "../src/bundled-builtins";
 import { dedupeDiscoveryRecords, recordIdentity, recordToken } from "../src/discovery-records";
 import { dollarAutocompleteItems } from "../src/dollar";
-import { completeDollarRequest } from "../src/completion";
 import { buildCliGuidance, buildDollarRegistry, buildRawDollarRegistry, buildRegistry, matchDiscoveryRecord } from "../src/index";
 import { skillRecordFromFile } from "../src/skill-records";
 import { discoverSources, loadSourceSkill } from "../src/sources";
@@ -15,14 +14,14 @@ import { preserveTemp } from "./context-broker-e2e-fixture.mjs";
 
 const root = await mkdtemp(join(tmpdir(), "broker-bundled-"));
 try {
-  const bundledRoot = join(root, "query", "builtin-skills");
+  const bundledRoot = join(root, "dist", "builtin-skills");
   for (const name of BUNDLED_SKILL_NAMES) {
     const directory = join(bundledRoot, name);
     await mkdir(join(directory, "references"), { recursive: true });
     await writeFile(join(directory, "SKILL.md"), "---\nname: " + name + "\ndescription: Bundled " + name + "\n---\nRead references/task.md.\n");
     await writeFile(join(directory, "references", "task.md"), "Bundled resource: " + name);
   }
-  assert.equal(bundledBuiltinRoot(pathToFileURL(join(root, "query", "completion.mjs")).href), bundledRoot + "/");
+  assert.equal(bundledBuiltinRoot(pathToFileURL(join(root, "src", "bundled-builtins.ts")).href), bundledRoot + "/");
   const bundled = readBundledBuiltinRecords(bundledRoot);
   assert.equal(bundled.length, 3);
   for (const record of bundled) {
@@ -52,9 +51,9 @@ try {
       assert.equal(records.some(record => isBundledBuiltin(record)), false, "All discovery paths must hide Notion builtins when disabled");
     }
     assert.deepEqual(complete.failures, [], "Disabled Notion sources must not be queried");
-    const suggestions = await completeDollarRequest({ version: 1, text: "$ntn-", cursor: 5, cwd: root }, inactive);
-    assert.equal(suggestions.items.some(item => BUNDLED_SKILL_NAMES.some(name => item.value === `$${name}@builtin`)), false,
-      "Standalone/Tern completion must hide the official builtin tokens, not unrelated source-qualified candidates");
+    const suggestions = dollarAutocompleteItems(complete.records, "ntn-", { precise: true });
+    assert.equal(suggestions.some(item => BUNDLED_SKILL_NAMES.some(name => item.value === `$${name}@builtin`)), false,
+      "Native Pi completion must hide the official builtin tokens, not unrelated source-qualified candidates");
   }
   const filesystemOnly = await buildDollarRegistry(config, root);
   assert.ok(filesystemOnly.records.some(record => record.sourceId === "user-source" && record.name === "ntn-skills-maintain"),
@@ -67,8 +66,8 @@ try {
   assert.ok(unconnected.failures.length > 0, "This case intentionally uses an unavailable source, not a working Notion connection");
   assert.equal((await buildRegistry({ ...awaitingConnection, requireAutoload: false })).filter(isBundledBuiltin).length, 3);
   assert.equal((await buildRawDollarRegistry(awaitingConnection, root)).records.filter(isBundledBuiltin).length, 3);
-  const setupSuggestions = await completeDollarRequest({ version: 1, text: "$ntn-", cursor: 5, cwd: root }, awaitingConnection);
-  assert.deepEqual(setupSuggestions.items.map(item => item.value).sort(), BUNDLED_SKILL_NAMES.map(name => `$${name}@builtin`).sort(),
+  const setupSuggestions = dollarAutocompleteItems(unconnected.records, "ntn-", { precise: true });
+  assert.deepEqual(setupSuggestions.map(item => item.value).sort(), BUNDLED_SKILL_NAMES.map(name => `$${name}@builtin`).sort(),
     "Explicit Notion opt-in restores the same ordinary builtin candidates before connecting");
 
   const configured = await discoverSources(config, root);
@@ -100,15 +99,15 @@ try {
   const guidance = buildCliGuidance({ sources: [
     { type: "notion", id: "first", library: "00000000-0000-4000-8000-000000000101" },
     { type: "notion", id: "second", library: "00000000-0000-4000-8000-000000000102" },
-  ] });
+  ] }, ["bash"]);
   const content = String(guidance.content);
-  assert.match(content, /source="first"/);
-  assert.match(content, /source="second"/);
-  assert.match(content, /library="00000000-0000-4000-8000-000000000101"/);
-  assert.match(content, /library="00000000-0000-4000-8000-000000000102"/);
-  assert.match(content, /never choose the first source implicitly/);
+  assert.match(content, /"source":"first"/);
+  assert.match(content, /"source":"second"/);
+  assert.match(content, /"library":"00000000-0000-4000-8000-000000000101"/);
+  assert.match(content, /"library":"00000000-0000-4000-8000-000000000102"/);
+  assert.match(content, /Honor explicit source and prior choice/);
 
-  console.log("bundled builtin checks passed: Notion opt-in gates all discovery and detached completion, disconnected setup still works, offline files/resources, independent source identities and CLI guidance");
+  console.log("bundled builtin checks passed: Notion opt-in gates all discovery and native completion, disconnected setup still works, offline files/resources, independent source identities and CLI guidance");
 } finally {
   preserveTemp(root);
 }

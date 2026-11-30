@@ -56,12 +56,10 @@ export type InputEvent = {
   streamingBehavior?: "steer" | "followUp";
 };
 export type InputResult =
-  | { handled: true }
-  | { text: string; images?: ImageContent[] }
   | { action: "handled" | "continue" }
   | { action: "transform"; text: string; images?: ImageContent[] };
 export type ToolCallEvent = { toolName: string; toolCallId?: string; input: Record<string, unknown> };
-export type ToolCallResult = { block: true; reason: string } | { input: Record<string, unknown> };
+export type ToolCallResult = { block: true; reason: string };
 export type ToolResultEvent = { toolName: string; toolCallId?: string; parentToolCallId?: string; input: Record<string, unknown>; content?: MessageContent; isError?: boolean; details?: unknown };
 /** Opaque native tool output: the adapter forwards every field without rewriting it. */
 export type NativeReadResult = { content: Array<TextContent | ImageContent>; details?: unknown; isError?: boolean; [key: string]: unknown };
@@ -99,9 +97,9 @@ export type PiReadDefinition = NativeToolRenderers & {
   defaultActive?: boolean; constrainedSampling?: unknown;
   execute(id: string, input: Record<string, unknown>, signal: AbortSignal | undefined, onUpdate: NativeReadUpdate | undefined, ctx: ExtensionContext): Promise<NativeReadResult>;
 };
-export type NativeSkillSearchDefinition = Omit<NativeReadDefinition, "name"> & NativeToolRenderers & { name: "skill_search" | "notion_list" };
-export type NativeSkillPrepareDefinition = Omit<NativeReadDefinition, "name"> & NativeToolRenderers & { name: "skill_prepare" | "notion_use" };
-export type NativeSkillGraphDefinition = Omit<NativeReadDefinition, "name"> & { name: "skill_graph" | "notion_ctl" };
+export type NativeSkillSearchDefinition = Omit<NativeReadDefinition, "name"> & NativeToolRenderers & { name: "notion_list" };
+export type NativeSkillPrepareDefinition = Omit<NativeReadDefinition, "name"> & NativeToolRenderers & { name: "notion_use" };
+export type NativeSkillGraphDefinition = Omit<NativeReadDefinition, "name"> & { name: "notion_ctl" };
 type SessionBoundary = "session_before_switch" | "session_before_branch" | "session_before_tree"
   | "session_switch" | "session_tree" | "session_branch" | "session_shutdown" | "agent_start" | "agent_end" | "agent_settled";
 type ExtensionEvents = {
@@ -120,7 +118,7 @@ type ExtensionEvents = {
 } & { [K in SessionBoundary]: { event: { type: K }; result: void } };
 
 export type HostPathOptions = {
-  host?: "pi" | "omp";
+  host?: "pi";
   agentDir?: string;
   configPath?: string;
 };
@@ -232,17 +230,12 @@ export type ExtensionContext = {
     buildSessionProjection?(): { entries: ProjectedSessionEntry[]; messages: AgentMessage[] };
     buildSessionContext?(): { messages?: AgentMessage[] };
   };
-  /** OMP's same-name native delegation, supplied only during a registered tool's execute. */
-  invokeTool?(input: Record<string, unknown>, options?: { signal?: AbortSignal; onUpdate?: NativeReadUpdate }): Promise<NativeReadResult>;
 };
 
 export type EditorLike = {
   handleInput?(data: string): void;
   disableSubmit?: boolean;
   tui?: { requestRender(): void };
-  composerState?: () => Record<string, unknown>;
-  describeLayout?(...args: unknown[]): unknown;
-  handleNativeEvent?(event: { type: string; act?: string }): void;
   state?: {
     lines?: string[];
     cursorLine?: number;
@@ -256,14 +249,6 @@ export type EditorLike = {
 export type EditorFactory = (tui: unknown, theme: unknown, keybindings: unknown) => EditorLike;
 
 export type ExtensionAPI = {
-  pi?: {
-    getAgentDir?(): string;
-    settings?: unknown;
-    buildSkillPromptMessage?(skill: { name: string; filePath: string; baseDir: string }, input: { args: string; prompt: string }): Promise<{ message: string }>;
-    Text?: new (text: string, paddingX: number, paddingY: number) => { render(width: number): string[]; invalidate(): void };
-    /** Only metadata is exposed here; actual execution uses ctx.invokeTool with the host's session. */
-    ReadTool?: new (session: { cwd: string; hasUI: boolean; hasEditTool?: boolean; settings: unknown; getSessionFile(): string | null; getSessionSpawns(): string | null }) => NativeReadMetadata;
-  };
   on<K extends keyof ExtensionEvents>(
     event: K,
     handler: (event: ExtensionEvents[K]["event"], ctx: ExtensionContext) => ExtensionEvents[K]["result"] | undefined | Promise<ExtensionEvents[K]["result"] | undefined>,

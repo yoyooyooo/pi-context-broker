@@ -199,7 +199,7 @@ function verifiedResourceBatchProof(message: AgentMessage) {
 }
 
 function verifiedPreparationProjection(message: AgentMessage, proof: Record<string, unknown>) {
-  if (message.role !== "toolResult" || !["notion_use", "skill_prepare"].includes(message.toolName ?? "")
+  if (message.role !== "toolResult" || message.toolName !== "notion_use"
     || message.isError === true || proof.version !== 2 || !message.toolCallId || proof.toolCallId !== message.toolCallId) return undefined;
   if (Array.isArray(message.content) && message.content.some(part => part.type !== "text")) return undefined;
   const text = sourceMessageText(message.content), projection = validateSkillPrepareProjection(text, proof.projection);
@@ -255,10 +255,9 @@ function injectedSnapshots(messages: readonly AgentMessage[], visit?: (proof: Re
   for (const [messageIndex, message] of messages.entries()) {
     if (!object(message.details)) continue;
     const toolProof = message.details.contextBrokerPreparation;
-    const tool = message.role === "toolResult" && (message.toolName === "notion_use" || message.toolName === "skill_prepare") && message.isError !== true
+    const tool = message.role === "toolResult" && message.toolName === "notion_use" && message.isError !== true
       && object(toolProof) && typeof toolProof.toolCallId === "string" && toolProof.toolCallId.length > 0
-      && toolProof.toolCallId === message.toolCallId && (toolProof.version === 1 && !Object.hasOwn(toolProof, "projection")
-        || toolProof.version === 2 && verifiedPreparationProjection(message, toolProof) !== undefined);
+      && toolProof.toolCallId === message.toolCallId && toolProof.version === 2 && verifiedPreparationProjection(message, toolProof) !== undefined;
     if (!tool && (message.role !== "custom" || !["context-broker", "skill-prompt-message"].includes(message.customType ?? ""))) continue;
     const details = tool && object(toolProof) ? toolProof : message.details;
     let content = sourceMessageText(message.content);

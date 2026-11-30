@@ -2,9 +2,9 @@
 
 [English](./reference.md) | [中文](./reference.zh-CN.md) · [Project overview](https://github.com/yoyooyooo/pi-context-broker#readme)
 
-Full configuration, discovery and injection reference for the Pi/OMP broker. Start with the [quick start](../README.md#quick-start).
+Full configuration, discovery and injection reference for the Pi broker. Start with the [quick start](../README.md#quick-start).
 
-[Skills](#skills) · [Routers](#routers) · [Configuration](#configuration) · [Sources](#built-in-sources) · [Rules](#rule-files) · [Commands](#commands) · [Completion CLI](#completion-cli)
+[Skills](#skills) · [Routers](#routers) · [Configuration](#configuration) · [Sources](#built-in-sources) · [Rules](#rule-files) · [Commands](#commands)
 
 ### Library identity and session selection
 
@@ -44,9 +44,9 @@ supply one exact enabled Source ID.
 
 ## Skills
 
-Context Broker discovers `SKILL.md` files through legacy `skillRoots` and built-in filesystem sources, and Notion Skill metadata through built-in Notion sources.
+Context Broker discovers `SKILL.md` files through configured `skillRoots` and built-in filesystem sources, and Notion Skill metadata through built-in Notion sources.
 
-For legacy `$` discovery and configured skill invocations, roots are scanned in configured order and the first normalized
+For `$` discovery and configured skill invocations, roots are scanned in configured order and the first normalized
 skill name wins. Source records keep separate identities and canonical tokens; see [built-in sources](#built-in-sources). Put a distributed runtime root before a source catalog when the
 installed copy should take precedence. Directory and `SKILL.md` symlinks are
 followed, but the discovered path is preserved for relative references. Broken
@@ -73,15 +73,15 @@ Review the design for ownership, boundaries, failure modes, and migration cost.
 
 Ordinary product maintenance and Source sync default to the actual paired package's `ntn-skills-maintain` and `ntn-skills-sync`. Guidance advertises their exact paths for native `read`, or the paired CLI's `skills get NAME` argv when only shell is available; it does not preload either body. `get` emits Markdown by default; `--path RELATIVE_FILE` selects a reference, `--full` includes all supporting files, and `--json` returns structured output. `skills list` discovers the package catalog and `skills path NAME` locates the matching package directory. These commands work offline without a Notion library or a separate Skill installation. Workflow origin and data target are independent: choose the write Source and Library explicitly, without falling back to the first configured source. Ordinary business Skill discovery remains unchanged.
 
-An explicitly chosen Notion team workflow retains its exact source, record and selected version. Discover it in that source if needed, then inspect its exact ref. Inspection does not adopt it. To apply it, call `notion_use` with that ref to load Requires, unless the closure is already prepared. With shell access and no native use tool, use that source's CLI `use EXACT_REF --library ROOT_UUID --json`; CLI refs must be canonical, never session `sr:` handles. If neither route is available, report unavailable adoption. Generic hosts use their available `skill_prepare` purpose `use` route. Pending, partial or failed access never silently switches the selected workflow to a Builtin. The edited Skill itself stays inspection-only. Local and packaged workflows keep their native selection path; selected instructions persist until explicit refresh.
+An explicitly chosen Notion team workflow retains its exact source, record and selected version. Discover it in that source if needed, then inspect its exact ref. Inspection does not adopt it. To apply it, call `notion_use` with that ref to load Requires, unless the closure is already prepared. With shell access and no native use tool, use that source's CLI `use EXACT_REF --library ROOT_UUID --json`; CLI refs must be canonical, never session `sr:` handles. If neither route is available, report unavailable adoption. Pending, partial or failed access never silently switches the selected workflow to a Builtin. The edited Skill itself stays inspection-only. Local and packaged workflows keep their native selection path; selected instructions persist until explicit refresh.
 
-`$ntn-skills@builtin`, `$ntn-skills-maintain@builtin` and `$ntn-skills-sync@builtin` are ordinary local Skills shipped with the Broker and standalone Tern query. They appear in `$` discovery only when at least one configured `type: notion` source is enabled (`enabled` is not `false`); without enabled Notion sources they remain packaged but are hidden from discovery. The installed entrypoints and relative references are readable offline even before Notion authentication succeeds and without a global `ntn-skills` executable. Choosing them follows the same discovery, draft and loading path as any other `$` Skill.
+`$ntn-skills@builtin`, `$ntn-skills-maintain@builtin` and `$ntn-skills-sync@builtin` are ordinary local Skills shipped with the Broker. They appear in `$` discovery only when at least one configured `type: notion` source is enabled (`enabled` is not `false`); without enabled Notion sources they remain packaged but are hidden from discovery. The installed entrypoints and relative references are readable offline even before Notion authentication succeeds and without a global `ntn-skills` executable. Choosing them follows the same discovery, draft and loading path as any other `$` Skill.
 
-In Pi, ordinary local sessions with no enabled Notion source expose no Notion candidates, tools or system guidance. Explicit setup can still read `skills get ntn-skills-maintain --path references/setup.md` through the CLI, including offline. Daily CLI consumption is `ntn-skills list [--query TEXT]`, `read REF` and `use REF`; `files` and `export` are optional helpers, and management commands live under `ctl`. In Pi, an authorized management task can discover the deferred `notion_ctl` tool and request `{cli_source:"SOURCE_ID"}` for the chosen source's bundled executable and Library root scope; `bash` must be active to use this route. This locates a data target without changing the instruction source. OMP/Tern evolution is deferred.
+In Pi, ordinary local sessions with no enabled Notion source expose no Notion candidates, tools or system guidance. Explicit setup can still read `skills get ntn-skills-maintain --path references/setup.md` through the CLI, including offline. Daily CLI consumption is `ntn-skills list [--query TEXT]`, `read REF` and `use REF`; `files` and `export` are optional helpers, and management commands live under `ctl`. In Pi, an authorized management task can discover the deferred `notion_ctl` tool and request `{cli_source:"SOURCE_ID"}` for the chosen source's bundled executable and Library root scope; `bash` must be active to use this route. This locates a data target without changing the instruction source.
 
 Private package content has a `builtin:<name>` identity and a fixed `@builtin` selector when enabled. A same-name filesystem or Notion entry remains independent and receives its own selector. A configured source named `builtin` cannot claim these official tokens. Physical aliases of the same bundled entry are deduplicated before local name precedence.
 
-Upgrading the Broker/companion upgrades its paired CLI, workflows and resources. Restart the host after changing extension code. Bundled Skills have no separate installation state or update procedure. Notion and explicitly configured local Skills keep their own identities and lifecycle. Package changes do not silently replace an active task's selected instructions.
+Upgrading Broker upgrades its paired CLI, workflows and resources. Restart the host after changing extension code. Bundled Skills have no separate installation state or update procedure. Notion and explicitly configured local Skills keep their own identities and lifecycle. Package changes do not silently replace an active task's selected instructions.
 
 The host command surface is `/context-broker` for Library selection, explicit synchronization, and diagnostics. CLI tasks use ordinary `$` workflows or the actual CLI directly; `/ntn-skills`, its save wrapper and Tern management/schema palettes are no longer registered.
 
@@ -133,12 +133,11 @@ The `router:` prefix is required for rule targets. Unprefixed rule targets keep 
 
 Every CLI catalog exposes `records` with required `id/kind/locator/name/alias/description/default_context/entrypoint/ref`. The broker rejects unknown kinds, malformed locators and legacy `skills/skill` responses. Selected consumption binds the complete main body and file manifest to one source, scope, record and immutable snapshot. Entry files are `SKILL.md`, `ROUTER.md` and `PROMPT.md`.
 
-Select a Prompt explicitly with `$alias@notion`. Each submission owns a new invocation, session generation and prepared snapshot set; preflight and dispatch reuse that exact snapshot. Repeating the same Prompt on the next submission appends its full requirements again at user-task level, preserving original text and images. Prompt never enters native Skills, default discovery, background preparation, keyword activation or system prompts. Stop, timeout and session changes invalidate pending dispatch. Completion acceptance changes only the draft; all hosts and detached completion share `identity/kind/source/ref` and existing UTF-16 edit ranges in protocol v1.
+Select a Prompt explicitly with `$alias@notion`. Each submission owns a new invocation, session generation and prepared snapshot set; preflight and dispatch reuse that exact snapshot. Repeating the same Prompt on the next submission appends its full requirements again at user-task level, preserving original text and images. Prompt never enters native Skills, default discovery, background preparation, keyword activation or system prompts. Stop, timeout and session changes invalidate pending dispatch. Pi completion acceptance changes only the draft and retains the selected record’s exact identity and edit range.
 
 The submitted Prompt snapshot remains the authority for entry and resource reads after `agent_start` releases preparation. Upstream changes cannot replace it during that turn. Turn end, cancellation, reset/refresh and session boundaries discard this authority; a new submission prepares fresh requirements and resources without a session-level loaded marker.
 
-Old domain Bundle catalogs and stored session markers require explicit conversion with `node scripts/migrate-content-assets.mjs INPUT OUTPUT`. Runtime discovery accepts only Router records. Conversion writes a separate output and preserves immutable snapshots and resource paths.
-Conversion is limited to catalog records and recognized Broker session envelopes/details. It preserves authored text, immutable snapshot IDs, resource paths and unknown nested fields literally; only schema-owned kinds, Router references and source receipt identities change. Mixed catalog envelopes and malformed members fail before output publication. Run the standalone regression with `bun test scripts/migrate-content-assets.test.mjs` from the checkout root.
+Runtime catalogs accept only current Router records and canonical member identities. Before retiring an older format, preserve unique author content, valid fixed references and unresolved management operations. A one-time conversion must prove the exact owner, manifest and bytes; unprovable references require explicit reselection. Original message text and historical evidence are not rewritten to manufacture a current receipt. No compatibility reader remains.
 
 ## Configuration
 
@@ -149,10 +148,7 @@ Config resolution order:
 3. `<agentDir>/context-broker/config.yaml`
 4. `<agentDir>/context-broker/config.json`
 
-`PI_CODING_AGENT_DIR` sets `agentDir` when present. Otherwise the plugin uses the host default:
-
-- Pi: `~/.pi/agent`
-- OMP: `~/${PI_CONFIG_DIR:-.omp}/agent`
+`PI_CODING_AGENT_DIR` sets `agentDir` when present. Otherwise the plugin uses `~/.pi/agent`. There is no alternate host directory or automatic OMP configuration search.
 
 Full config example:
 
@@ -275,9 +271,9 @@ The paired runtime requires SDK 4, Consume 2, and Resource Read 2. Consumption p
 
 Within the effective outgoing request, a complete Skill or resource body appears once for its exact identity and selected version. Explicit repeated `read` and `notion_use` operations still run, but their model projections can reuse a complete body and generated directory already present in that same request. Each operation retains its own effects. Summaries and past loaded flags are not complete-content witnesses. Original session entries and tool results remain intact. Retiring old source text does not erase an observed or unknown operation outcome. See the [projection contract](skill-consumption-runtime.md#presentation-and-proof).
 
-Authenticate using the existing `ntn-skills` project token. If explicit configuration is needed, use `ntn-skills ctl config set-token --stdin` with a trusted secret-input pipeline. The CLI prioritizes its saved token, then nonempty `NOTION_API_TOKEN`; missing credentials return `AUTH_REQUIRED`. Broker and Tern configuration have no token field.
+Authenticate using the existing `ntn-skills` project token. If explicit configuration is needed, use `ntn-skills ctl config set-token --stdin` with a trusted secret-input pipeline. The CLI prioritizes its saved token, then nonempty `NOTION_API_TOKEN`; missing credentials return `AUTH_REQUIRED`. Broker configuration has no token field.
 
-The build packages a standalone `ntn-skills` CLI, its three workflow Skills, runtime dependencies and license notices in both products. Pi's SDK is bundled from the same selected `ntn-skills` package as the CLI. [Build input selection](../CONTRIBUTING.md#bundling-cli-and-skills) determines the shipped version. Online Notion sources use the project's direct HTTP engine. `/context-broker doctor` invokes the bundled CLI's `ctl doctor --library ID`, requires `transport: direct_http`, `notion_api_version: 2026-03-11` and authenticated access, and can populate caches. Without a Library selector, the CLI resolves its configured default. Offline discovery requires complete existing Notion caches; packaged Skills require neither Notion access nor those caches.
+The build packages a standalone `ntn-skills` CLI, its three workflow Skills, runtime dependencies and license notices in the Broker package. Pi's SDK is bundled from the same selected `ntn-skills` package as the CLI. [Build input selection](../CONTRIBUTING.md#bundling-cli-and-skills) determines the shipped version. Online Notion sources use the project's direct HTTP engine. `/context-broker doctor` invokes the bundled CLI's `ctl doctor --library ID`, requires `transport: direct_http`, `notion_api_version: 2026-03-11` and authenticated access, and can populate caches. Without a Library selector, the CLI resolves its configured default. Offline discovery requires complete existing Notion caches; packaged Skills require neither Notion access nor those caches.
 
 Source failures retain safe source/code/message information. A valid partial remote directory keeps exact records and a nonblocking `CATALOG_INCOMPLETE` warning, without proving absence or unique names. Authentication, physical permission, transport failure, and business eligibility remain distinct. Local Default discovery uses the service’s accepted V; an explicit query does not replace it. Complete fixed-file checks still gate selected body delivery, while local Skills and ordinary chat remain available.
 
@@ -317,7 +313,7 @@ Pi records active instructions only for the current, uncancelled request after `
 
 Pi 1.6.0 uses a small bridge to replace the existing ResourceLoader array at the declared admission boundary. Startup and the first `/reload` share the `_buildRuntime` capture point. Model descriptions, native commands, command discovery, and completion use that one array. Ordinary native command expansion reads the real installed main. Message injection alone is not command-refresh evidence. `/reload` preserves the in-memory session; reopening is required to read a transcript that a one-time migration changed on disk.
 
-OMP and Tern acceptance is deferred. They do not retain a separate remote Default View owner, prefetch lane, or compatibility content Store. Pi’s actual native registry and provider evidence define this round’s host acceptance.
+Pi is the current host. OMP/Tern adaptation is deferred, and their old adapters, configuration readers, completion executable and companion package are retired. Current acceptance uses the actual Pi native registry and provider evidence.
 
 The paired CLI/core owns one persistent Store, credential and Library isolation, current evidence, and remote request scheduling. The user service owns remote operations; Broker retains only session selection, delivery, and local admission state. Source IDs and namespaces remain part of accepted identity, but do not create another content Store.
 
@@ -329,7 +325,7 @@ When a new Pi session has no expected Notion candidates, inspect its enabled Sou
 
 `SOURCE_RESPONSE_INVALID` means the observed response failed the current strict protocol. Remote records require a `shared_skill` locator, canonical logical ID/ref, explicit `enabled`, and matching database/data-source coverage. `notion_page`, `notion_subscription` and attached `upstream` metadata are rejected. Compare the response with the installed paired package; checking a source checkout does not upgrade Pi. Install matching CLI/SDK and Broker packages, then start a new Pi process. A catalog refresh only reloads data. Real terminal candidate selection and complete-body delivery remain a separate daily-use check.
 
-`STATE_CUTOVER_REQUIRED` preserves its code through catalog, body and resource operations. Start the current CLI with a fresh `NTN_SKILLS_HOME`, which owns `state.sqlite`, and retain the previous home for any needed byte recovery. Old sync/upstream configuration also requires a fresh `NTN_SKILLS_CONFIG_HOME`. Changing `NTN_SKILLS_CACHE_HOME` does not migrate state. Unique authored content, valid selected references, and unresolved management operations require an explicit one-time cutover before retiring the old Store.
+`STATE_CUTOVER_REQUIRED` preserves its code through catalog, body and resource operations. Stop affected old owners before a reviewed one-time cutover. Preserve unique authored content, valid selected references, unresolved management operations and the original Store before retiring its old reader and files. Changing a cache root does not perform that migration; starting a parallel Store does not transfer those obligations.
 
 
 
@@ -337,9 +333,9 @@ Catalog provenance accepts only `role: content`; an omitted role has the same me
 
 Record identity is `JSON.stringify([sourceId, sourceScope, kind, locator.type, id])`; source is independently local/notion. Filesystem identities use the real file path. Automatic Notion completion normally inserts `$alias@namespace`, adding a page ID for collisions; accepted identities are captured synchronously by the current preparation gate before any asynchronous work. A new draft accepted while that submission runs cannot replace its identity or be cleared when the earlier turn ends.
 
-Detached/manual completion always inserts the existing full identity syntax: `$alias@<normalized-page-id>@namespace` for Notion and `$name@<encoded-local-id>@namespace` for filesystem content, with `local` for legacy roots. A renamed alias still resolves the same exact identity. Official bundled Skills retain `$name@builtin`. Candidate labels remain short and readable. `skillRoots` retain first-name precedence within local roots; independent source and content-kind identities remain separate. Shared selectors still reject ambiguity.
+Full identity tokens use `$alias@<normalized-page-id>@namespace` for Notion and `$name@<encoded-local-id>@namespace` for filesystem content, with `local` for configured local roots. A renamed alias still resolves the same exact identity. Official bundled Skills retain `$name@builtin`. Candidate labels remain short and readable. `skillRoots` retain first-name precedence within local roots; independent source and content-kind identities remain separate. Shared selectors still reject ambiguity.
 
-Autocomplete and manual search use the record's authored name and the configured source namespace. Use `$alias@namespace` to disambiguate sources; detached/manual acceptance also carries the exact page ID. A repository label or subscription name does not create an implicit namespace or establish an identity. Unicode and percent-encoded aliases remain opaque, and every accepted choice resolves back to its source, scope and full current locator.
+Pi completion uses the record’s authored name and configured source namespace. Use `$alias@namespace` to disambiguate sources. A repository label or subscription name does not create an implicit namespace or establish an identity. Unicode and percent-encoded aliases remain opaque, and every accepted choice resolves back to its source, scope and full current locator.
 
 Exact returned selection tokens take precedence over source-alias shorthand. A local `$name@local` reference also selects the retained local record when completion displays its unqualified name. Thus a source namespace named `local` cannot make an accepted local token ambiguous with a source record whose returned token includes its page ID; genuinely shared local tokens remain ambiguous.
 
@@ -412,13 +408,13 @@ map, preserves the target's own session pin, and remains inspection. An unfixed
 candidate, a resource batch or `refresh:true` cannot supply this base. See
 [relative file reads](fixed-resource-batches.md#relative-paths-from-a-selected-file).
 
-Pi's normal use result contains selected root references, complete bodies and compact resource/relation directories. Full hashes, graph locks, canonical identities and materialization proofs stay in tool details and explicit proof export. The deterministic compiler preserves author text byte for byte; its versioned receipt binds source and rendered hashes to actual content spans. Repeated reads and explicit replacement derive fresh provider-only receipts without editing session history. OMP retains its existing result shape. The [presentation and proof contract](skill-consumption-runtime.md#presentation-and-proof) defines the current receipt and complete-content boundaries; public consumption uses list/read/use.
+Pi's normal use result contains selected root references, complete bodies and compact resource/relation directories. Full hashes, graph locks, canonical identities and materialization proofs stay in tool details and explicit proof export. The deterministic compiler preserves author text byte for byte; its versioned receipt binds source and rendered hashes to actual content spans. Repeated reads and explicit replacement derive fresh provider-only receipts without editing session history. The [presentation and proof contract](skill-consumption-runtime.md#presentation-and-proof) defines the current receipt and complete-content boundaries; public consumption uses list/read/use.
 
 `notion_list` keeps complete candidate names, descriptions, source, availability and pagination while moving repeated `id/scope` fields to host details. Copy `next_cursor` to continue the same query; partial coverage or a failed source is not an empty directory. Current Notion selections inject one fixed reference, a usable resource directory and the full body; common instructions appear once in host guidance. Restored selections use a fixed canonical reference without claiming that a local directory is registered after restart. A complete native main read keeps its exact body prefix and shares the compact directory schema; its full directory remains in `contextBrokerRead.directory`. Source content and Notion management data remain complete. See the [presentation and proof contract](skill-consumption-runtime.md#presentation-and-proof).
 
-`notion_ctl` is registered as deferred and inactive by default. Pi's optional `tool_search` can discover it when management or proof export is needed; a host with discovery disabled must explicitly enable the tool. `notion_ctl({cli_source:"SOURCE_ID"})` requests one enabled Notion source's host-local CLI invocation metadata, requires active `bash`, and cannot be combined with `refs`. Its response is `{kind:"host_cli_scope", sourceId, command, database?, executed:false}`. It resolves the paired bundled executable without assuming a global CLI installation, accessing the network or running a command. A source-level command override is rejected. Unknown and disabled sources fail. The response grants no execution permission and proves no connectivity. Graph and `refs` exports remain portable and contain no machine paths.
+`notion_ctl` is registered as deferred and inactive by default. Pi's optional `tool_search` can discover it when management or proof export is needed; a host with discovery disabled must explicitly enable the tool. `notion_ctl({cli_source:"SOURCE_ID"})` requests one enabled Notion source's host-local CLI invocation metadata, requires active `bash`, and cannot be combined with `refs`. Its response is `{kind:"host_cli_scope", sourceId, command, library, executed:false, execution}`. It resolves the paired bundled executable without assuming a global CLI installation, accessing the network or running a command. A source-level command override is rejected. Unknown and disabled sources fail. The response grants no execution permission and proves no connectivity. Graph and `refs` exports remain portable and contain no machine paths.
 
-OMP retains `skill_search`, `skill_prepare({roots,purpose})` and `skill_graph` for its existing host protocol. These are separate host callers. Pi does not register them as a second tool set. Historical tool names and author bodies remain in stored transcripts; retired machine receipts require verified one-time cutover, not a compatibility reader.
+The current tools are `notion_list`, `notion_use`, native `read` and the deferred `notion_ctl`. Retired `skill_search`, `skill_prepare` and `skill_graph` results and preparation-v1 receipts cannot establish current delivery. Preserve historical tool calls and author text; only a verified current receipt can establish that complete content reached the effective request.
 
 Bindings persist in branch entries before they are advertised and replay on resume. A reference absent from the current branch fails explicitly. Each use still checks the current authorized source, full owner identity and fixed snapshot. Unknown, malformed, wrong-scope or mismatched-owner references cannot fall back to filesystem reads or current content. Allocating a reference does not read or activate its body; `sr:S` and `sr:R` also do not prove delivery.
 
@@ -455,7 +451,7 @@ Broker owns Notion usage guidance at runtime. Do not duplicate it in global `AGE
 
 Pi builds `<ntn-skills-guidance>` from its public active-tool list before provider dispatch. Daily consumption uses `notion_list`, native `read` and `notion_use`; local Skills retain native discovery and reading. Native reads accept exact advertised `sr:C`, `sr:S`, `sr:R` and canonical `skill://` references. Complete native discovery and reading do not receive redundant CLI argv or shell templates. Missing operations use the selected source's CLI fallback only when `bash` is active; guidance enables no tools. Management uses the deferred `notion_ctl` route described above. Ordinary follow-up questions reuse complete content; explicitly requested read/use operations still execute through an available, authorized route. Introduction or inspection treats instructions as source content without adopting their workflow or prerequisites. `notion_use` stays a direct model tool: an inner Code mode result cannot prove complete delivery to the model.
 
-OMP and hosts without a public active-tool API retain the existing CLI guidance. Its argv comes from the same resolver as host commands, retaining each enabled source's ID and optional database. The scoped `list-args`, `read-args`, `files-args` and `resource-read-args` arrays provide fallback syntax. Keep JSON output to check CLI `ok`/`error` and snapshot identity, and use subcommand help for syntax failures. Neither guidance path itself discovers content, executes commands or activates a Skill.
+The guidance itself does not discover content, execute commands or activate a Skill. Current Pi capability checks select only the corresponding available native or scoped CLI route.
 
 Session `sr:` handles belong to Broker and are not accepted by the standalone CLI. CLI fallback uses a returned canonical reference or selected snapshot/path. When only a session handle is available, the source's CLI `list` can recover the canonical candidate by exact record identity; do not guess its identity from a name or append a path to an `sr:` handle. Prefer copying the canonical resource ref returned by the system.
 
@@ -467,15 +463,15 @@ A successful `applied` or `removed` result marks only the corresponding configur
 
 A failed write with a verified matching current operation can also invalidate discovery because some work may already be applied. Import requires its Skill context; Source requires the finite parent Source intent and input fingerprint, so a child operation cannot stand in for the parent. Before a supersede handoff, an error may still identify the explicitly named predecessor. That permits only a conservative reread; successful completion must identify the new operation. Errors remain errors. A recognized host truncation footer causes one conservative refresh only when the exact entry identifies the source; it does not prove success or trigger an artifact or declaration-file read. Local preflight failures without operation context, unknown output, multiple JSON results and JSON text containing a truncation marker do not become completed writes.
 
-Automatic refresh preserves source offline policy, accepted drafts and already selected conversation content. A verified write during acquisition fences the older catalog and paired View before host publication. Writes outside the observed literal call use normal TTL or explicit `notion_list` metadata refresh when discovery must be verified. The observer never guesses shell expansions, follows arbitrary wrappers or injects returned content. Retired create/apply/sync receipt shapes, separate operation routes and OMP artifact-following remain unsupported.
+Automatic refresh preserves source offline policy, accepted drafts and already selected conversation content. A verified write during acquisition fences the older metadata publication before host delivery. Writes outside the observed literal call use normal TTL or explicit `notion_list` metadata refresh when discovery must be verified. The observer never guesses shell expansions, follows arbitrary wrappers or injects returned content. Retired create/apply/sync receipt shapes, separate operation routes and OMP artifact-following remain unsupported.
 
 Successful CLI reads return top-level `content` (body), pinned `ref` (the relative `read --from` base) and `snapshot_id` (a `files` target); `record` contains metadata. Use file refs/paths returned by the inventory. An inspection or summary describes the workflow without running its setup, repository checks or execution steps.
 
-Pi replaces owned historical guidance only in the provider projection when the available tools change; it does not rewrite the original JSONL. Repeat, fork, persisted continuation, compaction and rewind receive one current owned guidance block. Its public `context_with_system` handler rechecks the active-tool list after conversation context handlers have run, preserving the leading system message. User/assistant/tool examples and marker-only summaries remain ordinary content and cannot suppress owned guidance. OMP retains the existing effective-context deduplication and restoration path.
+Pi replaces owned historical guidance only in the provider projection when the available tools change; it does not rewrite the original JSONL. Repeat, fork, persisted continuation, compaction and rewind receive one current owned guidance block. Its public `context_with_system` handler rechecks the active-tool list after conversation context handlers have run, preserving the leading system message. User/assistant/tool examples and marker-only summaries remain ordinary content and cannot suppress owned guidance.
 
-A complete Skill body supplied by the host/Broker or returned by a successful read can be used directly. Introductions and summaries do not require another entry read, a cache-directory listing, package-manifest inspection or agent interface metadata. Read a supporting resource when the current task needs its contents. For local Skills, resolve a relative file from the actual containing document's directory. For Pi Notion reads, pass that document's fixed ref as `from`; CLI reads use the same ref with `--from`. Cross-Skill Source links use identity mapping, not sibling cache paths. Pi and OMP retain their available tools; a catalog description does not count as a loaded body.
+A complete Skill body supplied by the host/Broker or returned by a successful read can be used directly. Introductions and summaries do not require another entry read, a cache-directory listing, package-manifest inspection or agent interface metadata. Read a supporting resource when the current task needs its contents. For local Skills, resolve a relative file from the actual containing document's directory. For Pi Notion reads, pass that document's fixed ref as `from`; CLI reads use the same ref with `--from`. Cross-Skill Source links use identity mapping, not sibling cache paths. A catalog description does not count as a loaded body.
 
-Pi and OMP selected Skill payloads include an escaped `skill-directory` and task-scoped resource guidance beside the complete body. Notion records also include the selected pinned `skill-ref` and `snapshot-id`. In Pi, native reference reads remain usable when `hash` or `basename` hides the local directory; use the advertised fixed reference and the available preparation directory for resources. Hosts using CLI fallback keep the selected Library with `files EXACT_REF --library ROOT_UUID`; read a returned canonical file ref with `read EXACT_FILE_REF --library ROOT_UUID`. The loaded-body statement explicitly preserves the user's task boundaries: loading a Skill does not authorize its workflow, environment probes or prerequisite actions. Inspection describes those instructions as content.
+Pi selected Skill payloads include an escaped `skill-directory` and task-scoped resource guidance beside the complete body. Notion records also include the selected pinned `skill-ref` and `snapshot-id`. In Pi, native reference reads remain usable when `hash` or `basename` hides the local directory; use the advertised fixed reference and the available preparation directory for resources. Hosts using CLI fallback keep the selected Library with `files EXACT_REF --library ROOT_UUID`; read a returned canonical file ref with `read EXACT_FILE_REF --library ROOT_UUID`. The loaded-body statement explicitly preserves the user's task boundaries: loading a Skill does not authorize its workflow, environment probes or prerequisite actions. Inspection describes those instructions as content.
 
 Ordinary local Skills keep their original paths and Pi’s native reading. Filesystem Sources rescan identity and read the selected original file; Broker creates no process snapshot or metadata stub. Notion Default entries come only from complete V. Non-Default records remain explicit candidates, and Prompts remain explicit task inputs.
 
@@ -491,7 +487,7 @@ A new session instance reserves and commits valid historical root and Requires a
 
 `/context-broker refresh` explicitly synchronizes the selected service Library and refreshes local discovery. It does not re-execute extension code or change already accepted snapshots. A controlled `/reload` adopts updated extension code at an idle boundary and preserves the in-memory session. A disk transcript conversion requires reopening that session.
 
-Verification uses [broker verification](https://github.com/yoyooyooo/pi-context-broker/blob/next/.agents/skills/verify-context-broker/SKILL.md), [Notion integration](https://github.com/yoyooyooo/pi-context-broker/blob/next/.agents/skills/verify-notion-skills-integration/SKILL.md), and the paired CLI domain Skills. `bun run check:broker` checks source. The integration routes separately check installed SDK/service, actual Pi/provider, native PTY, and live daily use. AH-1370 owns current acceptance; historical Issue results do not establish a current pass. OMP/Tern acceptance remains deferred.
+Verification uses [broker verification](https://github.com/yoyooyooo/pi-context-broker/blob/next/.agents/skills/verify-context-broker/SKILL.md), [Notion integration](https://github.com/yoyooyooo/pi-context-broker/blob/next/.agents/skills/verify-notion-skills-integration/SKILL.md), and the paired CLI domain Skills. `bun run check:broker` checks source. The integration routes separately check installed SDK/service, actual Pi/provider, native PTY, and live daily use. AH-1370 owns current acceptance; historical Issue results do not establish a current pass. OMP/Tern adaptation remains deferred; there is no current runtime route for either host.
 
 ### Environment variables
 
@@ -505,7 +501,6 @@ Verification uses [broker verification](https://github.com/yoyooyooo/pi-context-
 | `CONTEXT_BROKER_REQUIRE_ENABLED=0` | Allow all discovered skills for rule matching |
 | `CONTEXT_BROKER_REQUIRE_ENABLED=1` | Require `autoload.enabled: true` |
 | `CONTEXT_BROKER_LOG_FILE` | Write JSONL decisions and injections |
-| `CONTEXT_BROKER_HOST=pi\|omp` | Select fallback default paths for configuration and detached completion; keep the running host's adapter |
 
 Path-list separators follow the platform delimiter: `:` on macOS/Linux, `;` on Windows.
 
@@ -672,38 +667,3 @@ Use trusted roots, catalogs and Notion databases. A Skill is prompt content and 
 The broker checks the active branch's effective context before injecting a record. Submitting the same record again produces an `already loaded` notice and does not append another copy. The existing body still travels with the conversation context.
 
 A fork retaining the body still skips it. A rewind or compaction removing the body permits reinjection. XML examples in ordinary user, assistant or tool messages are not loading evidence.
-
-## Completion CLI
-
-The npm package exposes `context-broker-complete`. It reads one version 1 JSON request on stdin and writes one JSON response on stdout. It reads packaged Skills, configured sources, legacy roots and catalogs using `cwd`; it does not inherit Skills from the host system prompt. Notion completion queries metadata with the configured discovery policy and the CLI's existing authentication. Skill bodies are never returned. Source failures preserve available candidates and appear in an optional `failures` array; Tern displays these warnings before opening the available candidates. Invalid requests/configuration still fail with a nonzero exit and diagnostics on stderr.
-
-```json
-{"version":1,"text":"Use$des","cursor":7,"cwd":"/workspace/example"}
-```
-
-`config` is an optional explicit broker config path. All offsets are UTF-16 code units, including the original text length carried by `edit.len`:
-
-```json
-{
-  "version": 1,
-  "edit": {
-    "from": 3,
-    "to": 7,
-    "len": 7,
-    "prefix": "$des"
-  },
-  "items": [
-    {
-      "identity": "[\"local\",\"\",\"skill\",\"local\",\"local:/workspace/example/skills/design-review/SKILL.md\"]",
-      "kind": "skill",
-      "source": "local",
-      "ref": "/workspace/example/skills/design-review/SKILL.md",
-      "value": "$design-review@local%3A%2Fworkspace%2Fexample%2Fskills%2Fdesign-review%2FSKILL.md@local",
-      "label": "$design-review [skill]",
-      "description": "Review architecture and API trade-offs."
-    }
-  ]
-}
-```
-
-This response assumes the Skill exists at the example path in a configured root. The response carries the complete exact identity token while retaining the readable label. `edit: null` means no `$` prefix ends at the cursor. A cursor inside an emoji surrogate pair is rejected. Candidate aliases, fuzzy ordering and Router precedence are shared with the broker; consumers must check the draft is unchanged before applying an edit.

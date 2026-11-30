@@ -5,7 +5,7 @@
 | 受影响行为 | 当前地图 | 执行边界 |
 | --- | --- | --- |
 | 普通消息、明确接受引用、注入和缺失引用 | [injection](injection.md) | input-guard、native-read-session、host-prepare；实际 Pi 另行运行 |
-| 目录选择、来源消歧、自动补全 | [editor](editor.md) | 当前 completion/naming/accepted-selection 回归；现役 Pi PTY 另留真实证据 |
+| 目录选择、来源消歧、自动补全 | [editor](editor.md) | 当前 pi-dollar-editor/naming/accepted-selection 回归；现役 Pi PTY 另留真实证据 |
 | fork、恢复、压缩、取消和迟到结果 | [lifecycle](lifecycle.md) | 当前 session tests 与 consumer-state；实际 Pi 按现有 SDK 助手 |
 | 当前请求中的完整内容与唯一性 | [context-once](context-once.md) | provider 和最终 serializer 证据分开 |
 | Source、本地 V、权限和缓存 | [source](source.md) | 当前 SDK、native registry 与明确远端查询；无 source.command |
