@@ -8,7 +8,7 @@ import { access, mkdir, mkdtemp, realpath, readFile, writeFile, rename, symlink 
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { agentFixtureObjectContext, blockShape, readAgentFixture, runAgentFixtureEvent, cleanupAgentFixtures, prepareAgentFilteredView, prepareAgentFixtures } from './notion-agent-fixtures.mjs';
+import { agentFixtureObjectContext, blockShape, readAgentFixture, runAgentFixtureEvent, cleanupAgentFixtures, prepareAgentFixtures } from './notion-agent-fixtures.mjs';
 
 const hash = value => createHash('sha256').update(value).digest('hex');
 const exists = path => access(path).then(() => true, () => false);
@@ -388,168 +388,12 @@ test('preserved historical Source bindings stay immutable through its ownership 
   }
 });
 
-test('View teardown refuses an identity from the pre-existing view inventory', async t => {
-  if (!(await exists('/usr/bin/trash'))) return;
-  const { bindings, context } = await fixture(t), viewId = '11111111-1111-1111-1111-111111111111';
-  context.library = { skills: { database_id: '22222222-2222-2222-2222-222222222222' } };
-  context.viewId = viewId; context.view = { name: 'fixture-owned-name', originalViewIds: [viewId] };
-  const previousFetch = globalThis.fetch, previousToken = process.env.NOTION_API_TOKEN;
-  process.env.NOTION_API_TOKEN = 'fixture-unit-test-token';
-  globalThis.fetch = async (url, options) => {
-    assert.equal(options.method, 'GET'); assert.equal(new URL(url).pathname, '/v1/views');
-    return Response.json({ results: [{ id: viewId }], has_more: false });
-  };
-  try { await assert.rejects(cleanupAgentFixtures(bindings, { subjectExited: true }), /Never delete a pre-existing View/u); }
-  finally {
-    globalThis.fetch = previousFetch;
-    if (previousToken === undefined) delete process.env.NOTION_API_TOKEN; else process.env.NOTION_API_TOKEN = previousToken;
-  }
-});
-
-
-test('View teardown preserves the immediate non-owned inventory across independent fixture lifetimes', async t => {
-  if (!(await exists('/usr/bin/trash'))) return;
-  for (const mode of ['unchanged', 'reordered', 'lost']) await t.test(mode, async t => {
-    const { bindings, context } = await fixture(t);
-    const databaseId = '11111111-1111-1111-1111-111111111111', ownedId = '22222222-2222-2222-2222-222222222222';
-    const userA = '33333333-3333-3333-3333-333333333333', userB = '44444444-4444-4444-4444-444444444444';
-    const retiredOther = '55555555-5555-5555-5555-555555555555', newerOther = '66666666-6666-6666-6666-666666666666';
-    context.libraryId = fixtureLibraryId; context.library = { skills: { database_id: databaseId } }; context.objects = {};
-    context.viewId = ownedId; context.view = { name: 'owned-view', originalViewIds: [userA, retiredOther, userB] };
-    const before = [userA, newerOther, ownedId, userB], preserved = [userA, newerOther, userB];
-    const after = mode === 'unchanged' ? preserved : mode === 'reordered' ? [userB, newerOther, userA] : [userA, newerOther];
-    const previousFetch = globalThis.fetch, previousToken = process.env.NOTION_API_TOKEN; let lists = 0, deletes = 0;
-    process.env.NOTION_API_TOKEN = 'fixture-unit-test-token';
-    globalThis.fetch = async (url, options) => {
-      const pathname = new URL(url).pathname;
-      if (pathname === '/v1/views') {
-        assert.equal(options.method, 'GET');
-        return Response.json({ results: (++lists === 1 ? before : after).map(id => ({ id })), has_more: false });
-      }
-      assert.equal(pathname, '/v1/views/' + ownedId, 'Only the exact owned View can be addressed');
-      if (options.method === 'DELETE') { deletes++; return Response.json({ id: ownedId }); }
-      assert.equal(options.method, 'GET');
-      return Response.json({ id: ownedId, name: 'owned-view', parent: { database_id: databaseId } });
-    };
-    try {
-      if (mode === 'unchanged') {
-        const result = await cleanupAgentFixtures(bindings, { subjectExited: true });
-        assert.equal(result.results[0].status, 'passed');
-        const proof = await json(result.results[0].artifact.path);
-        assert.deepEqual(proof.after.map(view => view.id), preserved);
-      } else await assert.rejects(cleanupAgentFixtures(bindings, { subjectExited: true }), /View cleanup changed/u);
-      assert.equal(deletes, 1); assert.equal(lists, 2);
-    } finally {
-      globalThis.fetch = previousFetch;
-      if (previousToken === undefined) delete process.env.NOTION_API_TOKEN; else process.env.NOTION_API_TOKEN = previousToken;
-    }
-  });
-});
-
-test('fixture mutations retry an explicit rate-limit rejection within one budget', async t => {
-  for (const mode of ['recover', 'server-error', 'exhausted', 'long-delay']) await t.test(mode, async t => {
-    const { root, bindings, context } = await fixture(t);
-    const databaseId = '11111111-1111-1111-1111-111111111111', ownedId = '22222222-2222-2222-2222-222222222222';
-    const originalId = '33333333-3333-3333-3333-333333333333';
-    context.libraryId = fixtureLibraryId;
-    context.library = { skills: { database_id: databaseId, data_source_id: '44444444-4444-4444-4444-444444444444', property_ids: { 'Skill ID': 'skill-id' } } };
-    context.node = process.execPath; context.cli = join(root, 'filtered-list.mjs');
-    await mkdir(join(root, 'commands'));
-    await writeFixtureCLI(context.cli, 'console.log(JSON.stringify({ok:true,has_more:false,coverage:{exhaustive:true,failed_sources:[]},records:[]}));\n');
-    const previousFetch = globalThis.fetch, previousToken = process.env.NOTION_API_TOKEN, calls = [];
-    process.env.NOTION_API_TOKEN = 'fixture-unit-test-token'; let created = false;
-    globalThis.fetch = async (url, options) => {
-      const pathname = new URL(url).pathname;
-      if (options.method === 'GET' && pathname === '/v1/views')
-        return Response.json({ results: [originalId, ...(created ? [ownedId] : [])].map(id => ({ id })), has_more: false });
-      if (options.method === 'GET') {
-        assert.equal(pathname, '/v1/views/' + ownedId);
-        return Response.json({ id: ownedId, name: context.view.name, parent: { database_id: databaseId } });
-      }
-      assert.equal(options.method, 'POST'); assert.equal(pathname, '/v1/views');
-      calls.push({ at: performance.now(), body: options.body });
-      if (mode === 'server-error') return Response.json({ code: 'internal_server_error' }, { status: 500 });
-      if (mode !== 'recover' || calls.length === 1)
-        return Response.json({ code: 'rate_limited' }, { status: 429, headers: { 'Retry-After': mode === 'long-delay' ? '181' : mode === 'recover' ? '2.01' : '0.001' } });
-      created = true; return Response.json({ id: ownedId });
-    };
-    try {
-      if (mode === 'recover') {
-        const result = await prepareAgentFilteredView(bindings);
-        assert.equal(result.status, 'passed'); assert.equal(result.id, ownedId);
-        assert.equal(calls.length, 2); assert.equal(calls[0].body, calls[1].body);
-        assert.ok(calls[1].at - calls[0].at >= 2005, 'Honor the server delay instead of capping it at two seconds');
-      } else {
-        await assert.rejects(prepareAgentFilteredView(bindings), error => error.code === 'AGENT_FIXTURE_NOTION_READBACK');
-        assert.equal(calls.length, mode === 'exhausted' ? 3 : 1);
-      }
-      const attempts = (await readFile(join(root, 'network-attempts.jsonl'), 'utf8')).trim().split('\n').map(JSON.parse).filter(row => !row.readOnly);
-      assert.equal(attempts.length, calls.length);
-      assert.deepEqual(attempts.map(row => row.retry), mode === 'recover' ? [true, false] : mode === 'exhausted' ? [true, true, false] : [false]);
-      if (mode === 'recover') assert.equal(attempts[0].retryDelayMs, 2010);
-    } finally {
-      globalThis.fetch = previousFetch;
-      if (previousToken === undefined) delete process.env.NOTION_API_TOKEN; else process.env.NOTION_API_TOKEN = previousToken;
-    }
-  });
-});
-
-test('a rate-limit wait cannot dispatch another fixture write after the total deadline', async t => {
-  const { bindings, context } = await fixture(t), databaseId = '11111111-1111-1111-1111-111111111111';
-  context.libraryId = fixtureLibraryId;
-  context.library = { skills: { database_id: databaseId, data_source_id: '22222222-2222-2222-2222-222222222222', property_ids: { 'Skill ID': 'skill-id' } } };
-  const previousFetch = globalThis.fetch, previousToken = process.env.NOTION_API_TOKEN, originalTimeout = setTimeout;
-  process.env.NOTION_API_TOKEN = 'fixture-unit-test-token'; let now = 0, creates = 0;
-  const time = t.mock.method(performance, 'now', () => now);
-  const wait = t.mock.method(globalThis, 'setTimeout', (callback, delay, ...args) => {
-    if (delay === 1000) { now = 180001; return originalTimeout(callback, 0, ...args); }
-    return originalTimeout(callback, delay, ...args);
-  });
-  globalThis.fetch = async (_url, options) => {
-    if (options.method === 'GET') return Response.json({ results: [{ id: '33333333-3333-3333-3333-333333333333' }], has_more: false });
-    creates++;
-    if (creates > 1) throw new Error('A late fixture write escaped the total deadline');
-    return Response.json({ code: 'rate_limited' }, { status: 429, headers: { 'Retry-After': '1' } });
-  };
-  try {
-    await assert.rejects(prepareAgentFilteredView(bindings), error => error.code === 'AGENT_FIXTURE_NOTION_BUDGET');
-    assert.equal(creates, 1);
-  } finally {
-    time.mock.restore(); wait.mock.restore(); globalThis.fetch = previousFetch;
-    if (previousToken === undefined) delete process.env.NOTION_API_TOKEN; else process.env.NOTION_API_TOKEN = previousToken;
-  }
-});
-
-test('an unknown View CREATE outcome is recorded and never automatically replayed', async t => {
-  const { bindings, context } = await fixture(t), databaseId = '11111111-1111-1111-1111-111111111111';
-  context.libraryId = fixtureLibraryId;
-  context.library = { skills: { database_id: databaseId, data_source_id: '22222222-2222-2222-2222-222222222222', property_ids: { 'Skill ID': 'skill-id' } } };
-  const previousFetch = globalThis.fetch, previousToken = process.env.NOTION_API_TOKEN;
-  process.env.NOTION_API_TOKEN = 'fixture-unit-test-token'; let creates = 0;
-  globalThis.fetch = async (_url, options) => {
-    if (options.method === 'GET') return Response.json({ results: [{ id: '33333333-3333-3333-3333-333333333333' }], has_more: false });
-    assert.equal(options.method, 'POST'); creates++; throw new TypeError('controlled unknown create outcome');
-  };
-  try {
-    await assert.rejects(prepareAgentFilteredView(bindings), error => error.code === 'AGENT_FIXTURE_NOTION_TRANSPORT'
-      && error.details.outcome === 'unknown-no-automatic-replay' && error.details.attempt === 1);
-    assert.equal(creates, 1);
-    assert.equal((await json(join(context.root, 'bindings.json'))).private.fixture.view.name, context.view.name, 'Ownership intent must survive an unknown response');
-    const attempts = (await readFile(join(context.root, 'network-attempts.jsonl'), 'utf8')).trim().split('\n').map(JSON.parse);
-    assert.equal(attempts.at(-1).retry, false); assert.equal(attempts.at(-1).readOnly, false);
-  } finally {
-    globalThis.fetch = previousFetch;
-    if (previousToken === undefined) delete process.env.NOTION_API_TOKEN; else process.env.NOTION_API_TOKEN = previousToken;
-  }
-});
-
-
 // Only the control-plane trash event uses this finite API double; it is not live acceptance.
 async function projectionTrashHarness(t, { target = 'block', mode = 'lost-trashed' } = {}) {
   const value = await fixture(t), { root, context, bindings } = value;
   const owner = '11111111-1111-4111-8111-111111111111', first = '22222222-2222-4222-8222-222222222222';
   const second = '33333333-3333-4333-8333-333333333333', other = '44444444-4444-4444-8444-444444444444';
-  const targetId = target === 'block' ? first : owner, calls = [], trashed = new Set();
+  const targetId = target === 'block' ? first : owner, calls = [], writes = [], trashed = new Set();
   const text = value => ({ rich_text: [{ plain_text: value }] });
   const page = () => ({ object: 'page', id: owner, in_trash: trashed.has(owner), archived: trashed.has(owner),
     properties: { 'Skill ID': text('owned-projection'), 'Current State': text('ready'), Operation: text('') } });
@@ -583,10 +427,15 @@ async function projectionTrashHarness(t, { target = 'block', mode = 'lost-trashe
     }
     if (options.method === 'PATCH') {
       assert.ok([owner, first, second].includes(id)); assert.deepEqual(JSON.parse(options.body), { in_trash: true });
+      writes.push({ id, at: performance.now(), body: options.body });
+      if (id === targetId && mode.startsWith('rate-limit-')
+        && (mode !== 'rate-limit-recover' || writes.filter(write => write.id === id).length === 1))
+        return Response.json({ code: 'rate_limited' }, { status: 429, headers: { 'Retry-After':
+          mode === 'rate-limit-long-delay' ? '181' : mode === 'rate-limit-recover' ? '2.01' : mode === 'rate-limit-deadline' ? '1' : '0.001' } });
       if (id === targetId && mode.startsWith('http-'))
         return Response.json({ code: 'controlled_rejection' }, { status: Number(mode.slice(5)) });
       if (id !== targetId || mode !== 'lost-live') trashed.add(id);
-      if (id === targetId && mode !== 'ack') {
+      if (id === targetId && mode !== 'ack' && !mode.startsWith('rate-limit-')) {
         targetPatched = true;
         throw new TypeError('controlled lost trash acknowledgement', { cause: { code: 'UND_ERR_SOCKET' } });
       }
@@ -612,8 +461,44 @@ async function projectionTrashHarness(t, { target = 'block', mode = 'lost-trashe
     return Response.json(row);
   };
   t.after(() => { globalThis.fetch = previousFetch; if (previousToken === undefined) delete process.env.NOTION_API_TOKEN; else process.env.NOTION_API_TOKEN = previousToken; });
-  return { ...value, calls, targetId, owner, first, second };
+  return { ...value, calls, writes, targetId, owner, first, second };
 }
+
+test('fixture mutations retry an explicit rate-limit rejection within one budget', async t => {
+  for (const mode of ['recover', 'exhausted', 'long-delay']) await t.test(mode, async t => {
+    const { bindings, root, writes, targetId } = await projectionTrashHarness(t, { mode: 'rate-limit-' + mode });
+    const run = () => runAgentFixtureEvent({ kind: 'trash-projection', object: 'selected' }, { bindings });
+    if (mode === 'recover') {
+      assert.equal((await run()).status, 'passed');
+      const targetWrites = writes.filter(write => write.id === targetId);
+      assert.equal(targetWrites.length, 2); assert.equal(targetWrites[0].body, targetWrites[1].body);
+      assert.ok(targetWrites[1].at - targetWrites[0].at >= 2005, 'Honor the server delay instead of capping it at two seconds');
+    } else {
+      await assert.rejects(run(), error => error.code === 'AGENT_FIXTURE_NOTION_READBACK');
+      assert.equal(writes.length, mode === 'exhausted' ? 3 : 1);
+    }
+    const attempts = (await readFile(join(root, 'network-attempts.jsonl'), 'utf8')).trim().split('\n').map(JSON.parse)
+      .filter(row => !row.readOnly && row.path.endsWith('/' + targetId));
+    assert.equal(attempts.length, writes.filter(write => write.id === targetId).length);
+    assert.deepEqual(attempts.map(row => row.retry), mode === 'recover' ? [true, false] : mode === 'exhausted' ? [true, true, false] : [false]);
+    if (mode === 'recover') assert.equal(attempts[0].retryDelayMs, 2010);
+  });
+});
+
+test('a rate-limit wait cannot dispatch another fixture write after the total deadline', async t => {
+  const { bindings, writes } = await projectionTrashHarness(t, { mode: 'rate-limit-deadline' });
+  let now = 0;
+  const originalTimeout = setTimeout, time = t.mock.method(performance, 'now', () => now);
+  const wait = t.mock.method(globalThis, 'setTimeout', (callback, delay, ...args) => {
+    if (delay === 1000) { now = 180001; return originalTimeout(callback, 0, ...args); }
+    return originalTimeout(callback, delay, ...args);
+  });
+  try {
+    await assert.rejects(runAgentFixtureEvent({ kind: 'trash-projection', object: 'selected' }, { bindings }),
+      error => error.code === 'AGENT_FIXTURE_NOTION_BUDGET');
+    assert.equal(writes.length, 1);
+  } finally { time.mock.restore(); wait.mock.restore(); }
+});
 
 test('projection trash observes a lost acknowledgement without replaying the exact mutation', async t => {
   for (const target of ['block', 'page']) await t.test(target, async t => {

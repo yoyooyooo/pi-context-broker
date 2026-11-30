@@ -43,7 +43,7 @@ install the archive in a fresh owned npm consumer:
 export NTN_SKILLS_BUILD_ENTRY="$CLI_ROOT/packages/cli/dist/ntn-skills.js"
 bun install --frozen-lockfile
 bun run build:broker
-bun scripts/pack.mjs --target broker --out-dir "$ARCHIVE_ROOT"
+bun scripts/pack.mjs --out-dir "$ARCHIVE_ROOT"
 ```
 
 Set `BROKER` to the installed package directory, `FIXTURE` to its current

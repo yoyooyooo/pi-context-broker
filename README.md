@@ -18,7 +18,7 @@ The broker finds `design-review`, sends its instructions to the model, and reuse
 
 For [Notion Skills](https://github.com/yoyooyooo/notion-skills-cli/blob/next/README.md), Broker is the optional Pi adapter. The CLI owns library setup, credentials, authoring, and source synchronization. Broker adds discovery, selection, resource reads, and session context controls inside Pi. Start with the [CLI quick start](https://github.com/yoyooyooo/notion-skills-cli/blob/next/README.md#quick-start) to create or connect a Notion library.
 
-Current `next` development targets Pi and the paired Notion SDK. OMP and the optional Tern companion remain available in this repository, with their current acceptance work deferred. See [OMP and Tern](#omp-and-tern) for that separate installation path.
+Current `next` supports Pi with the paired Notion SDK. OMP and Tern adaptation is deferred; their old runtime entries, configuration readers and distribution artifacts have been removed.
 
 ## Install
 
@@ -190,7 +190,7 @@ The current package requires SDK 4, Consume 2, and Resource Read 2. Retired sour
 
 Context Broker makes complete Default Skills available through Pi’s native commands and reads. It provides explicit discovery for other Notion Skills, keeps selected root and Requires versions fixed during a task, and restores their complete instructions when needed. The service prepares files without sending a model request or activating instructions in a conversation.
 
-Pi can select an installed Default with `/skill:` or `$`, inspect a file with native `read`, and discover other Notion records with `notion_list`. `notion_use` obtains the selected root and complete Requires while Members remain candidates. Local Skills keep native discovery and reading. Each provider context contains one short `<ntn-skills-guidance>` block matching the active tools. Explicit management uses the deferred `notion_ctl` tool. OMP and Tern acceptance remains deferred on `next`.
+Pi can select an installed Default with `/skill:` or `$`, inspect a file with native `read`, and discover other Notion records with `notion_list`. `notion_use` obtains the selected root and complete Requires while Members remain candidates. Local Skills keep native discovery and reading. Each provider context contains one short `<ntn-skills-guidance>` block matching the active tools. Explicit management uses the deferred `notion_ctl` tool.
 
 Pi can read up to 16 selected resources in one `read({ paths: [...] })` call using fixed `sr:R` handles or pinned `skill://` file refs from the same Skill snapshot. Text arrives in full; binary resources provide verified file metadata and a local path. Ordinary `read({ path, offset?, limit? })` keeps Pi's native behavior. See [fixed resource batches](./packages/context-broker/docs/fixed-resource-batches.md) for selection, budgets and delivery semantics.
 
@@ -214,7 +214,7 @@ Use `$name` or an alias to select a record. Keyword rules can load Skills or exp
 
 ## Selection and session behavior
 
-In Pi, selected content is prepared in the cancellable `context` stage after the host creates the agent operation. The draft remains editable and further input can be queued; the native composer keeps running and **Stop**. **Stop**, Escape or RPC `abort` cancels the turn. Broker's metadata wait, preparation and restoration share a 60-second budget in the context stage before each model request. Successful preparation includes the original prompt, images and complete selected Skill bodies in the first provider request. Broker failures or timeouts produce a warning and continue the original user request, without failed or partial Skill content or a false loaded claim. A session switch still prevents late results from entering the new session. Broker metadata listing, Skill loading, source-owned scalar reads and CLI scope verification also have their own 60-second bound. Content search retains its 360-second budget, resource batches retain their requested budget, and ordinary native reads keep their host execution contract.
+In Pi, selected content is prepared in the cancellable `context` stage after the host creates the agent operation. The draft remains editable and further input can be queued; the native composer keeps running and **Stop**. **Stop**, Escape or RPC `abort` cancels the turn. Ordinary reads and restoration retain a 60-second boundary. A first explicit Source materialization has separate discovery, management and final-consumption budgets; see [first explicit Source selection](./packages/context-broker/docs/reference.md#first-explicit-selection-of-a-registered-source-member). Successful preparation includes the original prompt, images and complete selected Skill bodies in the first provider request. Broker failures or timeouts produce a warning and continue the original user request, without failed or partial Skill content or a false loaded claim. A session switch still prevents late results from entering the new session. Broker metadata listing, Skill loading, source-owned scalar reads and CLI scope verification also have their own 60-second bound. Content search retains its 360-second budget, resource batches retain their requested budget, and ordinary native reads keep their host execution contract.
 
 Pi confirms a selected Skill as active when `after_provider_response` receives 2xx response headers and the complete body matches the request's fixed selection. This confirms logical request acceptance, not completion of the model's response and not final wire delivery. Ordinary `openai-completions` wire proof is a separate Node Undici entity-hash check; other transports are not reported as wire-confirmed. Cached bytes and a ready preparation result do not establish active state.
 
@@ -226,10 +226,9 @@ The next model request includes the selected Skill content. Repeating a selectio
 
 Every CLI catalog exposes `records` with required `id/kind/locator/name/alias/description/default_context/entrypoint/ref`. The broker rejects unknown kinds, malformed locators and legacy `skills/skill` responses. Selected consumption binds the complete main body and file manifest to one source, scope, record and immutable snapshot. Entry files are `SKILL.md`, `ROUTER.md` and `PROMPT.md`.
 
-Select a Prompt explicitly with `$alias@notion`. Each submission owns a new invocation, session generation and prepared snapshot set; preflight and dispatch reuse that exact snapshot. Repeating the same Prompt on the next submission appends its full requirements again at user-task level, preserving original text and images. Prompt never enters native Skills, default discovery, background preparation, keyword activation or system prompts. Stop and session changes invalidate pending dispatch. In Pi, a timeout withholds the unfinished Prompt and continues the original request with a warning. Completion acceptance changes only the draft; all hosts and detached completion share `identity/kind/source/ref` and existing UTF-16 edit ranges in protocol v1.
+Select a Prompt explicitly with `$alias@notion`. Each submission owns a new invocation, session generation and prepared snapshot set; preflight and dispatch reuse that exact snapshot. Repeating the same Prompt on the next submission appends its full requirements again at user-task level, preserving original text and images. Prompt never enters native Skills, default discovery, background preparation, keyword activation or system prompts. Stop and session changes invalidate pending dispatch. In Pi, a timeout withholds the unfinished Prompt and continues the original request with a warning. Pi completion acceptance changes only the draft and retains the selected record’s exact identity and edit range.
 
-Old domain Bundle catalogs and stored session markers require explicit conversion with `node scripts/migrate-content-assets.mjs INPUT OUTPUT`. Runtime discovery accepts only Router records. Conversion writes a separate output and preserves immutable snapshots and resource paths.
-The converter changes only catalog record fields and recognized Broker session details, including structured Router references and source receipt identities. Authored content, snapshot IDs, resource paths and unknown nested data remain unchanged, even when they contain `bundle:` or `kind="bundle"`. It rejects mixed catalog envelopes and malformed members; it never overwrites the input or an existing output.
+Runtime catalogs accept only current Router records and canonical member identities. Preserve original author content, fixed references and unresolved operations before a one-time migration. Convert machine-owned metadata only when its exact identity and bytes can be proved; otherwise require an explicit new selection. Runtime readers do not accept retired formats.
 
 ## Maintain and sync
 
@@ -258,48 +257,13 @@ When an accepted reference is no longer available, both the user and model recei
 
 ## Updating packaged Skills
 
-Bundled Skills belong to the installed Broker/companion version. Upgrade those packages to receive new workflow and reference files, then restart the host (`/restart` in OMP). The `@builtin` selector identifies the packaged workflow. Notion and local business Skills keep their own identities and lifecycle; an active task keeps its selected instructions until an explicit refresh.
+Bundled Skills belong to the installed Broker version. Upgrade Broker to receive new workflow and reference files, then restart Pi. The `@builtin` selector identifies the packaged workflow. Notion and local business Skills keep their own identities and lifecycle; an active task keeps its selected instructions until an explicit refresh.
 
 Your Notion data and connected source directories remain under the CLI's normal management. Use the maintenance or synchronization Skill for those tasks. Upgrade Broker to update its paired CLI/SDK and workflows. A separate global CLI upgrade does not replace the runtime already bundled in Broker. See [bundled Skills](./packages/context-broker/docs/reference.md#bundled-skills) and [build inputs](./CONTRIBUTING.md#bundling-cli-and-skills).
 
-## OMP and Tern
+## Host support
 
-OMP and Tern have a separate host integration. Their product code remains in the repository, but current acceptance work is deferred while `next` targets Pi.
-
-```sh
-omp install npm:pi-context-broker
-```
-
-After installing or upgrading in OMP, run `/restart` in the composer to resume the session with the new extension code. `/reload-plugins` refreshes discovery state without re-executing loaded extensions.
-
-OMP, including Tern-hosted OMP, treats a complete Skill body in the active context as already read. Dollar injection identifies the invocation, native source Skill name and resource directory, so the model can use the body directly and read additional resources only when needed. Directory paths retain `pathMode` redaction. See the [host consumption contract](./packages/context-broker/docs/reference.md#host-discovery-and-selected-activation).
-
-In Tern/OMP, loading a selected source Skill adds a persistent, collapsible transcript record, `Read ntn-skills://<alias>`, with its source, elapsed time, and `running`, `done`, or `error` state. The target omits the namespace and retains a page suffix when needed. Terminal records remain after completion and resume restores them; an unfinished record is marked interrupted. `ntn-skills://` is a display identifier. Real reads still use `skill://`. The record and its expanded details never enter provider messages, compaction, or branch summaries. Other terminals use text feedback; enabling a Notion source is sufficient for discovery and use, without a builtin installation. See the [activation contract](./packages/context-broker/docs/reference.md#built-in-sources).
-
-### Tern completion
-
-With OMP 18.10.3+, typing `$` or `$prefix` shows the broker's automatic dropdown. Use arrows to select, Tab or Enter to accept, and Esc to dismiss. Accepted entries become native chips; submission expands them to `$name` for injection. This works directly after prose and with multiple references in a draft.
-
-Clicking inside an accepted chip moves the caret without reopening the dropdown, matching native `/skill:` chips. Typing a new `$` prefix still opens completion.
-
-With the Tern companion installed, `$` menus use a wider 720 px layout with more room for names; the menu shrinks to fit narrow panes. Native `/` menus keep the host layout. After updating the companion, run `/restart` in OMP to load the matching broker extension.
-
-The optional Tern companion adds manual search on **Ctrl+Alt+Shift+K** for a local OMP native pane. Download the complete `tern-context-broker.tar.gz` from a [formal GitHub Release](https://github.com/yoyooyooo/pi-context-broker/releases), extract it and install the extracted directory:
-
-```bash
-broker_release_dir="$(mktemp -d)"
-curl -fL https://github.com/yoyooyooo/pi-context-broker/releases/latest/download/tern-context-broker.tar.gz -o "$broker_release_dir/tern-context-broker.tar.gz"
-mkdir "$broker_release_dir/plugin"
-tar -xzf "$broker_release_dir/tern-context-broker.tar.gz" -C "$broker_release_dir/plugin"
-tern plugin install "$broker_release_dir/plugin"
-tern plugin list --json
-```
-
-The archive contains the query, bundled CLI, three Skills and their resources, production dependencies and license notices. Tern installs a directory, not a tar URL. To update, download and extract the new release and add `--force` to the install command. For source development, start with [isolated development](https://github.com/yoyooyooo/pi-context-broker/blob/next/docs/isolated-development.md) and select Tern explicitly as described in [build inputs](./CONTRIBUTING.md#bundling-cli-and-skills). Both completion paths edit only the draft; the Broker loads selected content on submission.
-
-Both plugins can be installed together: Tern renders the native interface while OMP continues to run the broker extension, which owns context injection. When switching from the automatic dropdown to manual search, press **Esc** first, then **Ctrl+Alt+Shift+K**. The two menus do not explicitly close each other; simultaneous opening is outside the verified workflow. See [using both plugins](./packages/tern-context-broker/README.md#using-both-plugins).
-
-See the [Tern package guide](./packages/tern-context-broker/README.md) for configuration, updating, and removal. Source changes use the [isolated development guide](https://github.com/yoyooyooo/pi-context-broker/blob/next/docs/isolated-development.md).
+Pi is the current host. OMP and Tern adaptation remains deferred. The package has no OMP adapter, Tern companion, detached completion executable or alternate host configuration reader. Preserve unique content, valid session references and unfinished management operations when retiring an older installation; do not keep an old consumer running as a compatibility path.
 
 ## Development
 
@@ -310,9 +274,8 @@ Choose checks through [verification routing](https://github.com/yoyooyooo/pi-con
 ## Documentation
 
 - [Documentation index](./packages/context-broker/docs/README.md): bilingual contract, examples and verification routes.
-- [Broker reference](./packages/context-broker/docs/reference.md): sources, host Skill discovery/read, canonical tokens, snapshots, Skill precedence, Routers, configuration, rules, payloads and completion CLI.
+- [Broker reference](./packages/context-broker/docs/reference.md): sources, host Skill discovery/read, canonical tokens, snapshots, Skill precedence, Routers, configuration, rules, payloads and Pi completion.
 - [Skill consumption runtime](./packages/context-broker/docs/skill-consumption-runtime.md): Pi SDK transport, session references, cancellable preparation, confirmed active instructions and fixed-snapshot restoration.
-- [Tern package guide](./packages/tern-context-broker/README.md): manual search, profiles, draft safety, and release installation.
 - [Configuration examples](./packages/context-broker/examples/config.example.yml) and [catalog example](./packages/context-broker/examples/discovery-catalog.example.yaml).
 - [Broker verification Skill](https://github.com/yoyooyooo/pi-context-broker/blob/next/.agents/skills/verify-context-broker/SKILL.md) and [Notion integration verification Skill](https://github.com/yoyooyooo/pi-context-broker/blob/next/.agents/skills/verify-notion-skills-integration/SKILL.md): checkout procedures and feature maps. The [daily installation and native menu map](https://github.com/yoyooyooo/pi-context-broker/blob/next/.agents/skills/verify-notion-skills-integration/features/daily-installation-ui.md) separately covers actual installations, slash menus, live Notion and model consumption. CLI consumption verification lives in `.cursor/skills/verify-notion-consumption/SKILL.md` in the [CLI repository](https://github.com/yoyooyooo/notion-skills-cli/tree/next). These routes do not imply completed acceptance.
 - [Contributing](./CONTRIBUTING.md): development checks, verification and release workflow.
@@ -322,6 +285,6 @@ Choose checks through [verification routing](https://github.com/yoyooyooo/pi-con
 
 The broker runs with the host agent's local permissions. Selected Skill content is sent to your configured model provider and stored in session history. Router selection includes its own body and member metadata; member bodies are read separately when needed. Use trusted roots, catalogs and Notion databases. Notion credentials stay with `ntn-skills`; metadata and selected bodies/resources are cached locally. Source errors expose safe codes instead of raw stderr or secrets. Paths are home-relative by default; `pathMode: hash` provides stronger path redaction, and decision logs omit paths unless enabled.
 
-Local Pi/OMP checks have run on macOS; CI runs CLI and artifact checks on Linux. Windows path-list separators are supported, but Windows runtime behavior remains unverified. Native Tern UI checks require macOS; remote panes and the Tern web client are unsupported by the manual companion.
+Pi checks run separately from CLI and artifact checks. Record the actual host version, operating system and installed package for each result. Windows path-list separators are supported; they do not by themselves establish Windows runtime compatibility.
 
-Report bugs through [GitHub Issues](https://github.com/yoyooyooo/pi-context-broker/issues); use the [private security reporting channel](https://github.com/yoyooyooo/pi-context-broker/security/advisories/new) for vulnerabilities. Licensed under [MIT](./LICENSE); bundled dependency notices are included in the distributed query.
+Report bugs through [GitHub Issues](https://github.com/yoyooyooo/pi-context-broker/issues); use the [private security reporting channel](https://github.com/yoyooyooo/pi-context-broker/security/advisories/new) for vulnerabilities. Licensed under [MIT](./LICENSE); bundled dependency notices are included in the package.

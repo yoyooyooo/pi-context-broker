@@ -468,7 +468,7 @@ export function readDiscoveryCatalog(path: string, skills: SkillRecord[] = [], s
   if (!existsSync(absolutePath)) return [];
   const raw = readCatalogFile(absolutePath);
   if (!isRecord(raw)) return [];
-  if ("bundles" in raw || Array.isArray(raw.records) && raw.records.some(record => isRecord(record) && record.kind === "bundle")) throw new Error("Historical Bundle catalog requires scripts/migrate-content-assets.mjs");
+  if ("bundles" in raw || Array.isArray(raw.records) && raw.records.some(record => isRecord(record) && record.kind === "bundle")) throw new Error("Historical Bundle catalogs are unsupported; use the current Router catalog format");
   const records: DiscoveryRecord[] = [];
   const skillLookup = buildSkillLookup(skills);
   const rawRecords = Array.isArray(raw.records) ? raw.records : [];

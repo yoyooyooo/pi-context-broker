@@ -8,7 +8,7 @@ description: "验证双仓开发隔离、配对 CLI/SDK 与消费服务、本地
 ## 范围和交接
 
 只验证从当前 `next` 演进的单轨。开发使用隔离任务分支；正式日用使用精确 `next` 配对构建的独立安装包，不指向开发 worktree。复用现有检查和安装入口，不新增总验证 runner。
-OMP/Tern 延期；不恢复 `source.command`、CLI 正文消费、完整 export 回退或旧 snapshot reader。
+OMP/Tern 新适配延期，旧宿主入口与分发产物已退役；不恢复 `source.command`、CLI 正文消费、完整 export 回退或旧 snapshot reader。
 当前只有 CLI/core 的真实文件 Store。独立服务拥有远端观察与完整 Default 安装；Broker 读取本地 V，在下一独立输入前统一接纳模型目录、原生命令和补全。无 stub、Broker 私有正文缓存或 Default View owner。具体边界见 [本地分发](features/local-distribution.md)。
 [验证交接表](../../../docs/verification-routing.md) 指定 CLI 管理、消费、来源接手与 Broker 的负责人。
 本 Skill 检查跨仓消费和安装包，不复制作者操作验收。自然用户旅程、混合来源选路与日常管理闭环交给 [工作流验证 Skill](../verify-notion-agent-workflows/SKILL.md)。当前feature地图直接指向现役SDK、安装与实际Pi入口。

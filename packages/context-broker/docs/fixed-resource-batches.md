@@ -13,8 +13,8 @@ Use actual resource handles returned by the selected Skill directory. Canonical
 fixed `skill://` file refs are also accepted. Every item belongs to one enabled
 source, owner and snapshot. The main entrypoint, unfixed refs, local paths, mixed
 owners/pins, duplicate files, and batch `offset`/`limit` are rejected. Stable File
-IDs retain their frozen binding: an old path hint can resolve to the real path in
-that pin. Both the requested and canonical references remain in machine evidence.
+IDs remain internal evidence for the exact manifest path; an old path is not a
+rename hint. Both requested and canonical references remain in machine evidence.
 
 ## Native read compatibility
 
@@ -23,7 +23,7 @@ Pi's public `createReadToolDefinition` executor, preserving native text paging,
 image handling/settings, structured output and renderers. The adapter forwards
 the real `toolCallId`; existing single-file/main receipts remain linked to their
 actual tool results. A third-party extension that already owns `read` is not
-replaced. OMP receives the call-ID plumbing but this batch slice is Pi-specific.
+replaced.
 The optional `budget` belongs only to `paths`; scalar and local reads reject it.
 
 ### Relative paths from a selected File
@@ -63,11 +63,12 @@ The paired SDK must export `resolveReference`; a missing export reports
 ### Fixed scalar resources
 
 A fixed resource `read({ path: "sr:R…", offset?, limit? })` or canonical fixed
-resource path uses one SDK `readSkill(ref, { output })` when the bundled package
-advertises `READ_OUTPUT_PROOF_VERSION = 1`. The SDK returns the selected-file
-`sha256` and independent manifest `entrypoint_sha256` in its machine result.
+resource path uses one SDK `readSkill(ref, { local: true, consumer })` operation.
+The SDK returns the selected-file `sha256`, independent manifest
+`entrypoint_sha256` and the real Store `local` descriptor in its machine result.
 Broker verifies the current source, owner, scope, pin, stable File binding and
-output bytes before handing its immutable resource path to the native tool.
+file bytes before handing the immutable Store resource path to the native tool.
+Broker creates no output directory or resource copy.
 This path does not prepare, read or materialize the owner's main instructions.
 It retains scalar size support instead of applying the batch budgets below.
 
@@ -75,7 +76,7 @@ The short reference still has to match the independently obtained owner main
 commitment and resource proof. Source completion, native completion and receipt
 attachment each check cancellation, the current session and branch binding.
 Native content, pagination, images and structured results remain native; the
-v1 resource receipt compares the actual returned text with the whole file and
+version-2 resource receipt compares the actual returned text with the whole file and
 always has `loaded: false`. A direct resource has no prepared entry manifest.
 
 A current catalog can omit a previously confirmed task dependency. Its exact
@@ -93,7 +94,8 @@ identity. A business `Enabled` change alone does not revoke intact confirmed
 bytes. A directory query failure does not establish a physical-page refusal.
 
 The paired SDK must advertise this capability. Missing capability fails before
-dispatch; there is no custom command or old SDK route. OMP/Tern are deferred.
+dispatch; there is no custom command or old SDK route. Only Pi has a current
+host entry; OMP/Tern adaptation is deferred.
 A pathless URI selects the entrypoint declared by its selected manifest. An exact
 main path uses the existing main route. Resources require their exact manifest paths;
 a former path cannot be repaired by a File ID. Public `file_id` parameters are rejected.
@@ -103,7 +105,7 @@ files retain their own route, byte count and hash without requiring a Notion Fil
 One batch enters one foreground lifecycle operation and one SDK `readResources` call. Complete fixed files use the local core reader; missing bytes use the user service.
 It does not loop over `readSkill`, launch a CLI for every file, or invoke
 `notion_use`. The bundled SDK advertises independent
-`RESOURCE_READ_CONTRACT_VERSION = 1`. A package lacking the capability rejects
+`RESOURCE_READ_CONTRACT_VERSION = 2`. A package lacking the capability rejects
 a batch explicitly.
 
 ### Consumption without remote writes
@@ -134,8 +136,8 @@ body or replaces fixed identity checks.
 SDK defaults are 16 files, 1 MiB of selected source bytes, and a 30-second whole
 operation deadline. Hard maxima are 64 files, 16 MiB, and 120 seconds. The file
 budget is checked before runtime acquisition; selected bytes are checked after
-manifest/identity admission and before object acquisition. Metadata requests can
-therefore precede a byte-budget failure. Valid immutable cached chunks can remain
+manifest/identity admission and before file acquisition. Metadata requests can
+therefore precede a byte-budget failure. Valid immutable acquired files can remain
 after an error, but the result is never partially ready.
 
 Pi exposes only `budget: { timeBudgetMs }` as a per-call override for `paths`.
@@ -178,8 +180,9 @@ Binary metadata is retained, and empty files stay empty because a confirmation
 would add text. The derived receipt gets a new rendered digest and records its
 validated parent. Original session tool results and call IDs remain intact;
 after compaction removes an earlier copy, the surviving original full result
-can be projected again. Legacy single-resource v1 receipts participate in the
-same identity-based deduplication.
+can be projected again. Retired single-resource v1 receipts are not accepted.
+Preserve original text and proofs; a one-time conversion requires exact owner,
+manifest, file bytes and delivery-span evidence before producing a current receipt.
 
 ## Verification boundaries
 

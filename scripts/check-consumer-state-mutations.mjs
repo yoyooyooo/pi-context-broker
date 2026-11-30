@@ -612,7 +612,7 @@ const cases = [
   {
     "name": "explicit-catalog-qualification",
     "file": "src/host-skills.ts",
-    "old": "if (isolated) acceptExplicitDiscovery({ ...isolated, records: matches }, ctx, qualification);",
+    "old": "acceptExplicitDiscovery({ ...isolated, records: matches }, ctx, qualification);",
     "replacement": "void qualification;",
     "test": "host-prepare.test.ts",
     "pattern": "F1: explicit successful metadata refresh supersedes an older disabled observation without replacing local V",
@@ -623,8 +623,8 @@ const cases = [
   {
     "name": "explicit-catalog-original-ticket",
     "file": "src/host-skills.ts",
-    "old": "if (isolated) acceptExplicitDiscovery({ ...isolated, records: matches }, ctx, qualification);",
-    "replacement": "if (isolated) acceptExplicitDiscovery({ ...isolated, records: matches }, ctx, { ...qualification, ticket: observations.begin(readSignal) });",
+    "old": "acceptExplicitDiscovery({ ...isolated, records: matches }, ctx, qualification);",
+    "replacement": "acceptExplicitDiscovery({ ...isolated, records: matches }, ctx, { ...qualification, ticket: observations.begin(readSignal) });",
     "test": "host-prepare.test.ts",
     "pattern": "an older explicit catalog reply cannot clear a newer read refusal or replace local V",
     "properties": [

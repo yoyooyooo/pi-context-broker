@@ -14,7 +14,7 @@ the normal-environment and current-`next` delivery checks.
 
 ## Current Broker workflow
 
-The current delivery target is Broker with the matching ntn-skills SDK v2. OMP and Tern product code remains available, but their acceptance work is deferred. The default check does not require either host.
+The current delivery target is Pi Broker with the matching ntn-skills SDK 4. OMP and Tern adaptation is deferred. Their old runtime entries, host configuration readers, completion executable and companion package are retired.
 
 Install locked dependencies, select one complete CLI/SDK candidate and its matching decoder source, then run the existing check:
 
@@ -28,7 +28,7 @@ bun run check:broker
 
 Build the CLI before selecting its entry. An unpacked package without its runtime dependencies is not an installed build input. Do not mix a released SDK, a checkout CLI and decoder code from different revisions. CI and publish select the same exact CLI commit. The package manifests and workflows declare the supported Node/Bun toolchain.
 
-`check-gates` checks wiring; `check:broker` executes the Broker build, package regressions and completion checks. For a focused change, run the affected existing tests first and let the integrator run the full check once. Do not add another verification wrapper.
+`check-gates` checks wiring; `check:broker` executes the Broker build, package regressions and Pi editor checks. For a focused change, run the affected existing tests first and let the integrator run the full check once. Do not add another verification wrapper.
 
 ## Verification ownership
 
@@ -43,7 +43,7 @@ Start at the [Broker verification Skill](https://github.com/yoyooyooo/pi-context
 
 The old default dual-host controller, CLI-consumption fixtures and UI/PTY/model wrappers are retired. Do not restore `source.command`, old locators, `readOnly` or export fallback to make a test run. The controlled `ctl views` stub is only a management boundary; it cannot stand in for SDK consumption.
 
-Code tests, controlled HTTP, independent installation, actual Pi, live Notion, model behavior and native UI each need their own result. A package check does not launch Pi. Native-terminal acceptance is not established by RPC or a passing completion test. OMP/Tern remain deferred, with no current Tern acceptance claim.
+Code tests, controlled HTTP, independent installation, actual Pi, live Notion, model behavior and native UI each need their own result. A package check does not launch Pi. Native-terminal acceptance is not established by RPC or a passing completion test. OMP/Tern adaptation remains deferred; neither has a current runtime or release path.
 
 ## Independent package check
 
@@ -60,15 +60,15 @@ Read the actual commands, result and HTTP log as well as the exit code. These re
 
 ## Bundling CLI and Skills
 
-`build:broker` and `bun scripts/pack.mjs --target broker --out-dir /absolute/output` build only Broker. The selected CLI package supplies its complete CLI/SDK runtime and bundled Skills/resources; users should not need a central Skill installation. Validate builtin discovery, full main text and every referenced file from the independent package.
+`bun run build:broker` uses `scripts/build-broker.mjs`. `bun scripts/pack.mjs --out-dir /absolute/output` produces the Broker archive. The selected CLI package supplies its complete CLI/SDK runtime and bundled Skills/resources; users should not need a central Skill installation. Validate builtin discovery, full main text and every referenced file from the independent package.
 
-Full `bun run build` and the default pack can still build the Tern companion when that product is explicitly in scope. Tern keeps its self-contained query runtime, dependency notices and bilingual guides. Follow the [Tern development guide](https://github.com/yoyooyooo/pi-context-broker/blob/next/packages/tern-context-broker/README.md#local-development) when that deferred work resumes. The independent surface scripts are not a prerequisite for current Broker delivery.
+`bun run build` uses the same Broker build. Packaging has one output; `--target` is not supported. The package includes its runtime dependencies, complete bundled Skills and license notices.
 
 Build a new private generation when the selected CLI/SDK or Skill files change during development. A global CLI upgrade cannot replace the bytes already bundled in Broker. A daily installation update is a separate delivery step: preserve its configured identity and inspect the effective new process before claiming a daily switch.
 
 ## Development rules
 
-- Keep discovery and identity in Broker; host adapters own their public protocol, editor and submission behavior. `CONTEXT_BROKER_HOST` cannot change the protocol of an already running host.
+- Keep discovery and identity in Broker. The Pi adapter owns the native editor, public host protocol and submission behavior; do not add alternate host or configuration fallback routes.
 - Validate at config, SDK, filesystem and network boundaries. Preserve scope, complete metadata, enabled state, owner/File identity and cancellation across those boundaries.
 - Do not hard-code local absolute paths, credentials or private endpoints.
 - Keep the [English](README.md) and [Chinese](README.zh-CN.md) entrypoints consistent. Detailed Broker configuration belongs in the bilingual [package reference](./packages/context-broker/docs/reference.md).
@@ -83,8 +83,7 @@ During 0.x, minor releases may change configuration, commands or host integratio
 Patch releases are intended to preserve those public contracts. Security fixes may
 narrow unsafe behavior; describe the affected behavior and upgrade steps in the
 changelog and current guides. There is no fixed deprecation grace period or
-commitment to maintain every previous minor. The optional `*` host peers avoid
-forcing another host installation; compatibility still needs actual host evidence.
+commitment to maintain every previous minor. The declared Pi peer version identifies the supported host baseline; compatibility with another version still needs actual host evidence.
 
 Keep public setup in README and current package references, implementation and
 verification constraints in the existing repository guides, and run status in the
@@ -105,5 +104,3 @@ bun run release patch
 ```
 
 The planning command reads remote tags and registry versions but does not run the checks or create a tag. After separate release authorization, the release command starts from clean, current origin/main and runs its declared check before committing or tagging. Use `node --test scripts/release.test.mjs scripts/skill-consumption-contract.test.mjs` to test this mechanism in owned fixtures without publication. Failed unpublished tags remain immutable and require a higher new version; already published versions can resume verification and metadata repair only when their bytes match.
-
-Tern distribution, when explicitly resumed, uses its own package version and extracted self-contained archive. Do not claim a Tern release from current Broker-only packaging.

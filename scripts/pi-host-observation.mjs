@@ -18,23 +18,40 @@ const inside = (root, path) => { const local = relative(root, path); return loca
 /** The verifier explicitly owns this foreground service window. An ordinary
  * supervised service is restored through its same retained CLI in close(). */
 export async function startObservedConsumer({ entry, environment, libraries, directory, httpPreload,
-  supervised = false, node = process.execPath }) {
+  supervised = false, node = process.execPath, settleTimeoutMs = 600000 }) {
   assert.ok(isAbsolute(entry) && isAbsolute(directory) && isAbsolute(httpPreload));
   assert.equal(await realpath(entry), entry); assert.equal(await realpath(directory), directory);
   assert.ok(Array.isArray(libraries) && (!supervised || libraries.length > 0));
-  const execute = promisify(execFile), commandEnvironment = { ...environment };
+  assert.ok(Number.isSafeInteger(settleTimeoutMs) && settleTimeoutMs > 0 && settleTimeoutMs <= 2147483647);
+  const execute = promisify(execFile), commandEnvironment = { ...environment }, commands = [];
   const command = async (args, timeout = 30000) => {
-    let stdout;
-    try { const pending = execute(node, [entry, 'service', ...args], {
-      env: commandEnvironment, timeout, maxBuffer: 1024 * 1024, encoding: 'utf8',
-    }); pending.child.stdin.end(); ({ stdout } = await pending); }
+    const started = performance.now(), observed = { operation: args[0],
+      ...(args[0] === 'sync' ? { library: args[2] } : {}),
+      started_at: new Date().toISOString(), timeout_ms: timeout };
+    let child;
+    try {
+      const pending = execute(node, [entry, 'service', ...args], {
+        env: commandEnvironment, timeout, maxBuffer: 1024 * 1024, encoding: 'utf8',
+      });
+      child = pending.child; observed.pid = child.pid; child.stdin.end();
+      const { stdout } = await pending, report = JSON.parse(stdout);
+      assert.equal(report.ok, true, 'The public service command must succeed');
+      observed.status = 'completed'; observed.exit_code = child.exitCode;
+      return report;
+    }
     catch (error) {
       let report; try { report = JSON.parse(error.stdout); } catch {}
-      throw Object.assign(new Error(report?.error?.code ?? 'CONSUMER_COMMAND_FAILED'), { code: report?.error?.code });
+      const code = report?.error?.code ?? 'CONSUMER_COMMAND_FAILED';
+      Object.assign(observed, { status: 'failed', code,
+        exit_code: Number.isInteger(error.code) ? error.code : child?.exitCode ?? null,
+        signal: error.signal ?? child?.signalCode ?? null, killed: error.killed === true });
+      throw Object.assign(new Error(code), { code, command: observed });
+    } finally {
+      observed.finished_at = new Date().toISOString(); observed.duration_ms = performance.now() - started;
+      // Successful status polling is not a growing command log. Retain every
+      // actual operation and unexpected status failure, without stdout or env.
+      if (args[0] !== 'status' || observed.status === 'failed' && observed.code !== 'SERVICE_UNAVAILABLE') commands.push(observed);
     }
-    const report = JSON.parse(stdout);
-    assert.equal(report.ok, true, 'The public service command must succeed');
-    return report;
   };
   const status = async () => {
     try { return await command(['status']); }
@@ -49,14 +66,14 @@ export async function startObservedConsumer({ entry, environment, libraries, dir
     assert.equal(current.active, 0, 'Active service work must settle before the observed window');
   } else assert.equal(before, null, 'A private verifier cannot replace an existing service');
   const receipt = { version: 1, entry, entry_sha256: hash(await readFile(entry)), node: await realpath(node),
-    before, supervised, libraries, started_at: new Date().toISOString() };
+    before, supervised, libraries, settle_timeout_ms: settleTimeoutMs, commands, started_at: new Date().toISOString() };
   let child, closePromise, replaced = false, closing;
   const close = () => closing ??= (async () => {
     let failure;
     try {
       if (child) {
         receipt.final = await status();
-        const deadline = performance.now() + 600000;
+        const deadline = performance.now() + settleTimeoutMs;
         while (receipt.final?.active > 0 && performance.now() < deadline) {
           await delay(100); receipt.final = await status();
         }
@@ -114,9 +131,9 @@ export async function startObservedConsumer({ entry, environment, libraries, dir
       if (current) { assert.equal(current.pid, child.pid);
         if (!supervised && libraries.length === 0) assert.deepEqual(current.configuration.libraries, [], 'An author oracle service must not acquire Default libraries');
         receipt.initial = current;
-        return { receipt, status, close, sync: library => command(['sync', '--library', library], 600000),
+        return { receipt, status, close, sync: library => command(['sync', '--library', library], settleTimeoutMs),
           async idle() {
-            const until = performance.now() + 600000;
+            const until = performance.now() + settleTimeoutMs;
             while (performance.now() < until) {
               const current = await status();
               assert.equal(current?.pid, child.pid, 'The observed service owner changed');

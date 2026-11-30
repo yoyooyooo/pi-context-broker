@@ -37,9 +37,9 @@ test("installed Pi " + manifest.version + " retains queued receipts across real 
   const ctx: ExtensionContext = { cwd, mode: "tui", sessionManager: manager, signal: new AbortController().signal,
     ui: { notify: message => notices.push(message) } };
   const api: ExtensionAPI = { on(name, handler) { handlers.set(name, [...handlers.get(name) ?? [], handler as unknown as Listener]); }, registerCommand() {} };
-  const adapter: HostCapabilities = { paths: { host: "pi" }, metadataDiscovery: "deferred", submission: { mode: "transform", receipt: "handoff" },
+  const adapter: HostCapabilities = { paths: { host: "pi" }, metadataDiscovery: "deferred",
     handledInput: { action: "handled" }, continuedInput: { action: "continue" }, transformInput: (text, images) => ({ action: "transform", text, images }),
-    registerCatalog: async () => false, installEditor: async () => {}, reload: async () => {}, updatedRead: input => ({ input }),
+    registerCatalog: async () => false, installEditor: async () => {}, reload: async () => {},
     buildPrompt: async () => { throw new Error("No native expansion in receipt replay"); } };
   await installHostSkills(api, { config, librarySelection: owner,
     getRecords: async () => ({ records: [], failures: [] }), loadRecord: async () => { throw new Error("No content read in receipt replay"); },

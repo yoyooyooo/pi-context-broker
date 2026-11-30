@@ -58,7 +58,7 @@ export async function createActivationFeedback(api: ExtensionAPI, repaint: () =>
   const states = new Map<string, ReadState>(), live = new Map<string, LiveRead>();
   let Text: HostTextConstructor | undefined;
   if (api.registerEntryRenderer || api.registerMessageRenderer) {
-    try { Text = await hostTextComponent(api); } catch { /* Optional UI cannot prevent a user turn. */ }
+    try { Text = await hostTextComponent(); } catch { /* Optional UI cannot prevent a user turn. */ }
   }
   // Display delivery is best effort. It must never turn a successful acquisition
   // or an ordinary source warning into a failed user submission.

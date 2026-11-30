@@ -1,13 +1,9 @@
 import { expect, test } from "bun:test";
+import "./fixtures/pi-text";
 import { stripVTControlCharacters } from "node:util";
 import { ACTIVATION_MESSAGE, createActivationFeedback } from "../src/activation-feedback";
 import type { AgentMessage, ExtensionAPI, ExtensionContext, ExtensionWidgetComponent, SessionEntry, SkillRecord } from "../src/types";
 
-class Text {
-  constructor(readonly text: string, _x: number, _y: number, readonly background?: (text: string) => string) {}
-  render() { return this.text.split("\n").map(line => this.background?.(line) ?? line); }
-  invalidate() {}
-}
 const record: SkillRecord = { name: "reframe", description: "Reframe the task", path: "/selected/SKILL.md", source: "notion", sourceId: "notion", token: "reframe", body: "Selected instructions", versionId: "v1", snapshotId: "snapshot-1" };
 const source = { type: "notion" as const, id: "notion", preparation: { maxNodes: 8, maxDepth: 4, maxInstructionBytes: 8192, maxContextBytes: 131072 } };
 type Message = Parameters<NonNullable<ExtensionAPI["sendMessage"]>>[0];
@@ -18,8 +14,8 @@ async function fixture(presentation: "entry" | "message" = "entry") {
   const widgets: unknown[] = [], backgrounds: string[] = [];
   const theme = { fg: (_color: string, value: string) => value, bg(color: string, value: string) { backgrounds.push(color); return value; } };
   let renderer: Renderer | undefined, entryRenderer: EntryRenderer | undefined, session = "session-one", branch: SessionEntry[] = [];
-  const api: ExtensionAPI & { pi: { Text: typeof Text } } = {
-    pi: { Text }, on() {},
+  const api: ExtensionAPI = {
+    on() {},
     registerMessageRenderer(type, value) { expect(type).toBe(ACTIVATION_MESSAGE); renderer = value; },
     registerEntryRenderer(type, value) { expect(type).toBe(ACTIVATION_MESSAGE); entryRenderer = value; },
     sendMessage(message, options) { expect(options).toEqual({ triggerTurn: false }); messages.push(message); },
@@ -155,7 +151,7 @@ test("inspection reports read, and missing optional UI never rejects preparation
   const f = await fixture();
   f.feedback.begin(record, f.ctx, "inspect", source)?.({ value: record });
   expect(f.render()).toContain(" · read");
-  const api: ExtensionAPI = { pi: { Text }, on() {}, registerEntryRenderer() { throw new Error("renderer unavailable"); }, appendEntry() { throw new Error("session UI unavailable"); } };
+  const api: ExtensionAPI = { on() {}, registerEntryRenderer() { throw new Error("renderer unavailable"); }, appendEntry() { throw new Error("session UI unavailable"); } };
   const feedback = await createActivationFeedback(api, () => { throw new Error("render unavailable"); }, "entry");
   const ctx: ExtensionContext = { hasUI: true, ui: { setWidget() { throw new Error("widget unavailable"); } } };
   expect(() => feedback.begin(record, ctx, "use", source)?.({ value: record })).not.toThrow();

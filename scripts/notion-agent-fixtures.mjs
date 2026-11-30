@@ -137,8 +137,8 @@ async function persist(bindings, path) {
 }
 
 async function request(context, path, { method = 'GET', body, fixtureMutation = false } = {}) {
-  assert.ok(/^v1\/(?:pages|blocks|data_sources)\//u.test(path) || path === 'v1/pages' || /^v1\/views(?:\/|\?|$)/u.test(path));
-  const isQuery = method === 'POST' && (/^v1\/data_sources\/[a-f0-9-]+\/query$/iu.test(path) || /^v1\/views\/[a-f0-9-]+\/queries$/iu.test(path));
+  assert.ok(/^v1\/(?:pages|blocks|data_sources)\//u.test(path) || path === 'v1/pages');
+  const isQuery = method === 'POST' && /^v1\/data_sources\/[a-f0-9-]+\/query$/iu.test(path);
   assert.ok(method === 'GET' || isQuery || fixtureMutation, 'The independent reader cannot perform product writes');
   const configRoot = process.env.NTN_SKILLS_CONFIG_HOME ?? join(process.env.XDG_CONFIG_HOME ?? join(homedir(), '.config'), 'ntn-skills');
   const token = process.env.NOTION_API_TOKEN ?? (await json(join(configRoot, 'config.json'))).token;
@@ -528,77 +528,6 @@ async function captureReadback(bindings, alias, { version, key = alias, state = 
     externalRepair: false };
   bindings.private.readbacks[key] ??= { object: alias, state: expected === 'absent' ? 'absent' : 'present', ...(expected === 'absent' ? {} : { version: label }) }; return sealReadback(context, key, result);
 }
-
-async function listViews(context) {
-  const output = []; let cursor;
-  do {
-    const query = new URLSearchParams({ database_id: context.library.skills.database_id, page_size: '100', ...(cursor ? { start_cursor: cursor } : {}) });
-    const value = await request(context, 'v1/views?' + query);
-    assert.ok(Array.isArray(value.results), 'View inventory must be complete');
-    output.push(...value.results);
-    assert.ok(!value.has_more || typeof value.next_cursor === 'string' && value.next_cursor !== cursor);
-    cursor = value.has_more ? value.next_cursor : undefined;
-  } while (cursor);
-  return output;
-}
-
-/** A complete owned filtered View is different from a failed or partial source observation. */
-export async function prepareAgentFilteredView(bindings) {
-  const context = bindings.private.fixture; await assertOwnership(context);
-  const endConsumerAction = beginConsumerAction(context);
-  try {
-  assert.equal(context.viewId, undefined, 'A fixture may own only one View');
-  const before = await listViews(context);
-  assert.ok(before.length > 0, 'Do not create a test View in a database without an existing user View');
-  const selected = Object.values(context.objects).find(object => !object.external && object.pageId && object.placement !== 'global' && object.placement !== 'project');
-  const filter = { property: context.library.skills.property_ids['Skill ID'], rich_text: { equals: selected?.skillId ?? 'agent-workflow-empty-' + context.runId } };
-  const name = 'Agent workflow ' + context.runId + ' ' + context.ownership.token.slice(0, 8);
-  context.view = { name, filter, originalViewIds: before.map(view => view.id), expectedPageIds: selected ? [selected.pageId] : [] };
-  await persist(bindings);
-  const created = await request(context, 'v1/views', { method: 'POST', fixtureMutation: true, body: {
-    database_id: context.library.skills.database_id, data_source_id: context.library.skills.data_source_id,
-    name, type: 'table', filter, position: { type: 'end' },
-  } });
-  assert.ok(pageId(created.id)); context.viewId = created.id; context.view.id = created.id;
-  await persist(bindings);
-  const actual = await request(context, 'v1/views/' + created.id), after = await listViews(context);
-  assert.equal(actual.parent?.database_id?.replaceAll('-', ''), context.library.skills.database_id.replaceAll('-', ''));
-  assert.equal(actual.name, name);
-  assert.deepEqual(after.filter(view => context.view.originalViewIds.includes(view.id)).map(view => view.id), context.view.originalViewIds, 'Creating the owned View changed existing view order');
-  const listed = await cli(context, ['list', '--library', context.libraryId, '--view', created.id, '--refresh', '--limit', '500', '--json'], 'verify-filtered-view');
-  assert.equal(listed.value.has_more, false, 'This bounded filtered fixture must be complete');
-  assert.equal(listed.value.coverage?.exhaustive, true); assert.deepEqual(listed.value.coverage?.failed_sources, []);
-  assert.deepEqual(listed.value.records.map(record => record.locator.page_id).sort(), context.view.expectedPageIds.slice().sort(), 'The owned filtered View has unexpected members');
-  context.view.receipt = await capture(context, join(context.root, 'readbacks', 'filtered-view-created.json'), { before, created, actual, after, filter, selection: listed.value, command: listed.artifact, at: clock() });
-  await persist(bindings);
-  return { id: created.id, status: 'passed', artifact: context.view.receipt };
-  } finally { await endConsumerAction(); }
-}
-
-async function cleanupFilteredView(context) {
-  if (!context.view || context.view.cleaned) return null;
-  const before = await listViews(context);
-  if (!context.viewId) {
-    const matches = before.filter(view => view.name === context.view.name);
-    assert.ok(matches.length <= 1, 'Uncertain View creation produced ambiguous ownership');
-    if (!matches.length) return { action: 'view-creation-had-no-effect', status: 'passed' };
-    context.viewId = matches[0].id;
-  }
-  assert.ok(!context.view.originalViewIds.includes(context.viewId), 'Never delete a pre-existing View');
-  const actual = await request(context, 'v1/views/' + context.viewId);
-  assert.equal(actual.name, context.view.name); assert.equal(actual.parent?.database_id?.replaceAll('-', ''), context.library.skills.database_id.replaceAll('-', ''));
-  // Independent fixtures may finish between preparation and teardown. Protect the inventory present at this deletion.
-  const otherViewIds = before.filter(view => view.id !== context.viewId).map(view => view.id);
-  const removed = await request(context, 'v1/views/' + context.viewId, { method: 'DELETE', fixtureMutation: true });
-  assert.equal(removed.id, context.viewId);
-  const after = await listViews(context);
-  assert.equal(after.some(view => view.id === context.viewId), false, 'The owned View is still present');
-  assert.deepEqual(after.map(view => view.id), otherViewIds, 'View cleanup changed another View or its order');
-  context.view.cleaned = true;
-  const receipt = await capture(context, join(context.root, 'readbacks', 'filtered-view-cleaned.json'), { before, actual, removed, after, at: clock() });
-  return { action: 'owned-filtered-view-delete', status: 'passed', artifact: receipt };
-}
-
 
 async function prepareSourceDeclaration(context, object, owned) {
   const declaration = structuredClone(object.source.declaration);
@@ -1303,7 +1232,6 @@ export async function cleanupAgentFixtures(bindings, { subjectExited, trash = '/
     const checkpoint = await capture(context, join(context.root, 'cleanup-bindings-' + randomUUID() + '.json'), bindings);
     bindingsArtifacts.push(checkpoint); return checkpoint;
   };
-  const viewCleanup = await cleanupFilteredView(context); if (viewCleanup) results.push(viewCleanup);
   for (const fault of [...(context.faults ?? [])].reverse()) {
     if (await exists(fault.target)) {
       if (await exists(fault.source)) {

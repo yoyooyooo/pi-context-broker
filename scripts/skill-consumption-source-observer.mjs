@@ -1,6 +1,6 @@
 import { readFile } from 'node:fs/promises';
 import { createHash } from 'node:crypto';
-import { safeRequestMetrics } from './notion-default-context.mjs';
+import { safeRequestMetrics } from './notion-request-metrics.mjs';
 import { directoryInventoryPlan, reviewedDirectoryInventoryStartup, reviewedDirectoryInventoryProgram, captureDirectoryInventorySpawn } from './notion-agent-inventory-evidence.mjs';
 
 /** Passive public diagnostics in the owned Pi process. No process, stream or SDK

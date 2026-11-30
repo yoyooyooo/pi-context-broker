@@ -15,7 +15,7 @@ import { providerTransportExtensionSource, readProviderTransport, providerApplic
 import { sourceObserverPreloadSource, readSourceObservation, sourceOwnerExpression } from './skill-consumption-source-observer.mjs';
 import { observeGraphSdk } from './notion-skill-graph-model-evidence.mjs';
 import { observeOwnedArtifactReads } from './notion-sdk-observers.mjs';
-import { safeRequestMetrics } from './notion-default-context.mjs';
+import { safeRequestMetrics } from './notion-request-metrics.mjs';
 import { reviewedPiToolRuntimeProfile } from './notion-agent-tool-lineage.mjs';
 import { createOwnedGraphProject, retainGeneratedPlan } from './notion-skill-graph-project.mjs';
 import { verifyPreparationEvidence, verifyConsumptionEffects } from './skill-preparation-evidence.mjs';
@@ -45,7 +45,7 @@ async function installedFileHashes(state) {
   return hashes;
 }
 
-export async function observeCandidateConsumer(config, { environment, evidence, defaultEntry }) {
+export async function observeCandidateConsumer(config, { environment, evidence, defaultEntry, settleTimeoutMs }) {
   const directory = await realpath(await mkdir(join(evidence, 'consumer'), { recursive: true }) ?? join(evidence, 'consumer'));
   const entry = await realpath(config.consumerService?.entry ?? defaultEntry);
   const preload = join(directory, 'http.cjs');
@@ -54,7 +54,7 @@ export async function observeCandidateConsumer(config, { environment, evidence, 
   const service = await startObservedConsumer({ entry, environment,
     libraries: [...new Set([config.library, config.additionalLibrary].filter(Boolean))], directory,
     httpPreload: preload, node: config.consumerService?.node ?? process.execPath,
-    supervised: config.consumerService?.supervised === true });
+    supervised: config.consumerService?.supervised === true, settleTimeoutMs });
   return { ...service, directory, async close() { const receipt = await service.close();
     return { ...receipt, http: await observedRows(directory) }; } };
 }
@@ -66,10 +66,14 @@ export async function finishCandidateConsumer(service, { hostDirectories, source
   const events = sourceObservations.flatMap(source => source.events);
   const hostPids = new Set(events.filter(row => row.phase === 'source_observer_start').map(row => row.pid));
   const sourcePids = new Set(events.filter(row => row.phase === 'child-started' && row.kind === 'cli').map(row => row.childPid));
-  const sourceObservation = { complete: true, errors: [], events };
+  // A failed initial service sync may precede the first Pi process. Its closed
+  // service ledger still has real costs, but there is no host SDK observation.
+  assert.ok(sourceObservations.length > 0 || hostDirectories.length === 0,
+    'A started host must retain its actual SDK observation');
+  const sourceObservation = sourceObservations.length ? { complete: true, errors: [], events } : undefined;
   const partition = classifyDailyHttp(observed, sourcePids, hostPids, { sourceObservation, ...(receipt ? { consumer: receipt } : {}),
     sdkAttemptPolicy: 'recovered-metadata-rate-limit' });
-  return { service: receipt, partition, totalCost: { physical_source_http: partition.source.length,
+  return { service: receipt, host_processes: hostPids.size, partition, totalCost: { physical_source_http: partition.source.length,
     service_http: partition.service.length, background_http: partition.background.length,
     sdk_attributed_http: partition.sdk.length, service_totals: receipt?.final.totals ?? null,
     service_http_accounting: receipt?.final.http_accounting ?? null,
@@ -1435,7 +1439,7 @@ export async function runCandidate(config, { packageClosure, fileIdentity }) {
   const harness = await Promise.all([
     'scripts/verify-pi-daily-installation.mjs', 'scripts/verify-pi-daily-candidate.mjs', 'scripts/skill-consumption-cost.mjs',
     'scripts/skill-consumption-provider.mjs', 'scripts/skill-consumption-source-observer.mjs', 'scripts/notion-skill-graph-model-evidence.mjs',
-    'scripts/notion-sdk-observers.mjs', 'scripts/notion-default-context.mjs', 'scripts/pi-host-observation.mjs', 'scripts/notion-agent-cli-process.mjs',
+    'scripts/notion-sdk-observers.mjs', 'scripts/notion-request-metrics.mjs', 'scripts/pi-host-observation.mjs', 'scripts/notion-agent-cli-process.mjs',
     'packages/context-broker/scripts/context-broker-rpc-harness.mjs', 'packages/context-broker/scripts/context-broker-e2e-fixture.mjs',
   ].map(path => fileIdentity(join(root, path))));
   await mkdir(config.evidenceRoot, { recursive: true, mode: 0o700 });

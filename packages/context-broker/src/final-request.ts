@@ -155,15 +155,15 @@ function sourceTool(message: AgentMessage): boolean {
   if (message.role !== "toolResult") return false;
   if (isObject(message.details) && ("contextBrokerRead" in message.details || "contextBrokerPreparation" in message.details
     || "contextBrokerResource" in message.details || "effects" in message.details)) return true;
-  return message.toolName === "notion_use" || message.toolName === "skill_prepare" || message.toolName === "notion_list"
-    || message.toolName === "skill_search" || message.toolName === "notion_ctl" || message.toolName === "skill_graph";
+  return message.toolName === "notion_use" || message.toolName === "notion_list"
+    || message.toolName === "notion_ctl";
 }
 
 const SNAPSHOT_PIN = /^(?:s_|local_)[a-f0-9]{64}$/;
 const HEX_HASH = /^[a-f0-9]{64}$/;
 const snapshotPin = (value: unknown): string | null => typeof value === "string" && SNAPSHOT_PIN.test(value) ? value : null;
 const hexHash = (value: unknown): string | null => typeof value === "string" && HEX_HASH.test(value) ? value : null;
-const METADATA_TOOLS = new Set(["notion_list", "skill_search", "notion_ctl", "skill_graph"]);
+const METADATA_TOOLS = new Set(["notion_list", "notion_ctl"]);
 const operationEffectValues = (message: AgentMessage): unknown[] => {
   const details = isObject(message.details) ? message.details : undefined;
   if (!details) return [];

@@ -1,6 +1,0 @@
-schema = 1
-id = "context-broker"
-name = "Context Broker"
-version = "0.1.0"
-description = "Select local, Notion and bundled Skills in the OMP native draft."
-window = "window.luau"

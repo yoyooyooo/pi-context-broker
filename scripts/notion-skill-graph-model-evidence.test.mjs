@@ -7,7 +7,7 @@ import { channel } from 'node:diagnostics_channel';
 import { mkdtemp, mkdir, readFile, writeFile } from 'node:fs/promises';
 import { graphSourceViews, observeGraphSdk, graphSourceAccounting } from './notion-skill-graph-model-evidence.mjs';
 import { skillIdentity, skillFileRef } from './skill-ref-fixture.mjs';
-import { safeRequestMetrics } from './notion-default-context.mjs';
+import { safeRequestMetrics } from './notion-request-metrics.mjs';
 import { systemTempRoot } from './verification-paths.mjs';
 const hash = value => crypto.createHash('sha256').update(value).digest('hex');
 const canonical = value => value === null || typeof value !== 'object' ? JSON.stringify(value) : Array.isArray(value)

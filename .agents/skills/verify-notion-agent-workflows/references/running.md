@@ -199,7 +199,7 @@ fixture 包含有限 kind、对象/版本/完整文件树、公开业务材料�
 | additionalLibrary | 仅 `library-journey` 使用 `{sourceId, library}`，明确声明唯一第二根；其他场景仍拒绝额外 enabled Notion Source |
 | evidenceRoot | 本轮自有原始结果根 |
 | model / thinkingLevel | magpie/group/worker / high |
-| timeoutMs / catalogTimeoutMs | 可选有界等待预算；每轮默认 30 分钟，目录默认 90 秒，实际值写入计划。公开管理命令自身可等待 10 分钟，每轮须额外容纳检查、读回和模型响应；不能无限重试 |
+| timeoutMs / catalogTimeoutMs | 可选有界等待预算；每轮默认 30 分钟，目录默认 90 秒。`timeoutMs` 同时确定私有消费服务初始 sync、idle 与正常 close 的各次等待上限；实际值写入计划。公开管理命令自身可等待 10 分钟，每轮须额外容纳检查、读回和模型响应；不能无限重试 |
 | retestOf | 可选，关联保留的首次失败原件 |
 
 cwd 来自 bindings.private.fixture.projectRoot；ownership 来自 fixtureRoot/ownership.json，不由调用者随意声明。不要把 token、正确答案、期望工具调用或私有字段塞入 prompt、system prompt、context 文件或模型环境提示。
@@ -207,6 +207,10 @@ cwd 来自 bindings.private.fixture.projectRoot；ownership 来自 fixtureRoot/o
 不同机器可以有不同安装和归档路径，但必须保留同一原始 build 回执及归档字节。CLI 的 verification 索引和 receipt validator 只从已核的源码检出取得；运行结束再次核源码、安装包和回执，不再对安装根执行 Git 命令。该自然成绩证明普通 Pi 与实际装载包的模型行为；本轮使用自有 Store、配置和会话，普通生产 Store、用户服务和三机采用仍须另外实测。
 
 运行器在本轮私有 CLI config 写入 `default_library: config.library`，供普通输入接纳时固定 Library；不能把唯一 Source 当成隐式默认，也不改用户的全局 config。SDK `library` 解析是只读选库观察，按真实请求计数，不算正文读取。
+
+Pi 启动前先由同一配对安装的私有消费服务完成 Default 初备。沿现有计划的 `limits.consumerSettleTimeoutMs` 使用上述 `timeoutMs`，默认 1800000 ms；不新增用户配置字段，也不借用生产 Store 或准备器缓存。每个服务命令保留 started/finished、duration、PID、timeout、exit、killed 与 signal，初备和后台工作全部计入本次成本。
+
+若初备失败且尚未启动 Pi，保留闭合的 daemon HTTP 账本和 `host_processes: 0`，Pi、SDK 调用及模型层仍为未运行；不能为满足 source observer 判据伪造宿主事件。一旦启动实际宿主，就必须保留对应 SDK 观察与 provider 原件。正常 close 的等待与终态独立记录；helper 超时后后台恰好完成，不会把首次失败改为自然旅程通过。
 
 ## 双库自然旅程
 
@@ -285,8 +289,8 @@ pending 的控制端只等到真实目录操作开始就提交自然输入，不
 事件启用自有目标并独立读回；自然输入不提示刚启用、刷新或工具。准备器与被测 Pi
 使用独立状态，控制端的公共 CLI 写入不经过被测会话的工具事件。
 
-fixture 的 `visible` 是自有过滤 View 的唯一成员，`target` 初始 Disabled、Default Context
-关闭；启用后仍不在默认 View。不能仅凭 Default Context=false 声称 View 已排除目标。
+fixture 的 `visible` 是已启用的 Default 记录；`target` 初始 Disabled、Default Context
+关闭，启用后仍为非 Default。用实际服务 V 核对默认目录，不能用 View 查询代替 Default 资格。
 两轮都须由 Agent 自主选择带 refresh:true 的点名查询。第一轮必须有完整目录查询的空结果；
 这只证明当前可用目录未命中，不证明远端页面不存在。
 第二轮的 `metadata-lookup.afterTurn` 从前一轮分析原件核对同一会话、进程和原始分支，

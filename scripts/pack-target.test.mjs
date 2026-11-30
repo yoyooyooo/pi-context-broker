@@ -121,24 +121,16 @@ async function dispatch(args) {
   return { result, calls: calls.trim().split('\n').filter(Boolean) };
 }
 
-test('broker package target never dispatches the Tern archive', async () => {
-  const { result, calls } = await dispatch(['--target', 'broker']);
+test('package dispatch builds only the current Pi product', async () => {
+  const { result, calls } = await dispatch([]);
   assert.equal(result.status, 0, result.stderr);
-  assert.equal(calls[0], 'bun|scripts/build-tern.mjs|--target|broker');
+  assert.equal(calls[0], 'bun|scripts/build-broker.mjs');
   assert.ok(calls[1].startsWith('npm|pack|--ignore-scripts|--json|--pack-destination|'));
   assert.equal(calls.length, 2);
 });
 
-test('default package target retains both product formats', async () => {
-  const { result, calls } = await dispatch([]);
-  assert.equal(result.status, 0, result.stderr);
-  assert.equal(calls[0], 'bun|scripts/build-tern.mjs|--target|all');
-  assert.ok(calls[2].startsWith('tar|-czf|'));
-  assert.equal(calls.length, 3);
-});
-
 test('broker dry-run stays broker-only and uses npm dry-run', async () => {
-  const { result, calls } = await dispatch(['--target', 'broker', '--dry-run']);
+  const { result, calls } = await dispatch(['--dry-run']);
   assert.equal(result.status, 0, result.stderr);
   assert.equal(calls.length, 2);
   assert.equal(calls[1], 'npm|pack|--ignore-scripts|--json|--dry-run');

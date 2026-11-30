@@ -139,7 +139,7 @@ export function validateConsumptionGates(config = consumptionGateConfiguration()
       check(!/^    strategy:/mu.test(text), 'GATE_PUBLISH_MATRIX', 'Publishing remains a single job.');
       const candidate = step('Record the checked candidate'), presence = step('Reconcile npm presence'),
         publish = step('Publish the checked archive'), registry = step('Verify registry, cold install, and provenance');
-      check(text.includes('environment: npm-publish') && text.includes('run: bun scripts/pack.mjs --target broker')
+      check(text.includes('environment: npm-publish') && text.includes('run: bun scripts/pack.mjs')
         && text.includes('group: npm-publish-pi-context-broker') && text.includes('cancel-in-progress: false')
         && installed.includes('--archive "$TARBALL" --report "$RUNNER_TEMP/broker-release/installed.json"')
         && candidate.includes('scripts/release-evidence.mjs candidate') && unconditional(candidate)

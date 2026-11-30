@@ -2,7 +2,7 @@ import { signalHost, spawnHost } from "./context-broker-e2e-fixture.mjs";
 import { createInterface } from "node:readline";
 
 // Native host RPC uses newline-delimited JSON. readline has no 64 KiB frame limit.
-export async function startRpc({ host = "omp", ordinary = false, args = [], cwd, env = process.env, timeoutMs = 120_000, waitForState = true }) {
+export async function startRpc({ host = "pi", ordinary = false, args = [], cwd, env = process.env, timeoutMs = 120_000, waitForState = true }) {
   if (!Number.isSafeInteger(timeoutMs) || timeoutMs <= 0 || timeoutMs > 2_147_483_647) throw new Error("RPC timeoutMs must be a positive timer duration");
   if (typeof waitForState !== "boolean") throw new Error("waitForState must be a boolean");
   const secretValues = Object.entries(env)
@@ -124,11 +124,6 @@ export async function startRpc({ host = "omp", ordinary = false, args = [], cwd,
           const acknowledged = await command("prompt", { message });
           const handled = acknowledged?.agentInvoked === false || acknowledged?.disposition === "handled";
           const handledFrame = { type: "prompt_result", agentInvoked: false, status: "completed", sessionSettled: true };
-          if (host === "omp") {
-            const frame = handled ? handledFrame : (await nextFrame(firstFrame, "prompt_result")).frame;
-            assertCompleted(frame);
-            return frame;
-          }
           let cursor = firstFrame;
           let settled = handled ? { frame: handledFrame, index: firstFrame - 1 } : await nextFrame(cursor, "agent_settled");
           for (;;) {

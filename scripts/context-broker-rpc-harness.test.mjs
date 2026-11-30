@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { mkdtemp, writeFile, chmod, rm } from 'node:fs/promises';
+import { access, mkdtemp, writeFile, chmod } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { delimiter, join } from 'node:path';
+import { join } from 'node:path';
 import { startRpc } from '../packages/context-broker/scripts/context-broker-rpc-harness.mjs';
 import { isolatedEnv, runCommand } from '../packages/context-broker/scripts/context-broker-e2e-fixture.mjs';
 
@@ -63,8 +63,7 @@ lines.on('line', line => {
       start();
     }
     if (mode !== 'missing-end') end(mode === 'final-error' ? 'error' : 'stop');
-    if (mode === 'omp') send({ type: 'prompt_result', status: 'completed', marker: 'omp-result' });
-    else if (mode !== 'end-only') settled(mode === 'aborted');
+    if (mode !== 'end-only') settled(mode === 'aborted');
     if (mode === 'fast-before-ack') reply(command, { disposition: 'started' });
     return;
   }
@@ -118,21 +117,19 @@ lines.on('line', line => {
 lines.on('close', () => process.exit(0));
 `;
 
-async function fixture(t, mode, { host, timeoutMs = 2_000 } = {}) {
+async function fixture(t, mode, { timeoutMs = 2_000 } = {}) {
   const root = await mkdtemp(join(tmpdir(), 'broker-rpc-settle-'));
-  const executable = join(root, host ?? 'pi-fixture');
+  const executable = join(root, 'pi-fixture');
   await writeFile(executable, fixtureSource);
   await chmod(executable, 0o700);
   let rpc;
-  t.after(async () => { await rpc?.stop().catch(() => {}); await rm(root, { recursive: true, force: true }); });
-  // OMP's literal public host name selects its different completion protocol.
-  // Only this synthetic test executable is on PATH; real-run launch is untouched.
-  const previousPath = process.env.PATH;
-  try {
-    if (host) process.env.PATH = root + delimiter + previousPath;
-    rpc = await startRpc({ host: host ?? executable, cwd: root, timeoutMs,
-      env: { ...process.env, RPC_FIXTURE_MODE: mode } });
-  } finally { process.env.PATH = previousPath; }
+  t.after(async () => {
+    await rpc?.stop().catch(() => {});
+    if (await access('/usr/bin/trash').then(() => true, () => false))
+      await runCommand('/usr/bin/trash', [root], { cwd: root, env: process.env, timeoutMs: 10000 });
+  });
+  rpc = await startRpc({ host: executable, cwd: root, timeoutMs,
+    env: { ...process.env, RPC_FIXTURE_MODE: mode } });
   return rpc;
 }
 
@@ -215,12 +212,4 @@ test('automatic continuations and get_state share the original total prompt dead
   await assert.rejects(rpc.prompt('business request'), /prompt completion timed out after 180ms/);
   assert.ok(rpc.frames.filter(frame => frame.type === 'agent_settled').length >= 2);
   assert.ok(rpc.frames.filter(frame => frame.type === 'agent_settled').length < 7);
-});
-
-test('OMP keeps its native prompt_result completion contract', async t => {
-  const rpc = await fixture(t, 'omp', { host: 'omp' });
-  assert.deepEqual(await rpc.prompt('business request'),
-    { type: 'prompt_result', status: 'completed', marker: 'omp-result' });
-  assert.equal((await rpc.command('checkpoint')).queries, 0);
-  assert.equal(rpc.frames.some(frame => frame.type === 'agent_settled'), false);
 });

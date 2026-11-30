@@ -8,11 +8,11 @@ import { stripVTControlCharacters } from "node:util";
 import { installHostSkills, type HostSkills, type HostSkillOptions } from "../src/host-skills";
 import { SourceError, sourceFailureMessage } from "../src/notion-source";
 import { ACTIVATION_MESSAGE, createActivationFeedback } from "../src/activation-feedback";
+import "./fixtures/pi-text";
 import { createLibrarySelection } from "../src/library-selection";
 import { CONTENT_SEARCH_TIMEOUT_MS } from "../src/content-search";
 import { buildCliGuidance, buildInjectedContextMessage, installSkillGuidance } from "../src/index";
 import { createPiHostAdapter, fixtureCatalog } from "./fixtures/pi-host";
-import { createOmpHostAdapter } from "../src/omp-host-adapter";
 import type { HostCapabilities } from "../src/host-adapter";
 import { deduplicateSourceReads, deferredSourceEntries, sourceDeliveryReceipt, sourceBodyLoaded, sourceMessageText, sessionSourceBindings, withSessionSourceReceipts } from "../src/session-source-snapshot";
 import { adoptInstalledEntry, verifyInstalledFile } from "../src/installed-entry";
@@ -34,7 +34,7 @@ function preparationDetails(result: { details?: unknown }): Record<string, unkno
   if (!preparation || typeof preparation !== "object" || Array.isArray(preparation)) throw new Error("Expected preparation proof");
   return Object.fromEntries(Object.entries(preparation));
 }
-async function fixture(withShortRefs = false, withDirectoryAlias = false, hostKind: "pi" | "omp" = "pi", identityScope = scope, withBodyCard = false,
+async function fixture(withShortRefs = false, withDirectoryAlias = false, hostKind: "pi" = "pi", identityScope = scope, withBodyCard = false,
   owner = { libraryId: "1031b73d-3a2f-589c-9bdb-ebb50a7eb063", sourceId: "controlled" }) {
   const owned = await mkdtemp(join(tmpdir(), "broker-host-prepare-"));
   const directory = withDirectoryAlias ? join(owned, "alias") : owned;
@@ -94,9 +94,9 @@ async function fixture(withShortRefs = false, withDirectoryAlias = false, hostKi
   const sources: Array<{ id: string; type: "notion"; library?: string }> = [{ id: owner.sourceId, type: "notion" }];
   const events = new Map<string, Array<(event: never, ctx: ExtensionContext) => unknown>>();
   let search: NativeSkillSearchDefinition | undefined, tool: NativeSkillPrepareDefinition | undefined, graphTool: NativeSkillGraphDefinition | undefined;
-  const api: ExtensionAPI = { ...(hostKind === "omp" ? { pi: {} } : {}), on(name, listener) { events.set(name, [...events.get(name) ?? [], listener]); },
+  const api: ExtensionAPI = { on(name, listener) { events.set(name, [...events.get(name) ?? [], listener]); },
     appendEntry(customType, data) { session.entries.push({ type: "custom", customType, data }); },
-    registerTool(value) { if (value.name === "skill_search" || value.name === "notion_list") search = value; if (value.name === "skill_prepare" || value.name === "notion_use") tool = value; if (value.name === "skill_graph" || value.name === "notion_ctl") graphTool = value; } };
+    registerTool(value) { if (value.name === "notion_list") search = value; if (value.name === "notion_use") tool = value; if (value.name === "notion_ctl") graphTool = value; } };
   function graph(purpose: PreparationPurpose): PreparedHostGraph {
     const validatedAt = Date.now();
     const selected = (purpose === "use" ? [root!, required!] : [root!]).map(record => ({ ...record,
@@ -131,7 +131,7 @@ async function fixture(withShortRefs = false, withDirectoryAlias = false, hostKi
       ...(withShortRefs ? { sessionGraph: () => ({ kind: "controlled-selected-graph", scope: identityScope }) } : {}),
       needsPreflightPrompt: text => text.includes("$root"),
       preflightPrompt: async (text, ctx, signal) => { if (text.includes("$root")) await host.prepareMany([root!], ctx, signal); },
-    }, adapter ?? (hostKind === "omp" ? createOmpHostAdapter(api) : createPiHostAdapter(api)));
+    }, adapter ?? createPiHostAdapter(api));
     if (startSession) await emit("session_start", {}, ctx);
     if (!search || !tool) throw new Error("Expected native graph tools");
     return { search, tool, graphTool, host };
@@ -560,11 +560,6 @@ test("deferred dollar receipts survive context hooks without exposing proof fiel
   expect(f.resourceReads).toEqual([]);
 });
 
-class PreparationText {
-  constructor(readonly text: string) {}
-  render() { return this.text.split("\n"); }
-  invalidate() {}
-}
 type PreparationEntryRenderer = Parameters<NonNullable<ExtensionAPI["registerEntryRenderer"]>>[1];
 const preparationTheme = { fg: (_color: string, value: string) => value };
 
@@ -572,7 +567,7 @@ test("Pi preparation uses a transcript entry and fences cancelled or revoked fee
   const f = await fixture();
   const messages: unknown[] = [], entries: SessionEntry[] = [];
   let renderer: PreparationEntryRenderer | undefined, widgets = 0;
-  const api: ExtensionAPI = { pi: { Text: PreparationText }, on() {},
+  const api: ExtensionAPI = { on() {},
     registerEntryRenderer(type, value) { expect(type).toBe(ACTIVATION_MESSAGE); renderer = value; },
     sendMessage(message) { messages.push(message); }, appendEntry(customType, data) { entries.push({ type: "custom", customType, data }); } };
   const feedback = await createActivationFeedback(api, () => {}, "entry");
@@ -608,7 +603,6 @@ test(`Pi dollar context keeps its ${accepted ? "loaded" : "ready"} transcript en
   const f = await fixture(true), entered = Promise.withResolvers<void>(), release = Promise.withResolvers<void>();
   const operation = new AbortController();
   let renderer: PreparationEntryRenderer | undefined, widgets = 0, messages = 0, confirmations = 0;
-  f.api.pi = { Text: PreparationText };
   f.api.registerEntryRenderer = (type, value) => { expect(type).toBe(ACTIVATION_MESSAGE); renderer = value; };
   f.api.sendMessage = () => { messages++; };
   f.ctx.hasUI = true; f.ctx.mode = "tui"; f.ctx.signal = operation.signal;
@@ -962,20 +956,20 @@ test("session replacement settles a pending Pi input without touching the revoke
 });
 
 test("repeated native prepare bodies deduplicate only the provider projection and keep following receipt offsets valid", async () => {
-  const f = await fixture(), { tool } = await f.install();
+  const f = await fixture();
+  const { tool } = await f.install(async (purpose, _signal, _policy, requested) => requested?.some(record => record.id === f.member.id)
+    ? [f.graph(purpose), oneRecordGraph(f, f.member, purpose)] : [f.graph(purpose)]);
   const used = await tool.execute("first", { ref: f.root.ref }, undefined, undefined, f.ctx);
-  const first = { role: "toolResult", toolName: "notion_use", toolCallId: "first", content: used.content, details: used.details, isError: false };
-  const text = JSON.stringify({ records: [{ content: f.root.body }, { content: f.member.body }] });
-  const second = { role: "toolResult", toolName: "skill_prepare", toolCallId: "second", content: [{ type: "text" as const, text }],
-    details: { contextBrokerPreparation: { version: 1, toolCallId: "second", records: [f.root, f.member].map(record =>
-      sourceDeliveryReceipt(record, text, "json", text.indexOf(JSON.stringify(record.body)) + 1)) } }, isError: false };
+  const first: AgentMessage = { role: "toolResult", toolName: "notion_use", toolCallId: "first", content: used.content, details: used.details, isError: false };
+  const next = await tool.execute("second", { ref: [f.root.ref, f.member.ref] }, undefined, undefined, f.ctx);
+  const second: AgentMessage = { role: "toolResult", toolName: "notion_use", toolCallId: "second", content: next.content, details: next.details, isError: false };
   const original = JSON.stringify([first, second]);
   const projected = deduplicateSourceReads([first, second]);
   expect(JSON.stringify(projected).split("Exact root <instructions>.").length - 1).toBe(1);
   expect(sourceBodyLoaded(projected, f.root)).toBe(true);
   expect(sourceBodyLoaded(projected, f.member)).toBe(true);
   expect(JSON.stringify([first, second])).toBe(original);
-  expect(second.content[0]!.text).toContain("Exact root");
+  expect(sourceMessageText(second.content)).toContain("Exact root");
 });
 
 async function nativeRead(f: Awaited<ReturnType<typeof fixture>>, reference: string, toolCallId: string, from?: string): Promise<AgentMessage> {
@@ -1365,27 +1359,6 @@ test("registered search to prepare to native read keeps one scope/version and ex
   expect(JSON.stringify(exported.references)).not.toContain("sr:");
   expect(exported.references[1]).toMatchObject({ owner: { identity: { scope, locator: f.root.locator }, snapshot_id: f.root.snapshotId, version_id: f.root.versionId }, file: { file_id: "guide-root" } });
   await expect(graphTool.execute("candidate-export", { refs: [candidate] }, undefined, undefined, f.ctx)).rejects.toMatchObject({ code: "SHORT_REF_NOT_PINNED" });
-});
-
-test("OMP keeps its version-one complete preparation output and machine receipt", async () => {
-  const f = await fixture(true, false, "omp"), { tool } = await f.install();
-  const result = await tool.execute("omp-use", { roots: [f.root.ref], purpose: "use" }, undefined, undefined, f.ctx);
-  const output = JSON.parse(sourceMessageText(result.content)), details = preparationDetails(result);
-  expect(output.records.map((record: { id: string }) => record.id)).toEqual([f.root.id, f.required.id]);
-  expect(output.records[0].ref).toBe(f.root.preparationBinding!.ref);
-  expect(output.records[0].scope).toBe(scope);
-  expect(output.records[0].snapshot_id).toBe(f.root.snapshotId);
-  expect(output.records[0].body_sha256).toBe(f.root.preparationBinding!.body_sha256);
-  expect(output.records[0].content).toBe(f.root.body);
-  expect(output.records[0].directory).toEqual(f.root.preparationDirectory);
-  expect(output.records[0].materialization).toMatchObject({ local_files_ready: false, materialized_paths: ["SKILL.md"], loaded: false });
-  expect(output.graphs[0].graph_lock).toEqual(f.graph("use").lock);
-  expect(details.version).toBe(1);
-  expect(details.projection).toBeUndefined();
-  expect(details.graphs).toEqual(output.graphs);
-  const message: AgentMessage = { role: "toolResult", toolName: "skill_prepare", toolCallId: "omp-use", content: result.content, details: result.details, isError: false };
-  expect(sourceBodyLoaded([message], f.root)).toBe(true);
-  expect(sourceBodyLoaded([message], f.required)).toBe(true);
 });
 
 test("short-ref tool admission cannot turn a saved locator into authority or a different scope", async () => {

@@ -35,7 +35,6 @@ const resourceOutputSchema = {
 export function createPiHostAdapter(api: ExtensionAPI, loadReadFactory: ReadFactoryLoader = loadPiReadFactory, catalog?: PiLocalCatalog): HostCapabilities {
   return {
     paths: { host: "pi" },
-    submission: { mode: "transform", receipt: "input-digest" },
     metadataDiscovery: "deferred",
     independentInputAvailable(ctx) {
       if (!catalog) throw Object.assign(new Error("Pi local catalog bridge is required."), { code: "HOST_LOCAL_CATALOG_UNSUPPORTED" });
@@ -154,7 +153,6 @@ export function createPiHostAdapter(api: ExtensionAPI, loadReadFactory: ReadFact
     async installEditor(ctx, bind) {
       if (ctx.hasUI) await installPiDollarAutocompleteEditor(ctx, bind);
     },
-    updatedRead() { return undefined; },
     async reload(ctx) {
       await ctx?.reload?.();
     },

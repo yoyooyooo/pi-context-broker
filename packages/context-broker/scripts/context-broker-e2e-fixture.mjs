@@ -30,7 +30,6 @@ export function isolatedEnv({ base, agentDir, ...overrides }) {
     NTN_SKILLS_SCHEDULER_ROOT: join(base, "ntn", "scheduler"),
     ...(process.env.BROKER_E2E_PROCESS_LEDGER ? { BROKER_E2E_PROCESS_LEDGER: process.env.BROKER_E2E_PROCESS_LEDGER } : {}),
     PI_CODING_AGENT_DIR: agentDir,
-    OMP_CODING_AGENT_DIR: agentDir,
     ...overrides,
   };
   if (process.env.TMPDIR && !env.TMPDIR) env.TMPDIR = process.env.TMPDIR;

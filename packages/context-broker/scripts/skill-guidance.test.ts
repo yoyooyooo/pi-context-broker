@@ -5,7 +5,7 @@ import { currentNotionFixture } from "./fixtures/current-notion-source";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 const runtime = await currentNotionFixture();
-const packageRoot = join(runtime.root, "src/builtin-skills");
+const packageRoot = join(runtime.root, "dist/builtin-skills");
 const packageEntry = join(packageRoot, "ntn-skills-maintain/SKILL.md");
 const syncEntry = join(packageRoot, "ntn-skills-sync/SKILL.md");
 const privatePackageBody = "# Packaged maintenance body must not be preloaded.\n";
@@ -23,7 +23,7 @@ const { createLibrarySelection, createLibraryCommand } = await import(pathToFile
 import { createPiHostAdapter } from "./fixtures/pi-host";
 import type { AgentMessage, ConfigFile, ContextResult, ExtensionAPI, ExtensionContext, NativeSkillGraphDefinition, SessionEntry, SkillRecord } from "../src/types";
 
-const full = ["read", "skill_search", "skill_prepare", "skill_graph", "bash"];
+const full = ["read", "notion_list", "notion_use", "notion_ctl", "bash"];
 const config: ConfigFile = { sources: [
   { id: "alpha", type: "notion", library: "00000000-0000-4000-8000-000000000101" },
   { id: "beta", type: "notion", library: "00000000-0000-4000-8000-000000000102" },
@@ -83,11 +83,10 @@ test("explicit Skill use keeps selection separate from read-only execution limit
   expect(native).toContain("Use/follow even read-only: notion_use(ref) applies with Requires");
   expect(native).toContain("Inspection never activates");
   expect(native).toContain("Loading authorizes no commands/writes/delegation");
-  for (const tools of [undefined, full, ["read", "skill_search", "bash"]]) {
+  for (const tools of [full, ["read", "bash"], ["read", "notion_list"]]) {
     const guidance = text(tools);
-    expect(guidance).toContain("read-only");
-    expect(guidance).toContain("scripts or writes");
-    expect(guidance).toContain("without adoption");
+    expect(guidance).toContain("Inspection never activates");
+    expect(guidance).toContain("Loading authorizes no commands/writes/delegation");
     expect(guidance).not.toContain("For inspection or explanation, use native read");
   }
   const unavailable = text(["read", "notion_list"]);
@@ -133,8 +132,8 @@ test("an existing conversation replaces old guidance before a named availability
   expect(await h.project("context_with_system", projected)).toBe(projected);
 });
 
-test("all host branches default maintenance and sync to the paired package independently of the write source", () => {
-  for (const tools of [undefined, full, ["read", "notion_list", "notion_use", "bash"], ["read", "notion_list", "notion_use"], ["read", "skill_search"]]) {
+test("current read capabilities route maintenance and sync to the paired package independently of the write source", () => {
+  for (const tools of [full, ["read", "notion_list", "notion_use", "bash"], ["read", "notion_list", "notion_use"], ["read"]]) {
     const routed = text(tools);
     expect(routed).toContain("Default product maintenance/sync");
     for (const entry of [packageEntry, syncEntry]) expect(routed).toContain(`read(${JSON.stringify(entry)})`);
@@ -164,15 +163,17 @@ test("explicit Notion workflow adoption advertises only an available closure-loa
   expect(cli).toContain("match the selected record identity");
   expect(cli).toContain("same ref + Requires");
   expect(cli).not.toContain("notion_use(ref)");
-  expect(text(full)).toContain("To apply: skill_prepare purpose use");
-  const generic = text(["read", "skill_search", "bash"]);
+  expect(text(full)).toContain("To apply: notion_use(ref)");
+  const generic = text(["read", "bash"]);
   expect(generic).toContain("To apply: CLI use EXACT_REF");
-  expect(generic).toContain("<use-args>");
-  expect(generic).toContain("<list-args>");
-  expect(text(["read", "skill_search"])).toContain("Inspect only; adoption unavailable");
+  expect(generic).toContain("use REF --json");
+  expect(generic).toContain("list --query TEXT --json");
+  expect(generic).not.toContain("<use-args>");
+  expect(generic).not.toContain("<list-args>");
+  expect(text(["read"])).toContain("Inspect only; adoption unavailable");
 });
 
-test("workflow guidance preserves native capability limits and the explicit no-source bootstrap route", () => {
+test("workflow guidance preserves current capability limits and package-only help without a source", () => {
   expect(text(["notion_list", "notion_use", "bash"])).toContain("Explicit Notion workflow: CLI read");
   expect(text(["read", "notion_use", "bash"])).toContain("CLI list there if needed");
   expect(text(["read", "notion_use"])).toContain("discovery unavailable");
@@ -185,13 +186,15 @@ test("workflow guidance preserves native capability limits and the explicit no-s
     expect(routed).not.toContain(packageEntry);
     expect(routed).not.toContain(syncEntry);
   }
-  for (const tools of [undefined, ["bash"]]) {
+  for (const tools of [["read"], ["bash"]]) {
     const bootstrap = String(buildCliGuidance({ sources: [] }, tools).content);
-    expect(bootstrap).toContain("bootstrap");
-    expect(bootstrap).toContain("offline");
-    expect(bootstrap).toContain("skills get ntn-skills-maintain");
-    expect(bootstrap).toContain("skills get ntn-skills-sync");
+    expect(bootstrap).toContain("Default product maintenance/sync");
+    expect(bootstrap).toContain("Paired package; no Notion copy needed");
+    for (const name of ["ntn-skills-maintain", "ntn-skills-sync"])
+      expect(bootstrap).toContain(tools.includes("read") ? JSON.stringify(join(packageRoot, name, "SKILL.md"))
+        : JSON.stringify([...hostCliScope().command, "skills", "get", name]));
     expect(bootstrap).not.toContain("ntn-skills-maintain's exact ref");
+    expect(bootstrap).not.toContain("Unavailable native operations can use this source's CLI");
   }
 });
 
@@ -255,44 +258,53 @@ test("source-ID routing follows lazy discovery, activation and missing shell wit
 
 test("native consumption keeps exact references and operation intent without machine commands", () => {
   const guidance = text(full);
-  for (const ref of ["sr:C", "sr:S", "sr:R", "skill://"]) expect(guidance).toContain(ref);
-  for (const token of ["purpose inspect", "purpose use", "Required", "Members", "cli_source", '"alpha"', '"beta"']) expect(guidance).toContain(token);
+  for (const token of ["read(path) inspects", "notion_use(ref) applies with Requires", "Members: candidates", "cli_source", '"alpha"', '"beta"']) expect(guidance).toContain(token);
+  expect(guidance).toContain("Keep owner/snapshot; never edit sr: handles");
+  expect(guidance).toContain("paths: same snapshot");
+  expect(guidance).toContain("Notion page URLs: exact owners");
   for (const token of ["<cli", "<list-args>", "<read-args>", "/configured", "/must-not-appear", "doctor"]) expect(guidance).not.toContain(token);
-  expect(guidance).toContain("does not authorize executing");
-  expect(guidance).toContain("for ordinary follow-up questions, without rereading it or probing packages");
-  expect(guidance).toContain("Still perform discovery, read, inspect or use operations explicitly requested by the current user through an available, authorized route.");
-  expect(guidance).toContain("An existing preparation does not replace a skill_prepare operation explicitly requested by the current user.");
-  expect(guidance).not.toContain("An already supplied host preparation satisfies that step.");
-  expect(guidance).toContain("do not assume a global ntn-skills command");
+  expect(guidance).toContain("Loading authorizes no commands/writes/delegation");
+  expect(guidance).toContain("Reuse complete content");
+  expect(guidance).toContain("Use/follow even read-only");
+  expect(guidance).toContain("Inspection never activates");
+  expect(guidance).toContain("Use returned command/scope, never a global CLI");
+  for (const retired of ["skill_search", "skill_prepare", "skill_graph"]) expect(guidance).not.toContain(retired);
 });
 
 test("fallback follows missing operations and never advertises disabled tools or shell", () => {
   const shell = text(["bash"]);
   expect(shell).toContain("ntn-skills.mjs");
-  expect(shell).toContain("<list-args>"); expect(shell).toContain("<read-args>");
+  for (const operation of ["list --query TEXT --json", "read REF --json", "use REF --json"]) expect(shell).toContain(operation);
   expect(shell).toContain("00000000-0000-4000-8000-000000000102"); expect(shell).not.toContain("cli_source");
-  expect(shell).not.toContain("Use read with"); expect(shell).not.toContain("Use skill_prepare");
-  const noSearch = text(["read", "skill_prepare", "bash"]);
-  expect(noSearch).toContain("<list-args>"); expect(noSearch).not.toContain("<read-args>");
-  const noRead = text(["skill_search", "skill_prepare", "bash"]);
-  expect(noRead).toContain("<read-args>"); expect(noRead).not.toContain("<list-args>");
-  const searchOnly = text(["skill_search", "bash"]);
-  expect(searchOnly).toContain("<list-args>"); expect(searchOnly).toContain("<read-args>");
-  expect(searchOnly).toContain("CLI commands cannot resolve session sr: handles");
-  expect(searchOnly).toContain("matching its exact record identity rather than guessing a name");
-  const noShell = text(["read", "skill_graph"]);
+  expect(shell).not.toContain("read(path) inspects"); expect(shell).not.toContain("notion_use(ref)");
+  const noSearch = text(["read", "notion_use", "bash"]);
+  expect(noSearch).toContain("list --query TEXT --json"); expect(noSearch).not.toContain("read REF --json");
+  expect(noSearch).not.toContain("use REF --json");
+  const noRead = text(["notion_list", "notion_use", "bash"]);
+  expect(noRead).toContain("read REF --json"); expect(noRead).not.toContain("list --query TEXT --json");
+  expect(noRead).not.toContain("use REF --json");
+  const searchOnly = text(["notion_list", "bash"]);
+  for (const operation of ["list --query TEXT --json", "read REF --json", "use REF --json"]) expect(searchOnly).toContain(operation);
+  expect(searchOnly).toContain("Session sr: handles belong to this Pi session");
+  expect(searchOnly).toContain("match the selected record identity in this source's CLI list");
+  const noShell = text(["read", "notion_ctl"]);
   expect(noShell).not.toContain("/configured"); expect(noShell).not.toContain("cli_source");
-  expect(noShell).not.toContain("Use skill_search"); expect(noShell).toContain("No metadata discovery route");
+  expect(noShell).not.toContain("notion_list:"); expect(noShell).toContain("discovery unavailable");
+  expect(noShell).toContain("Inspect only; adoption unavailable");
+  expect(noShell).not.toContain("Unavailable native operations can use this source's CLI");
   const none = text([]);
-  expect(none).toContain("No Skill body/resource read route"); expect(none).not.toContain("<cli");
-  expect(text(["read", "skill_search", "skill_prepare", "bash"])).not.toContain("cli_source");
+  expect(none).toContain("Inspection and resource reading are unavailable"); expect(none).not.toContain("<cli");
+  expect(none).toContain("Packaged help requires read or bash");
+  expect(none).not.toContain("Unavailable native operations can use this source's CLI");
+  expect(text(["skill_search", "skill_prepare", "skill_graph"])).toBe(none);
+  expect(text(["read", "notion_list", "notion_use", "bash"])).not.toContain("cli_source");
 });
 
-function guidanceHarness(host: "pi" | "omp" = "pi", known = true, settings: ConfigFile = config) {
+function guidanceHarness(known = true, settings: ConfigFile = config) {
   let active = [...full];
   const handlers = new Map<string, (event: never, ctx: ExtensionContext) => unknown>();
   const api: ExtensionAPI = { on(name, listener) { handlers.set(name, listener); }, ...(known ? { getActiveTools: () => [...active] } : {}) };
-  installSkillGuidance(api, settings, { host });
+  installSkillGuidance(api, settings);
   const ctx: ExtensionContext = { cwd: "/unused-guidance-test", hasUI: false };
   async function project(event: "context" | "context_with_system", messages: AgentMessage[]) {
     const result = await handlers.get(event)?.({ messages } as never, ctx) as ContextResult | undefined;
@@ -305,7 +317,7 @@ test("cold and offline Pi guidance exposes both paired package entries without p
   for (const offline of [false, true]) {
     const settings: ConfigFile = { sources: [{ id: "selected", type: "notion", library: "00000000-0000-4000-8000-000000000103",
       discovery: { offline }, activation: { offline } }] };
-    const h = guidanceHarness("pi", true, settings);
+    const h = guidanceHarness(true, settings);
     h.tools(["read", "notion_list", "notion_use", "bash"]);
     const before = await h.handlers.get("before_agent_start")?.({} as never, {}) as { message?: AgentMessage } | undefined;
     expect(before?.message?.customType).toBe("ntn-skills-guidance");
@@ -352,7 +364,7 @@ test("paired package guidance respects the active read capability", async () => 
 
 test("Pi with no enabled Notion source omits new and stale guidance without touching local history", async () => {
   for (const known of [false, true]) for (const sources of [undefined, [], [{ id: "n", type: "notion" as const, enabled: false }], [{ id: "fs", type: "filesystem" as const, roots: [] }]]) {
-    const h = guidanceHarness("pi", known, { sources });
+    const h = guidanceHarness(known, { sources });
     h.tools(["read", "notion_list", "notion_use", "existing_mcp_tool"]);
     const system = { role: "system", content: "Native local Skill directory" };
     const user = { role: "user", content: "Literal <ntn-skills-guidance> is user content" };
@@ -360,7 +372,7 @@ test("Pi with no enabled Notion source omits new and stale guidance without touc
     const stale = { role: "custom", ...buildCliGuidance(config) };
     const history = [system, user, stale, local], original = JSON.stringify(history);
     expect(await h.handlers.get("before_agent_start")?.({} as never, {})).toBeUndefined();
-    for (const event of known ? ["context", "context_with_system"] as const : ["context"] as const) {
+    for (const event of ["context", "context_with_system"] as const) {
       const result = await h.project(event, history);
       expect(result).toEqual([system, user, local]);
       expect(result[0]).toBe(system); expect(result[1]).toBe(user); expect(result[2]).toBe(local);
@@ -372,7 +384,7 @@ test("Pi with no enabled Notion source omits new and stale guidance without touc
 test("Pi guidance follows reloaded source availability without restoring stale disabled context", async () => {
   let history: AgentMessage[] = [{ role: "user", content: "Keep the native local Skill" }];
   for (const enabled of [false, true, false]) {
-    const h = guidanceHarness("pi", true, { sources: [{ id: "notion", type: "notion", enabled }] });
+    const h = guidanceHarness(true, { sources: [{ id: "notion", type: "notion", enabled }] });
     h.tools(enabled ? ["read", "notion_list", "notion_use"] : ["read", "existing_mcp_tool"]);
     history = await h.project("context_with_system", history);
     expect(history.filter(message => message.customType === "ntn-skills-guidance")).toHaveLength(enabled ? 1 : 0);
@@ -426,25 +438,34 @@ test("Notion source flags are scoped to native installations without rewriting s
   expect(JSON.stringify(history)).toBe(original);
   expect(await h.project("context_with_system", projected)).toBe(projected);
   h.tools(full);
-  const legacy = await h.project("context_with_system", projected);
-  expect(guidanceText(legacy)).not.toContain("Native-loader/editor flags");
-  expect(legacy[0]).toBe(system);
-  expect(legacy).toContain(source);
+  const managed = await h.project("context_with_system", projected);
+  expect(guidanceText(managed)).toContain("notion_ctl working_set");
+  expect(guidanceText(managed)).toContain("Editor flags grant no permissions");
+  expect(managed[0]).toBe(system);
+  expect(managed).toContain(source);
   expect(JSON.stringify(history)).toBe(original);
 });
 
-test("unknown Pi capability and OMP keep legacy command guidance", async () => {
-  for (const h of [guidanceHarness("pi", false), guidanceHarness("omp", true)]) {
-    const old = { role: "custom", customType: "ntn-skills-guidance", content: "Earlier legacy config guidance" };
+test("unknown and empty Pi capabilities remove stale guidance without inventing tools", async () => {
+  expect(text()).toBe(text([]));
+  for (const known of [false, true]) {
+    const h = guidanceHarness(known);
+    h.tools([]);
+    const old = { role: "custom", customType: "ntn-skills-guidance", content: "Earlier command guidance" };
     const history = [{ role: "user", content: "task" }, old, { ...old }];
-    const projected = await h.project("context", history);
-    expect(projected.slice(0, history.length)).toEqual(history);
-    expect(projected.filter(message => message.customType === "ntn-skills-guidance")).toHaveLength(3);
-    expect(String(projected.at(-1)?.content)).toBe(text());
-    expect(await h.project("context", projected)).toBe(projected);
-    const clean = await h.project("context", [{ role: "user", content: "task" }]);
-    expect(guidanceText(clean)).toBe(text());
-    expect(h.handlers.has("context_with_system")).toBe(false);
+    const original = JSON.stringify(history);
+    expect(h.handlers.has("context_with_system")).toBe(true);
+    for (const event of ["context", "context_with_system"] as const) {
+      const projected = await h.project(event, history);
+      expect(projected[0]).toBe(history[0]);
+      expect(projected.filter(message => message.customType === "ntn-skills-guidance")).toHaveLength(1);
+      expect(guidanceText(projected)).toBe(text([]));
+      expect(guidanceText(projected)).toContain("Inspection and resource reading are unavailable");
+      for (const unavailable of ["skill_search", "skill_prepare", "skill_graph", "notion_use(ref)", "<cli", "cli_source", "ntn-skills.mjs"])
+        expect(guidanceText(projected)).not.toContain(unavailable);
+      expect(await h.project(event, projected)).toBe(projected);
+    }
+    expect(JSON.stringify(history)).toBe(original);
   }
 });
 

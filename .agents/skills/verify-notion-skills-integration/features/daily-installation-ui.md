@@ -311,6 +311,6 @@ T22 的本地充分负例在 daily 普通 Pi 中证明目标由原生全局发�
 
 ## 界面范围
 
-原生终端候选、Tab、光标、焦点和菜单操作必须实际驱动并观察。Pi 的 `$` 专项沿 [候选地图](dollar-completion-selection.md) 运行实 Editor 回放与当前 `scripts/pi-dollar-pty.mjs`，分别记录首次菜单、服务完成后下一独立输入的接纳、原生 `/skill:` 补全、Esc、高亮身份、排队输入、网络故障及实际正文交付。受控 PTY 与每机普通安装读回各自留证，不能互相代替。旧 CLI fixture PTY 与旧 OMP/Tern daily UI 驱动已删除；OMP/Tern 产品代码保留但延期，不把一个宿主的结果替代另一个。
+原生终端候选、Tab、光标、焦点和菜单操作必须实际驱动并观察。Pi 的 `$` 专项沿 [候选地图](dollar-completion-selection.md) 运行实 Editor 回放与当前 `scripts/pi-dollar-pty.mjs`，分别记录首次菜单、服务完成后下一独立输入的接纳、原生 `/skill:` 补全、Esc、高亮身份、排队输入、网络故障及实际正文交付。受控 PTY 与每机普通安装读回各自留证，不能互相代替。旧 CLI fixture PTY、OMP adapter、Tern companion 和对应 daily UI 驱动已删除；OMP/Tern 新适配延期，不把 Pi 结果外推为其他宿主支持。
 
 清理仅限本轮自有进程与绝对scratch路径，经系统Trash。不要复制用户凭据、重置用户会话或以全局重装绕过身份问题。结果分别记录源码、安装、SDK/HTTP、Pi、真实Notion、模型和UI。

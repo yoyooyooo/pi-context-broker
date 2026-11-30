@@ -14,6 +14,8 @@ import { resolveHost } from '../packages/context-broker/scripts/context-broker-e
 import { readSourceObservation, sourceObserverPreloadSource, sourceOwnerExpression } from './skill-consumption-source-observer.mjs';
 import { aggregateDailyDeliveries, classifyDailyHttp, classifyDailyNotionRequest, dailyObserverPreloadSource, observedDailyHostProcess, validateDailyDoctor, validateDailyDoctorCli, validateDailyFind, validateDailyLibraryRequests, validateDailySdkOperations, verifyDailyCliShim, verifyDailyPackageSource } from './verify-pi-daily-installation.mjs';
 import { workflowHostLoader } from './notion-agent-workflow-runtime.mjs';
+import { startObservedConsumer } from './pi-host-observation.mjs';
+import { finishCandidateConsumer } from './verify-pi-daily-candidate.mjs';
 
 test('daily aggregate requires an explicit new delivery and both machine receipts before any source or Pi operation', async () => {
   for (const config of [{}, { delivery: { id: 'old-label', startedAt: new Date().toISOString() } },
@@ -555,6 +557,70 @@ function serviceHttpFixture() {
   ];
   return { consumer, observed, sourceObservation: sdkObservation() };
 }
+
+test('failure before the first Pi process retains the complete independent service cost', async () => {
+  const f = serviceHttpFixture();
+  f.observed.find(row => row.event === 'http_end').response_bytes = 37;
+  const service = { close: async () => ({ ...f.consumer, http: f.observed }) };
+  const result = await finishCandidateConsumer(service, { hostDirectories: [], sourceObservations: [] });
+  assert.equal(result.host_processes, 0);
+  assert.equal(result.totalCost.physical_source_http, 1);
+  assert.equal(result.totalCost.background_http, 1);
+  assert.equal(result.totalCost.sdk_attributed_http, 0);
+  assert.equal(result.totalCost.request_body_bytes, 2);
+  assert.equal(result.totalCost.response_body_bytes, 37);
+  assert.equal(result.partition.serviceWindowComplete, true);
+  await assert.rejects(finishCandidateConsumer(service, { hostDirectories: [],
+    sourceObservations: [{ complete: true, errors: [], events: [] }] }), /assertion|falsy/iu);
+  f.observed = f.observed.filter(row => row.event !== 'process_exit');
+  await assert.rejects(finishCandidateConsumer(service, { hostDirectories: [], sourceObservations: [] }));
+});
+
+test('observed consumer retains an actual sync timeout and public failure while closing its own service', async t => {
+  const directory = await realpath(await mkdtemp(join(tmpdir(), 'daily-consumer-command-')));
+  const entry = join(directory, 'service-fixture.cjs'), preload = join(directory, 'empty-preload.cjs');
+  await writeFile(preload, '');
+  // This local protocol fixture exercises process deadlines and cleanup only.
+  // It makes no network calls and cannot stand in for a consumer integration.
+  await writeFile(entry, String.raw`
+const fs = require('node:fs'), path = require('node:path');
+const file = path.join(__dirname, 'state.json');
+const reply = value => console.log(JSON.stringify(value));
+const read = () => { try { return JSON.parse(fs.readFileSync(file, 'utf8')); } catch { return null; } };
+const state = read(), action = process.argv[3];
+if (action === 'status') {
+  if (state?.running) reply({ ok: true, ...state });
+  else { reply({ ok: false, error: { code: 'SERVICE_UNAVAILABLE' } }); process.exitCode = 1; }
+} else if (action === 'run') {
+  const current = { running: true, pid: process.pid, active: 0, run_id: 'fixture', configuration: { libraries: [] } };
+  fs.writeFileSync(file, JSON.stringify(current));
+  const timer = setInterval(() => {}, 1000);
+  process.on('SIGTERM', () => { fs.writeFileSync(file, JSON.stringify({ ...current, running: false })); clearInterval(timer); });
+} else if (action === 'sync') {
+  if (process.argv[5] === 'rejected') { reply({ ok: false, error: { code: 'FIXTURE_SYNC_REJECTED' } }); process.exitCode = 17; }
+  else setTimeout(() => reply({ ok: true }), 10000);
+} else if (action === 'stop') { process.kill(state.pid, 'SIGTERM'); reply({ ok: true }); }
+else throw new Error('Unexpected fixture operation');
+`);
+  const consumer = await startObservedConsumer({ entry, directory, httpPreload: preload,
+    environment: { PATH: process.env.PATH }, libraries: [], settleTimeoutMs: 1000 });
+  t.after(() => consumer.close());
+  await assert.rejects(consumer.sync('rejected'), error => {
+    assert.equal(error.code, 'FIXTURE_SYNC_REJECTED'); assert.equal(error.command.exit_code, 17);
+    assert.equal(error.command.killed, false); assert.equal(error.command.signal, null); return true;
+  });
+  await assert.rejects(consumer.sync('slow'), error => {
+    assert.equal(error.code, 'CONSUMER_COMMAND_FAILED'); assert.equal(error.command.timeout_ms, 1000);
+    assert.equal(error.command.killed, true); assert.equal(error.command.signal, 'SIGTERM');
+    assert.ok(error.command.pid > 0 && error.command.duration_ms >= 1000); return true;
+  });
+  const receipt = await consumer.close();
+  assert.equal(receipt.settle_timeout_ms, 1000); assert.deepEqual(receipt.close, { code: 0, signal: null });
+  assert.deepEqual(receipt.commands.map(row => [row.operation, row.status]), [['sync', 'failed'], ['sync', 'failed'], ['stop', 'completed']]);
+  assert.ok(receipt.commands.every(row => row.started_at && row.finished_at));
+  assert.equal(JSON.parse(await readFile(join(directory, 'consumer-window.json'), 'utf8')).commands[1].killed, true);
+  if (process.platform === 'darwin') t.after(() => execFileSync('/usr/bin/trash', [directory], { stdio: 'ignore', timeout: 10000 }));
+});
 
 test('independent service HTTP keeps client attribution and counts shared work once', () => {
   const f = serviceHttpFixture();

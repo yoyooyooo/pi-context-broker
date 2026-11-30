@@ -1,4 +1,4 @@
-import { nativeFileRef, nativeSkillId, withNativeSnapshot } from "../src/native-reference";
+import { nativeFileRef, nativeSkillId } from "../src/native-reference";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { mkdtemp, mkdir, readFile, realpath, rename, symlink, writeFile } from "node:fs/promises";
@@ -54,10 +54,10 @@ const rawPathRef = (id: string, path: string) => nativeFileRef(id, "invalid-mark
   const listeners = new Map<string, Listener[]>();
   const api: ExtensionAPI = { on(name, handler) { listeners.set(name, [...(listeners.get(name) ?? []), handler as unknown as Listener]); } };
   const adapter: HostCapabilities = {
-    paths: {}, submission: { mode: "transform", receipt: "input-digest" },
+    paths: {},
     registerCatalog: async () => true, handledInput: { action: "handled" }, continuedInput: undefined,
     transformInput: text => ({ action: "transform", text }), buildPrompt: async snapshot => snapshot.body!,
-    installEditor: async () => {}, updatedRead: input => ({ input }), reload: async () => {},
+    installEditor: async () => {}, reload: async () => {},
   };
   const ctx: ExtensionContext = { mode: "rpc", cwd: root, sessionManager: { getSessionId: () => "member-read" } };
   let records = [...bodies.keys()];
@@ -73,40 +73,49 @@ const rawPathRef = (id: string, path: string) => nativeFileRef(id, "invalid-mark
   const emit = async (name: string, event: unknown) => {
     let result: unknown;
     for (const listener of listeners.get(name) ?? []) result = await listener(event as never, ctx);
-    return result as { block?: boolean; input?: { path: string; [key: string]: unknown } } | undefined;
+    return result as { block?: boolean } | undefined;
   };
-  const read = (path: string) => emit("tool_call", { toolName: "read", input: { path, limit: 8 } });
+  const read = async (path: string) => {
+    const input = { path, limit: 8 };
+    const event = { toolName: "read", input };
+    const result = await emit("tool_call", event);
+    assert.equal(event.input, input, "Pi read updates the original tool input object");
+    return { result, input };
+  };
   await emit("session_start", {});
   await emit("before_agent_start", { prompt: "Discover routers", systemPrompt: "base" });
   assert.deepEqual(calls, [], "Router discovery must not load any member body or invoke AK");
-  assert.equal((await read(nativeFileRef(second.id!, "references/deep/selected.md")))?.block, true, "Duplicate logical identity without invocation scope fails closed");
-  assert.equal((await read(`skill://${removedId}/SKILL.md`))?.block, true, "Missing UUID never falls back to a native command name");
-  assert.equal((await read("skill:///SKILL.md"))?.block, true);
-  assert.equal((await read(rawPathRef(first.id!, "%2e%2e/outside.md")))?.block, true, "Traversal is rejected before activation");
+  assert.equal((await read(nativeFileRef(second.id!, "references/deep/selected.md"))).result?.block, true, "Duplicate logical identity without invocation scope fails closed");
+  assert.equal((await read(`skill://${removedId}/SKILL.md`)).result?.block, true, "Missing UUID never falls back to a native command name");
+  assert.equal((await read("skill:///SKILL.md")).result?.block, true);
+  assert.equal((await read(rawPathRef(first.id!, "%2e%2e/outside.md"))).result?.block, true, "Traversal is rejected before activation");
   assert.deepEqual(calls, []);
   await emit("input", { source: "rpc", text: "/skill:selected-first" });
   assert.deepEqual(calls.map(item => item.id), [first.id], "Selecting one member does not load its linked members");
   const result = await read(nativeFileRef(second.id!, "references/deep/selected.md"));
-  assert.equal(result?.input?.path, join(root, "snapshots/selected", second.id!, "references/deep/selected.md"));
-  assert.equal(result?.input?.limit, 8);
-  const nativeBytes = await readFile(result!.input!.path, "utf8");
+  assert.equal(result.result, undefined, "Pi continues the native read without an alternate input return protocol");
+  assert.equal(result.input.path, join(root, "snapshots/selected", second.id!, "references/deep/selected.md"));
+  assert.equal(result.input.limit, 8);
+  const nativeBytes = await readFile(result.input.path, "utf8");
   assert.equal(nativeBytes, resource);
   assert.equal(hash(nativeBytes), hash(resource), "Native read receives the exact selected member bytes");
   assert.deepEqual(calls.map(item => item.sourceId), ["selected", "selected"]);
   const snapshot = "s_" + hash(bodies.get(second)!);
-  assert.equal((await read(nativeFileRef(second.id!, "references/deep/selected.md", String(snapshot))))?.input?.path.endsWith("selected.md"), true);
-  assert.equal((await read(nativeFileRef(second.id!, "references/deep/selected.md", "s_" + "f".repeat(64))))?.block, true);
-  assert.equal((await read(rawPathRef(second.id!, "references/deep/selected.md:2-4")))?.block, true, "Line controls belong to native read arguments, not the canonical URI");
+  const fixed = await read(nativeFileRef(second.id!, "references/deep/selected.md", String(snapshot)));
+  assert.equal(fixed.result, undefined);
+  assert.equal(fixed.input.path, result.input.path);
+  assert.equal((await read(nativeFileRef(second.id!, "references/deep/selected.md", "s_" + "f".repeat(64)))).result?.block, true);
+  assert.equal((await read(rawPathRef(second.id!, "references/deep/selected.md:2-4"))).result?.block, true, "Line controls belong to native read arguments, not the canonical URI");
   for (const target of ["../outside.md", "%2e%2e/outside.md", "%2Fetc/passwd", "/etc/passwd", "C%3A/windows", "references/%ZZ", "references/%00bad", "references%5c..%5coutside.md", "references%3Fbad", "escape.md", "missing.md"]) {
-    assert.equal((await read(rawPathRef(first.id!, target)))?.block, true, target);
+    assert.equal((await read(rawPathRef(first.id!, target))).result?.block, true, target);
   }
-  assert.equal((await read(`skill://${removedId}/SKILL.md`))?.block, true, "UUID-shaped host name cannot substitute for a missing record in the current scope");
+  assert.equal((await read(`skill://${removedId}/SKILL.md`)).result?.block, true, "UUID-shaped host name cannot substitute for a missing record in the current scope");
   await rename(join(root, "snapshots/selected", second.id!, "references/deep/selected.md"), join(root, "removed-selected.md"));
-  assert.equal((await read(nativeFileRef(second.id!, "references/deep/selected.md")))?.block, true, "Removed resource cannot fall back to native filesystem read");
+  assert.equal((await read(nativeFileRef(second.id!, "references/deep/selected.md"))).result?.block, true, "Removed resource cannot fall back to native filesystem read");
   records = records.filter(item => item !== second);
   await host.refresh();
   await emit("input", { source: "rpc", text: "/skill:selected-first" });
-  assert.equal((await read(nativeFileRef(second.id!, "SKILL.md")))?.block, true, "Removed member cannot fall back to same-name record from another source");
+  assert.equal((await read(nativeFileRef(second.id!, "SKILL.md"))).result?.block, true, "Removed member cannot fall back to same-name record from another source");
   assert.ok(calls.every(item => item.sourceId === "selected"));
   console.log("Native member read contracts passed; owned fixture retained at " + root);
 }

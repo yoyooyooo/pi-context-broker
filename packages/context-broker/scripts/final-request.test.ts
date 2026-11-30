@@ -31,7 +31,7 @@ function resourceTool(content: string, fields: Record<string, unknown> = {}): Ag
     details: {
       effects: { version: 1, remote_writes: "none", author_content: "unchanged" },
       contextBrokerResource: {
-        version: 1, toolCallId: "res-1", id: "page-SECRET", scope: "scope-SECRET", snapshot_id: snapshot,
+        version: 2, toolCallId: "res-1", id: "page-SECRET", scope: "scope-SECRET", snapshot_id: snapshot,
         file_id: "file-SECRET", path: "references/SECRET.md", ref: "skill://SECRET",
         bytes: Buffer.byteLength(body), sha256: sha(body), delivered_complete_text: true, loaded: false,
         ...fields,
@@ -81,7 +81,7 @@ test("batch resource files stay inside the source pin cap", () => {
   const files = Array.from({ length: 10 }, (_, index) => ({ index, sha256: sha("file-" + index), delivered_complete_text: index === 0, state: index === 0 ? "source" : "replaced" }));
   const message: AgentMessage = {
     role: "toolResult", toolName: "read", toolCallId: "batch-1", content: "batch",
-    details: { contextBrokerResource: { files, selection: { snapshot_id: snapshot } } },
+    details: { contextBrokerResource: { version: 2, files, selection: { snapshot_id: snapshot } } },
   };
   const collected = finalRequestSources([message]);
   expect(collected.truncated).toBe(true);
@@ -354,13 +354,13 @@ test("working-set management replies continue through the provider gate without 
   const invalid = { version: 1, remote_writes: "none" };
   // Operation ownership, rather than an effect schema/version special case,
   // decides which facts are consumption claims.
-  for (const toolName of ["notion_ctl", "skill_graph", "notion_list", "skill_search"])
+  for (const toolName of ["notion_ctl", "notion_list"])
     for (const effects of [invalid, { arbitrary_management_fact: true }]) {
       const metadata = { ...message, toolName, details: { ...report, effects } };
       expect(assessFinalRequestPayload([metadata], actual)).toBeUndefined();
       expect(finalRequestSources([metadata]).sources).toEqual([]);
     }
-  for (const toolName of ["read", "notion_use", "skill_prepare"])
+  for (const toolName of ["read", "notion_use", "skill_prepare", "skill_graph", "skill_search"])
     expect(assessFinalRequestPayload([{ ...message, toolName, details: { ...report, effects: invalid } }], actual)).toBe("INVALID_EFFECTS");
   for (const details of [
     { ...report, effects: invalid, contextBrokerRead: {} },
@@ -370,6 +370,20 @@ test("working-set management replies continue through the provider gate without 
   ]) expect(assessFinalRequestPayload([{ ...message, details }], actual)).toBe("INVALID_EFFECTS");
 });
 
+
+test("retired tool names do not confer current metadata or source ownership", () => {
+  for (const toolName of ["skill_graph", "skill_search", "skill_prepare"]) {
+    const message: AgentMessage = { role: "toolResult", toolName, toolCallId: "foreign-1", content: "Foreign tool result" };
+    expect(finalRequestSources([message]).sources).toEqual([]);
+    expect(assessFinalRequestPayload([message], payload([]))).toBe("LOST_TOOL_RESULT");
+    expect(assessFinalRequestPayload([message], payload([{ role: "tool", tool_call_id: "foreign-1", content: "Foreign tool result" }]))).toBeUndefined();
+  }
+  for (const toolName of ["notion_ctl", "notion_list"]) {
+    const message: AgentMessage = { role: "toolResult", toolName, toolCallId: "current-1", content: "Current metadata result" };
+    expect(finalRequestSources([message]).sources).toEqual([]);
+    expect(assessFinalRequestPayload([message], payload([]))).toBe("LOST_SOURCE_RESULT");
+  }
+});
 
 test("historical management facts remain protected but cannot become consumption receipts on later ordinary turns", () => {
   // Observed structure from the persisted actual Pi working_set result that

@@ -656,7 +656,7 @@ export async function buildEnvironment(options) {
     await install('cli');
     await step(environment.tools.bun.path, ['run', '--cwd', 'packages/context-broker', 'typecheck'],
       { cwd: join(root, 'source/broker'), env, log: join(root, 'logs/typecheck-broker') });
-    await step(environment.tools.bun.path, ['scripts/build-tern.mjs', '--target', 'broker', '--package-out', join(root, 'broker')],
+    await step(environment.tools.bun.path, ['scripts/build-broker.mjs', '--package-out', join(root, 'broker')],
       { cwd: join(root, 'source/broker'), env: { ...env, NTN_SKILLS_BUILD_ENTRY: join(root, 'cli/dist/ntn-skills.js') }, log: join(root, 'logs/build-broker') });
     await install('broker');
     const { verifyCurrentBuild } = await import(pathToFileURL(join(root, 'source/broker/scripts/verify-next-worktrees.mjs')));
