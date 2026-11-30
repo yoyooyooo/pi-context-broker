@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { execFileSync, spawnSync } from "node:child_process";
-import { cp, mkdir, mkdtemp, readFile, readdir, realpath, rename, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, readdir, realpath, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -103,7 +103,7 @@ export function verifySdkProcessIsolation(result) {
   assert.equal(result.cases.reduce((sum, item) => sum + item.child_starts, 0), result.child_starts,
     "Every observed process check must belong to an installed SDK case");
 }
-export async function verifyPackageClosure({ brokerArchive, ternArchive, brokerManifest, base, downloads = {} }) {
+export async function verifyPackageClosure({ brokerArchive, base, downloads = {} }) {
   base ??= await mkdtemp(join(tmpdir(), "broker-strict-closure-"));
   await mkdir(base, { recursive: true });
   const home = join(base, "home");
@@ -128,39 +128,19 @@ export async function verifyPackageClosure({ brokerArchive, ternArchive, brokerM
   await run(["npm", "--version"], base);
   await run(["npm", "config", "get", "registry"], base);
   const consumer = join(base, "consumer");
-  const staged = join(base, "staged");
-  const tern = ternArchive ? join(base, "tern") : undefined;
-  for (const directory of [consumer, staged, ...(tern ? [tern] : [])]) await mkdir(directory);
-  await run(["tar", "-xzf", resolve(brokerArchive), "-C", staged], base);
-  if (brokerManifest) {
-    // Dependency-only diagnostic: preserve all frozen executable/resource bytes.
-    await cp(resolve(brokerManifest), join(staged, "package/package.json"));
-    await run(["npm", "pack", "--ignore-scripts", "--pack-destination", staged], join(staged, "package"));
-    brokerArchive = join(staged, (await readdir(staged)).find(name => name.endsWith(".tgz")));
-  }
+  await mkdir(consumer);
   await writeFile(join(consumer, "package.json"), JSON.stringify({ name: "strict-broker-consumer", private: true, dependencies: { "pi-context-broker": `file:${resolve(brokerArchive)}` } }, null, 2));
   await run(["npm", "install", "--omit=dev", "--no-audit", "--no-fund"], consumer);
   const installed = join(consumer, "node_modules/pi-context-broker");
-  for (const host of ["@earendil-works/pi-coding-agent", "@oh-my-pi/pi-coding-agent"]) {
-    assert.equal(JSON.parse(await readFile(join(installed, "package.json"), "utf8")).peerDependenciesMeta[host].optional, true);
-    await assert.rejects(readFile(join(consumer, "node_modules", host, "package.json")), { code: "ENOENT" });
-  }
-  const query = tern ? join(tern, "query") : undefined;
-  if (tern) {
-    await run(["tar", "-xzf", resolve(ternArchive), "-C", tern], base);
-    // Reconcile declarations in the owned extraction while retaining its originals.
-    const metadata = JSON.parse(await readFile(join(query, "package.json"), "utf8"));
-    delete metadata.overrides;
-    await cp(join(query, "package.json"), join(query, "package.before-install.json"));
-    await writeFile(join(query, "package.json"), JSON.stringify(metadata, null, 2));
-    for (const name of ["node_modules", "package-lock.json"]) {
-      try { await rename(join(query, name), join(query, name + ".before-install")); }
-      catch (error) { if (error.code !== "ENOENT") throw error; }
-    }
-    await run(["npm", "install", "--omit=dev", "--no-audit", "--no-fund"], query);
-  }
+  const metadata = JSON.parse(await readFile(join(installed, "package.json"), "utf8"));
+  const host = "@earendil-works/pi-coding-agent";
+  assert.deepEqual(metadata.peerDependencies, { [host]: "1.6.0" });
+  assert.deepEqual(metadata.peerDependenciesMeta, { [host]: { optional: true } });
+  assert.deepEqual(metadata.pi, { extensions: ["./src/index.ts"] });
+  assert.equal(metadata.omp, undefined);
+  assert.equal(metadata.bin, undefined);
+  await assert.rejects(readFile(join(consumer, "node_modules", host, "package.json")), { code: "ENOENT" });
   await run(["npm", "ls", "--all", "--omit=dev", "--json"], consumer);
-  if (query) await run(["npm", "ls", "--all", "--omit=dev", "--json"], query);
   async function inventory(root) {
     const files = {};
     async function visit(directory, prefix = "") {
@@ -179,117 +159,94 @@ export async function verifyPackageClosure({ brokerArchive, ternArchive, brokerM
     const npmVersion = JSON.parse(await readFile(join(npmRoot, "package.json"), "utf8")).version;
     assert.equal(npmVersion, "4.0.5");
     const npmFiles = await inventory(npmRoot);
-    if (query) {
-      const ternRoot = join(query, "node_modules", name);
-      const ternVersion = JSON.parse(await readFile(join(ternRoot, "package.json"), "utf8")).version;
-      assert.equal(ternVersion, npmVersion);
-      assert.deepEqual(await inventory(ternRoot), npmFiles, `${name}: official package byte mismatch`);
-    }
     inventories[name] = { version: npmVersion, files: npmFiles };
   }
   await writeFile(join(base, "official-inventory.json"), JSON.stringify(inventories, null, 2) + "\n");
-  if (query) {
-    for (const file of ["ntn-skills.mjs", "ntn-skills-sdk.mjs", "ntn-skills-management.mjs", "ntn-skills-ref.cjs", "ntn-skills-runtime.json"]) {
-      assert.deepEqual(await readFile(join(installed, "dist", file)), await readFile(join(query, file)),
-        `${file}: Broker and Tern must ship the same complete consumption runtime`);
-    }
-  }
   const npmBuiltins = join(installed, "dist/builtin-skills");
-  const ternBuiltins = query ? join(query, "builtin-skills") : undefined;
   const builtinNames = ["ntn-skills", "ntn-skills-maintain", "ntn-skills-sync"];
   assert.deepEqual((await readdir(npmBuiltins)).sort(), builtinNames);
-  if (ternBuiltins) {
-    assert.deepEqual((await readdir(ternBuiltins)).sort(), builtinNames);
-    assert.deepEqual(await inventory(npmBuiltins), await inventory(ternBuiltins), "Broker and Tern must carry identical builtin instructions and resources");
-  }
   for (const name of builtinNames) {
     assert.match(await readFile(join(npmBuiltins, name, "SKILL.md"), "utf8"), /^---\n/);
     assert.ok((await readdir(join(npmBuiltins, name, "references"))).length > 0, `${name}: bundled references are missing`);
   }
-  for (const retired of [join(installed, "src/save-workflow/SKILL.md"), ...(tern ? [join(tern, "builtin.luau"), join(tern, "src/save-workflow/SKILL.md")] : [])]) {
-    await assert.rejects(readFile(retired), { code: "ENOENT" });
-  }
-  for (const [label, entry, builtinRoot] of [
-    ["npm", join(installed, "dist/ntn-skills.mjs"), npmBuiltins],
-    ...(query ? [["tern", join(query, "ntn-skills.mjs"), ternBuiltins]] : []),
+  await assert.rejects(readFile(join(installed, "src/save-workflow/SKILL.md")), { code: "ENOENT" });
+  const entry = join(installed, "dist/ntn-skills.mjs");
+  const cwd = join(base, "npm-cwd");
+  await mkdir(cwd);
+  const cliText = (args, expectedExit = 0) => run([process.execPath, entry, ...args], cwd, expectedExit);
+  const cli = async (args, expectedExit = 0) => JSON.parse(await cliText(args, expectedExit));
+  for (const command of ["list", "read", "use", "files", "export"])
+    assert.equal((await cli(["schema", command])).ok, true);
+  const currentImport = await cli(["schema", "ctl", "library", "import"]);
+  assert.equal(currentImport.ok, true, `Broker: current Skill import schema is unavailable`);
+  assert.deepEqual(currentImport.command, ["ctl", "library", "import"]);
+  for (const [name, kind, type, required] of [
+    ["input", "argument", "string", true],
+    ["library", "flag", "string", true],
+    ["skill-id", "flag", "string", true],
+    ["operation", "flag", "string", false],
+    ["resume", "flag", "boolean", false],
+    ["dry-run", "flag", "boolean", false],
+    ["max-requests", "flag", "integer", false],
+    ["max-bytes", "flag", "integer", false],
+    ["timeout", "flag", "integer", false],
   ]) {
-    const cwd = join(base, label + "-cwd");
-    await mkdir(cwd);
-    const cliText = (args, expectedExit = 0) => run([process.execPath, entry, ...args], cwd, expectedExit);
-    const cli = async (args, expectedExit = 0) => JSON.parse(await cliText(args, expectedExit));
-    for (const command of ["list", "read", "use", "files", "export"])
-      assert.equal((await cli(["schema", command])).ok, true);
-    const currentImport = await cli(["schema", "ctl", "library", "import"]);
-    assert.equal(currentImport.ok, true, `${label}: current Skill import schema is unavailable`);
-    assert.deepEqual(currentImport.command, ["ctl", "library", "import"]);
-    for (const [name, kind, type, required] of [
-      ["input", "argument", "string", true],
-      ["library", "flag", "string", true],
-      ["skill-id", "flag", "string", true],
-      ["operation", "flag", "string", false],
-      ["resume", "flag", "boolean", false],
-      ["dry-run", "flag", "boolean", false],
-      ["max-requests", "flag", "integer", false],
-      ["max-bytes", "flag", "integer", false],
-      ["timeout", "flag", "integer", false],
-    ]) {
-      const parameter = currentImport.schema.parameters.find(parameter => parameter.name === name);
-      assert.deepEqual(parameter && { kind: parameter.kind, type: parameter.type, required: parameter.required },
-        { kind, type, required }, `${label}: current Skill import parameter ${name} has an invalid schema`);
-    }
-    assert.ok(!currentImport.schema.parameters.some(parameter => parameter.name === "entry"), `${label}: retired table-entry selection must not remain available`);
-    // Package reads work with an empty HOME, outside the checkout and without
-    // a global CLI, Notion connection or a separate Skill installation.
-    const homeBefore = (await readdir(home, { recursive: true })).sort();
-    const catalog = await cli(["skills", "list", "--json"]);
-    assert.equal(catalog.ok, true);
-    assert.equal(catalog.source, "builtin");
-    assert.equal(catalog.count, builtinNames.length);
-    assert.deepEqual(catalog.skills.map(skill => skill.id).sort(), builtinNames.map(name => "notion/" + name));
-    assert.deepEqual(catalog.skills.map(skill => skill.name).sort(), builtinNames);
-    assert.ok(catalog.skills.every(skill => !Object.hasOwn(skill, "installation")), `${label}: packaged Skills must not expose an installation lifecycle`);
-    assert.deepEqual(await cli(["skills", "--json"]), catalog);
-    const rootPath = await cli(["skills", "path", "--json"]);
-    assert.equal(rootPath.ok, true);
-    assert.equal(rootPath.path, await realpath(builtinRoot), `${label}: the embedded CLI must locate its own package directory`);
-    for (const name of builtinNames) {
-      const directory = join(builtinRoot, name);
-      const resources = (await readdir(join(directory, "references"), { withFileTypes: true }))
-        .filter(entry => entry.isFile() && entry.name.endsWith(".md"))
-        .map(entry => "references/" + entry.name).sort();
-      assert.ok(resources.length > 0, `${label}/${name}: no readable packaged reference`);
-      assert.equal(await cliText(["skills", "get", name]), await readFile(join(directory, "SKILL.md"), "utf8"), `${label}/${name}: default output must be exact Markdown`);
-      assert.equal(await cliText(["skills", "path", name]), await realpath(directory) + "\n", `${label}/${name}: path must name this installed Skill`);
-      for (const file of ["SKILL.md", ...resources]) {
-        const result = await cli(["skills", "get", name, ...(file === "SKILL.md" ? [] : ["--path", file]), "--json"]);
-        assert.equal(result.ok, true, `${label}/${name}/${file}: package read failed`);
-        assert.equal(result.builtin.origin, "builtin");
-        assert.equal(result.builtin.name, name);
-        assert.equal(result.path, file);
-        assert.equal(result.content, await readFile(join(directory, file), "utf8"), `${label}/${name}/${file}: package read did not consume the exact distributed bytes`);
-      }
-      const complete = await cli(["skills", "get", name, "--full", "--json"]);
-      assert.equal(complete.ok, true);
-      assert.deepEqual(complete.files.map(file => file.path).sort(), ["SKILL.md", ...resources].sort());
-      for (const file of complete.files) {
-        const bytes = await readFile(join(directory, file.path));
-        assert.equal(file.bytes, bytes.length);
-        assert.equal(file.content, bytes.toString("utf8"), `${label}/${name}/${file.path}: --full must include complete supporting files`);
-      }
-    }
-    assert.deepEqual((await readdir(home, { recursive: true })).sort(), homeBefore, `${label}: packaged Skills commands must not create local installation state`);
-    assert.equal((await cli(["ctl", "config", "set", "cache_policy.read_max_age_ms", "0"])).ok, true);
-    assert.equal((await cli(["ctl", "config", "show"])).config.cache_policy.read_max_age_ms, 0);
-    // Retired mutation/history routes must not return a usable schema.
-    for (const command of ["operation", "ctl backup", "ctl repair", "ctl sources", "ctl builtin", "skills install", "skills update", "skills status", "skills export"])
-      assert.equal((await cli(["schema", ...command.split(" ")], 2)).ok, false);
+    const parameter = currentImport.schema.parameters.find(parameter => parameter.name === name);
+    assert.deepEqual(parameter && { kind: parameter.kind, type: parameter.type, required: parameter.required },
+      { kind, type, required }, `Broker: current Skill import parameter ${name} has an invalid schema`);
   }
-  console.log(`Strict default-peer ${tern ? "Broker/Tern" : "Broker"} closure verified: ${base}`);
-  return { base, installed, tern, builtins: { names: builtinNames, npmRoot: npmBuiltins, ternRoot: ternBuiltins } };
+  assert.ok(!currentImport.schema.parameters.some(parameter => parameter.name === "entry"), `Broker: retired table-entry selection must not remain available`);
+  // Package reads work with an empty HOME, outside the checkout and without
+  // a global CLI, Notion connection or a separate Skill installation.
+  const homeBefore = (await readdir(home, { recursive: true })).sort();
+  const catalog = await cli(["skills", "list", "--json"]);
+  assert.equal(catalog.ok, true);
+  assert.equal(catalog.source, "builtin");
+  assert.equal(catalog.count, builtinNames.length);
+  assert.deepEqual(catalog.skills.map(skill => skill.id).sort(), builtinNames.map(name => "notion/" + name));
+  assert.deepEqual(catalog.skills.map(skill => skill.name).sort(), builtinNames);
+  assert.ok(catalog.skills.every(skill => !Object.hasOwn(skill, "installation")), `Broker: packaged Skills must not expose an installation lifecycle`);
+  assert.deepEqual(await cli(["skills", "--json"]), catalog);
+  const rootPath = await cli(["skills", "path", "--json"]);
+  assert.equal(rootPath.ok, true);
+  assert.equal(rootPath.path, await realpath(npmBuiltins), `Broker: the embedded CLI must locate its own package directory`);
+  for (const name of builtinNames) {
+    const directory = join(npmBuiltins, name);
+    const resources = (await readdir(join(directory, "references"), { withFileTypes: true }))
+      .filter(entry => entry.isFile() && entry.name.endsWith(".md"))
+      .map(entry => "references/" + entry.name).sort();
+    assert.ok(resources.length > 0, `Broker/${name}: no readable packaged reference`);
+    assert.equal(await cliText(["skills", "get", name]), await readFile(join(directory, "SKILL.md"), "utf8"), `Broker/${name}: default output must be exact Markdown`);
+    assert.equal(await cliText(["skills", "path", name]), await realpath(directory) + "\n", `Broker/${name}: path must name this installed Skill`);
+    for (const file of ["SKILL.md", ...resources]) {
+      const result = await cli(["skills", "get", name, ...(file === "SKILL.md" ? [] : ["--path", file]), "--json"]);
+      assert.equal(result.ok, true, `Broker/${name}/${file}: package read failed`);
+      assert.equal(result.builtin.origin, "builtin");
+      assert.equal(result.builtin.name, name);
+      assert.equal(result.path, file);
+      assert.equal(result.content, await readFile(join(directory, file), "utf8"), `Broker/${name}/${file}: package read did not consume the exact distributed bytes`);
+    }
+    const complete = await cli(["skills", "get", name, "--full", "--json"]);
+    assert.equal(complete.ok, true);
+    assert.deepEqual(complete.files.map(file => file.path).sort(), ["SKILL.md", ...resources].sort());
+    for (const file of complete.files) {
+      const bytes = await readFile(join(directory, file.path));
+      assert.equal(file.bytes, bytes.length);
+      assert.equal(file.content, bytes.toString("utf8"), `Broker/${name}/${file.path}: --full must include complete supporting files`);
+    }
+  }
+  assert.deepEqual((await readdir(home, { recursive: true })).sort(), homeBefore, `Broker: packaged Skills commands must not create local installation state`);
+  assert.equal((await cli(["ctl", "config", "set", "cache_policy.read_max_age_ms", "0"])).ok, true);
+  assert.equal((await cli(["ctl", "config", "show"])).config.cache_policy.read_max_age_ms, 0);
+  // Retired mutation/history routes must not return a usable schema.
+  for (const command of ["operation", "ctl backup", "ctl repair", "ctl sources", "ctl builtin", "skills install", "skills update", "skills status", "skills export"])
+    assert.equal((await cli(["schema", ...command.split(" ")], 2)).ok, false);
+  console.log(`Strict default-peer Broker closure verified: ${base}`);
+  return { base, installed, builtins: { names: builtinNames, npmRoot: npmBuiltins } };
 }
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
-  const [brokerArchive, ternArchive, brokerManifest] = process.argv.slice(2);
-  assert.ok(brokerArchive, "Usage: node scripts/verify-package-closure.mjs BROKER.tgz [TERN.tar.gz] [dependency-only-package.json]");
-  await verifyPackageClosure({ brokerArchive, ternArchive, brokerManifest,
+  const args = process.argv.slice(2);
+  assert.equal(args.length, 1, "Usage: node scripts/verify-package-closure.mjs BROKER.tgz");
+  await verifyPackageClosure({ brokerArchive: args[0],
     downloads: { cache: process.env.npm_config_cache, proxy: process.env.HTTPS_PROXY || process.env.HTTP_PROXY } });
 }

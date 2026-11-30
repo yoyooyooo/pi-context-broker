@@ -8,10 +8,9 @@
 `openai-completions` serializer 发送请求。辅助函数的存在不代表当前
 Pi driver 同时维护两套运行链路。
 
-当前 `scripts/notion-sdk-pi.mjs` 只使用 HTTP provider、当前 SDK v3 和实际
-Notion HTTP 服务夹具。它只接受 `default-view`、`http-cache-recovery`、
-`http-warm-restart`、`http-interruption`、`working-set` 五个场景；旧 provider-backend 参数、
-旧快照夹具和旧场景直接拒绝。完整复现命令见
+当前 `scripts/notion-sdk-pi.mjs` 使用 HTTP provider、SDK 4 和受控的
+current Notion HTTP 服务夹具。旧 provider-backend 参数与预植快照夹具
+在入口拒绝。场景、输入要求与完整复现命令见
 [当前验收入口](../docs/current-context-candidate.md)。
 
 受控 provider 只决定下一次公开工具调用。引用必须来自已在请求中出现的

@@ -105,7 +105,7 @@ try {
   if (!archive) {
     const output = join(base, "archives");
     await mkdir(output);
-    run("bun", ["scripts/pack.mjs", "--target", "broker", "--out-dir", output], { cwd: root });
+    run("bun", ["scripts/pack.mjs", "--out-dir", output], { cwd: root });
     const archives = (await readdir(output)).filter(name => name.endsWith(".tgz"));
     assert.equal(archives.length, 1);
     assert.equal((await readdir(output)).some(name => name.includes("tern")), false);
