@@ -11,7 +11,7 @@ node /absolute/notion-skills-cli/scripts/sdk-fixture.ts --outdir /absolute/new-c
 NTN_SKILLS_BUILD_ENTRY=/absolute/installed/ntn-skills/dist/ntn-skills.js node scripts/verify-artifacts.mjs --fixture /absolute/new-current-fixture/fixture.json --source-http-helper /absolute/notion-skills-cli/scripts/sdk-source-fixture.mjs
 ```
 
-`verify-artifacts.mjs` 只接受这两个参数。它打包 Broker，独立安装，核对同包 CLI/SDK 的 runtime manifest、SDK 4、必需能力和实际 hash，读取随包 Skill 与参考文件，并复用 `verify-notion-sdk-installed.mjs`。
+`verify-artifacts.mjs` 要求这两个参数，另支持用 `--archive` 选择已有归档、用 `--report` 指定新的报告路径；所有路径均须为绝对路径。未指定归档时，它调用唯一的 Broker 打包入口。随后独立安装，核对同包 CLI/SDK 的 runtime manifest、SDK 4、必需能力和实际 hash，读取随包 Skill 与参考文件，并复用 `verify-notion-sdk-installed.mjs`。
 
 安装消费从空缓存访问受控 current Notion HTTP，覆盖超过 100 条目录/Files 的分页、准确主文、完整 manifest/File 绑定、暖缓存、use、标量与批量文本/二进制资源、错误 scope/物理 owner 和两处取消。HTTP 只允许 GET 与查询 POST；任何未声明请求或语义写入失败。SDK 消费不启动 CLI 子进程，校验不改写安装文件。
 

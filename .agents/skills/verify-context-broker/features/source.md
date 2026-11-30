@@ -13,8 +13,8 @@
 | 激活与资源 | host-prepare、fixed-resource-source、resource-read-host | 完整 manifest、owner/File、取消和迟到结果 |
 | 真实独立安装 | verify-artifacts / verify-notion-sdk-installed | 实际安装包与 current HTTP，零 CLI 正文子进程、零语义写入 |
 
-既有 `notion-integration-fixture.mjs` 只用于管理命令 `ctl views` 的受控 stub；它明确拒绝 list/read/export/prepare 等退役消费，不能作为 SDK 或真实 Notion 证明。
+受控远端消费使用配对仓库中的 `notion-skills-cli/scripts/sdk-fixture.ts` 和 `notion-skills-cli/scripts/sdk-source-fixture.mjs`，由现役安装检查或 `notion-sdk-pi.mjs` 驱动。fixture 的 HTTP 结果只证明该受控场景，不能作为真实 Notion 或自然模型证明。
 
 缓存年龄、当前权限和已选本地字节是不同事实，见 [共享缓存](../../verify-notion-skills-integration/features/session-cache-recovery.md#共享-notion-缓存)。`STATE_CUTOVER_REQUIRED` 必须带可操作提示；state.sqlite 属于 `NTN_SKILLS_HOME`，换 cacheDir 不能完成断代。
 
-实际 Pi 使用 `notion-sdk-pi.mjs` 和 [日用候选助手](../../verify-notion-skills-integration/features/daily-installation-ui.md)。当前包检查不会启动真实 Pi；OMP/Tern 延期。完整目录、完整正文、provider 接受和模型完成分别报告。
+实际 Pi 使用 `notion-sdk-pi.mjs` 和 [日用候选助手](../../verify-notion-skills-integration/features/daily-installation-ui.md)。当前包检查不会启动真实 Pi；OMP/Tern 新适配延期，旧入口已退出。完整目录、完整正文、provider 接受和模型完成分别报告。
