@@ -2,8 +2,8 @@ import assert from 'node:assert/strict';
 import { bindGithubProviderHttp } from './github-provider-http.mjs';
 import { createHash } from 'node:crypto';
 import { readFile, readdir } from 'node:fs/promises';
-import { isAbsolute, join, relative, sep } from 'node:path';
-import { identifySourcePackageEntry, captureSourceProcessAncestry, observeSourceOwner } from './skill-consumption-source-observer.mjs';
+import { basename, dirname, isAbsolute, join, relative, sep } from 'node:path';
+import { identifySourcePackageEntry, captureSourceProcessAncestry, observeSourceOwner, explicitConsumerIdentity, parseSourceObservation } from './skill-consumption-source-observer.mjs';
 import { osAncestry } from './notion-agent-cli-process.mjs';
 import { spawn, execFile } from 'node:child_process';
 import { open, realpath, writeFile } from 'node:fs/promises';
@@ -205,7 +205,7 @@ export function observedDailyHostProcess(host, owned, observed, args, options) {
 // This recorder observes the real child and HTTP calls without replacing any
 // arguments, configuration, response bodies, or source command. It reads no
 // credential files and never logs environment values, headers, or raw payloads.
-function installPassiveObserver(config, identifyPackageEntry, captureAncestry, observeOwner) {
+function installPassiveObserver(config, identifyPackageEntry, captureAncestry, observeOwner, consumerIdentity) {
   if (!require('node:worker_threads').isMainThread) return;
   const fs = require('node:fs');
   const cp = require('node:child_process');
@@ -214,7 +214,8 @@ function installPassiveObserver(config, identifyPackageEntry, captureAncestry, o
   const zlib = require('node:zlib');
   const digest = value => crypto.createHash('sha256').update(value).digest('hex');
   const file = path.join(config.directory, `observer-${process.pid}.jsonl`);
-  const write = value => fs.appendFileSync(file, JSON.stringify({ at: new Date().toISOString(), pid: process.pid, ...value }) + '\n', { mode: 0o600 });
+  const write = value => fs.appendFileSync(file, JSON.stringify({ at: new Date().toISOString(), pid: process.pid,
+    monotonic_ns: process.hrtime.bigint().toString(), ...value }) + '\n', { mode: 0o600 });
   const canonical = value => { try { return fs.realpathSync(value); } catch { return undefined; } };
   const entry = typeof process.argv[1] === 'string' ? process.argv[1] : undefined;
   let hostIdentity = null;
@@ -227,6 +228,7 @@ function installPassiveObserver(config, identifyPackageEntry, captureAncestry, o
     } catch { /* Missing actual runtime identity cannot pass the driver. */ }
   }
   write({ event: 'process_start', ppid: process.ppid, executable: process.execPath, entry, real_entry: entry ? canonical(entry) : undefined,
+    window_id: config.windowId ?? null, consumer_identity: consumerIdentity(process.env, path, digest),
     entry_sha256: entry && [config.cliEntry, config.serviceEntry].filter(Boolean).includes(canonical(entry)) ? digest(fs.readFileSync(entry)) : undefined,
     host_identity: hostIdentity, os_ancestry: owner.ancestry, monotonic_ns: process.hrtime.bigint().toString(),
     args_sha256: digest(JSON.stringify(process.argv.slice(2))) });
@@ -453,7 +455,7 @@ function installPassiveObserver(config, identifyPackageEntry, captureAncestry, o
 }
 
 export function dailyObserverPreloadSource(config) {
-  return `(${installPassiveObserver.toString()})(${JSON.stringify(config)}, (${identifySourcePackageEntry.toString()}), (${captureSourceProcessAncestry.toString()}), (${observeSourceOwner.toString()}));\n`;
+  return `(${installPassiveObserver.toString()})(${JSON.stringify(config)}, (${identifySourcePackageEntry.toString()}), (${captureSourceProcessAncestry.toString()}), (${observeSourceOwner.toString()}), (${explicitConsumerIdentity.toString()}));\n`;
 }
 
 
@@ -462,12 +464,21 @@ export async function observedRows(directory) {
   return (await Promise.all(names.map(async name => (await readFile(join(directory, name), 'utf8')).split('\n').filter(Boolean).map(JSON.parse)))).flat();
 }
 export async function ownedPiProcesses(path) {
-  const rows = (await readFile(path, 'utf8')).split('\n').filter(Boolean).map(JSON.parse);
+  return parseOwnedPiProcesses(await readFile(path, 'utf8'));
+}
+
+export function parseOwnedPiProcesses(text) {
+  const rows = text === '' ? [] : completeObservationRows(text);
   return rows.filter(row => row.event === 'spawn').map(row => {
     const end = rows.find(end => end.event === 'close' && end.pid === row.pid && end.observedExit);
     return { pid: row.pid, file: row.file, args: row.args, cwd: row.cwd,
       observed_close: Boolean(end), exit_code: end?.code ?? null, signal: end?.signal ?? null };
   });
+}
+
+function completeObservationRows(text) {
+  assert.ok(typeof text === 'string' && text.length > 0 && text.endsWith('\n'), 'Retain the complete original observation ledger');
+  return text.trimEnd().split('\n').map(JSON.parse);
 }
 
 function recoveredMetadataRateLimits(sdk, sdkAttempts, observed, sourceObservation) {
@@ -489,6 +500,7 @@ function recoveredMetadataRateLimits(sdk, sdkAttempts, observed, sourceObservati
     assert.equal(request.request_sha256, hash(''));
     const events = sourceObservation.events.filter(row => row.requestId === operation.requestId);
     const terminal = events.find(row => row.phase === 'completed');
+    assert.equal(terminal.status, 'completed', 'Recovered metadata must complete the original SDK operation');
     assert.equal(terminal.errorCode, null, 'Recovered operation must have no SDK error');
     assert.ok(Number.isFinite(attempt.retry_after_seconds) && attempt.retry_after_seconds >= 0, 'Recovery needs actual Retry-After');
     const sameRequest = candidate => ['pid', 'origin', 'method', 'path', 'cursor_sha256', 'request_bytes', 'request_sha256']
@@ -520,6 +532,45 @@ function recoveredMetadataRateLimits(sdk, sdkAttempts, observed, sourceObservati
       retry_wait_ms: waits.reduce((sum, row) => sum + row.milliseconds, 0) });
   }
   return recoveries;
+}
+
+function unavailableServiceOperation(operation, terminal, metric, events, observed, consumer, consumerComplete) {
+  const remote = new Set(['library', 'list', 'files', 'consume', 'read', 'read-resources', 'resolve', 'source-members']);
+  const cancellation = remote.has(operation.operation) && terminal.status === 'cancelled';
+  const synchronization = operation.operation === 'service-sync' && ['completed', 'cancelled'].includes(terminal.status);
+  assert.ok(cancellation || synchronization, 'Only cancelled consumer RPCs and explicit service sync may have unavailable attribution');
+  assert.ok(metric.reported === true && metric.unavailable === true && metric.observed === false
+    && metric.complete === false && metric.total_requests === null && metric.trace_dropped === null,
+  'Unavailable attribution requires an explicit SDK callback containing null, not missing or malformed metrics');
+  assert.ok(consumer && consumerComplete, 'Unavailable SDK attribution requires the complete independent service window');
+  assert.ok(consumer.libraries.includes(operation.library) && typeof operation.source_id === 'string' && operation.source_id.length > 0,
+    'The consumer must own the exact SDK Source and Library');
+  const one = (values, message) => { assert.equal(values.length, 1, message); return values[0]; };
+  const source = one(events.filter(row => row.phase === 'source_observer_start' && row.pid === operation.pid), 'One actual SDK owner is required');
+  const host = one(observed.filter(row => row.event === 'process_start' && row.pid === operation.pid), 'One actual Pi HTTP owner is required');
+  const service = one(observed.filter(row => row.event === 'process_start' && row.pid === consumer.pid), 'One actual service owner is required');
+  const end = one(observed.filter(row => row.event === 'http_observer_end' && row.pid === consumer.pid), 'The service window must be closed');
+  assert.match(source.window_id ?? '', /^[a-f0-9-]{36}$/u);
+  assert.match(source.consumer_identity ?? '', /^[a-f0-9]{24}$/u);
+  for (const owner of [host, service]) {
+    assert.equal(owner.window_id, source.window_id, 'A foreign run cannot cover this SDK operation');
+    assert.equal(owner.consumer_identity, source.consumer_identity, 'A foreign Store cannot cover this SDK operation');
+  }
+  assert.equal(host.host_identity?.package?.name, '@earendil-works/pi-coding-agent');
+  assert.equal(host.host_identity?.package?.bin, 'pi');
+  assert.equal(host.os_ancestry?.complete, true);
+  assert.equal(host.os_ancestry.stopPid, service.ppid, 'Pi and service must have the same observed runner owner');
+  const times = [service.monotonic_ns, operation.sourceMonotonicNs, operation.monotonicNs,
+    terminal.sourceMonotonicNs, terminal.monotonicNs, end.monotonic_ns];
+  for (const value of times)
+    assert.match(value ?? '', /^[0-9]+$/u);
+  assert.ok(times.every((value, index) => index === 0 || BigInt(times[index - 1]) <= BigInt(value)),
+    'The complete service window must cover the actual SDK operation and its recorded completion');
+  return { requestId: operation.requestId, pid: operation.pid, operation: operation.operation,
+    source_id: operation.source_id, library: operation.library, status: terminal.status,
+    consumer_pid: consumer.pid, consumer_run_id: consumer.initial.run_id,
+    window_id: source.window_id, consumer_identity: source.consumer_identity,
+    reason: synchronization ? 'service-sync-aggregate' : 'cancelled-consumer-rpc', total_requests: null };
 }
 
 export function classifyDailyHttp(observed, sourcePids, hostPids, {
@@ -554,7 +605,7 @@ export function classifyDailyHttp(observed, sourcePids, hostPids, {
     if (row.event === 'process_start' && Number.isInteger(row.ppid)) parents.set(row.pid, row.ppid);
     if (row.event === 'spawn' && Number.isInteger(row.child_pid)) parents.set(row.child_pid, row.pid);
   }
-  const sdkAttempts = new Map(), providerAttempts = [], matchedSdk = new Set();
+  const sdkAttempts = new Map(), providerAttempts = [], matchedSdk = new Set(), unattributedServiceOperations = [];
   let providerMatches = new Map();
   if (sourceObservation) {
     assert.equal(sourceObservation.complete, true, 'Incomplete SDK observation cannot attribute host HTTP');
@@ -593,9 +644,15 @@ export function classifyDailyHttp(observed, sourcePids, hostPids, {
       assert.equal(terminal[0].pid, operation.pid);
       assert.equal(terminal[0].operation, operation.operation);
       assert.equal(terminal[0].sdkStarted, true);
-      assert.equal(terminal[0].status, 'completed');
+      assert.ok(['completed', 'cancelled', 'failed'].includes(terminal[0].status), 'SDK terminal status must remain explicit');
       const metrics = events.filter(event => event.phase === 'metrics' && event.requestId === operation.requestId);
       assert.equal(metrics.length, 1);
+      if (metrics[0].unavailable === true) {
+        assert.equal(events.filter(event => event.requestId === operation.requestId && ['attempt', 'wait'].includes(event.phase)).length,
+          0, 'An unavailable snapshot cannot also claim an HTTP trace');
+        unattributedServiceOperations.push(unavailableServiceOperation(operation, terminal[0], metrics[0], events, observed, consumer, consumerComplete));
+        continue;
+      }
       assert.equal(metrics[0].observed, true);
       assert.equal(metrics[0].complete, true, 'Truncated or absent metrics cannot prove SDK HTTP coverage');
       assert.equal(metrics[0].total_requests, events.filter(event => event.phase === 'attempt' && event.requestId === operation.requestId).length);
@@ -688,8 +745,148 @@ export function classifyDailyHttp(observed, sourcePids, hostPids, {
   // Metadata retry accounting still uses only actual response request IDs.
   const recoveredRateLimits = sdkAttemptPolicy === 'recovered-metadata-rate-limit'
     ? recoveredMetadataRateLimits(sdk.filter(row => !row.attribution.provider_binding), sdkAttempts, observed, sourceObservation) : [];
-  return { source, sdk, service, background, otherPlugins, unattributedHostHttp, proxyTunnels, recoveredRateLimits,
+  return { source, sdk, service, background, otherPlugins, unattributedHostHttp, proxyTunnels, recoveredRateLimits, unattributedServiceOperations,
     ...(consumer ? { serviceWindowComplete: consumerComplete } : {}) };
+}
+
+/** Replay original, sealed process/SDK/HTTP artifacts before using a shared
+ * service window to cover explicitly unavailable per-call attribution. */
+export async function verifyClosedConsumerWindow(manifest, { readVerified, candidateArtifact, source, readDirectory = readdir }) {
+  assert.equal(manifest.version, 1);
+  assert.deepEqual(manifest.candidate, candidateArtifact, 'The service window belongs to another candidate');
+  const readJson = async artifact => JSON.parse((await readVerified(artifact)).toString('utf8'));
+  const readRows = async artifact => completeObservationRows((await readVerified(artifact)).toString('utf8'));
+  const candidate = await readJson(manifest.candidate), directory = dirname(manifest.candidate.path);
+  assert.equal(manifest.windowId, candidate.runId);
+  assert.match(candidate.configuration?.consumerIdentity ?? '', /^[a-f0-9]{24}$/u);
+  assert.equal(manifest.consumer.path, join(directory, 'consumer', 'consumer-window.json'));
+  assert.equal(manifest.ownedProcesses.path, join(directory, 'owned-processes.jsonl'));
+  assert.equal(manifest.sourceConfiguration.path, join(directory, 'source-config.json'));
+  const consumer = await readJson(manifest.consumer), configuration = await readJson(manifest.sourceConfiguration);
+  const owned = parseOwnedPiProcesses((await readVerified(manifest.ownedProcesses)).toString('utf8'));
+  const artifacts = new Set(), observed = [], events = [], responses = new Map();
+  const http = async (files, expectedDirectory) => {
+    assert.ok(Array.isArray(files) && files.length > 0, 'Keep every original HTTP process ledger');
+    const names = (await readDirectory(expectedDirectory)).filter(name => /^observer-[0-9]+\.jsonl$/u.test(name)).sort();
+    assert.deepEqual(files.map(artifact => basename(artifact.path)).sort(), names,
+      'The service window must include every original HTTP process ledger in its actual directory');
+    const result = [];
+    for (const artifact of files) {
+      assert.equal(dirname(artifact.path), expectedDirectory);
+      assert.ok(!artifacts.has(artifact.path), 'A process ledger cannot be counted twice'); artifacts.add(artifact.path);
+      const rows = await readRows(artifact), first = rows[0];
+      assert.equal(first.event, 'process_start');
+      assert.equal(artifact.path, join(expectedDirectory, 'observer-' + first.pid + '.jsonl'));
+      assert.ok(rows.every(row => row.pid === first.pid), 'A process ledger cannot change owner');
+      const ends = rows.filter(row => row.event === 'http_observer_end');
+      assert.equal(ends.length, 1); assert.equal(ends[0].complete, true); assert.equal(ends[0].errors, 0); assert.deepEqual(ends[0].pending, []);
+      result.push(...rows);
+    }
+    return result;
+  };
+  observed.push(...await http(manifest.consumerHttp, dirname(manifest.consumer.path)));
+  assert.ok(Array.isArray(manifest.segments) && manifest.segments.length > 0, 'Keep every actual Pi segment');
+  const launchers = new Set();
+  for (const segment of manifest.segments) {
+    assert.ok(!launchers.has(segment.launcherPid)); launchers.add(segment.launcherPid);
+    const segmentDirectory = dirname(segment.source.path);
+    assert.equal(segment.sdk.path, join(segmentDirectory, 'sdk.jsonl'));
+    assert.equal(dirname(segmentDirectory), directory);
+    const rows = await http(segment.http, join(segmentDirectory, 'host-process'));
+    const host = observedDailyHostProcess(candidate.host, owned.filter(child => child.pid === segment.launcherPid), rows, segment.args);
+    const observation = parseSourceObservation((await readVerified(segment.source)).toString('utf8'));
+    assert.equal(observation.complete, true); assert.deepEqual(observation.errors, []);
+    const start = observation.events[0];
+    assert.equal(start.pid, host.pid); assert.equal(start.window_id, candidate.runId);
+    assert.equal(start.consumer_identity, candidate.configuration.consumerIdentity);
+    const sdk = await readRows(segment.sdk), first = sdk[0], last = sdk.at(-1);
+    assert.equal(first.phase, 'sdk-observer-start'); assert.equal(last.phase, 'sdk-observer-end');
+    assert.equal(first.pid, host.pid); assert.equal(last.pid, host.pid); assert.equal(last.pending, 0);
+    assert.equal(sdk.filter(row => row.phase === 'sdk-observer-start').length, 1);
+    assert.equal(sdk.filter(row => row.phase === 'sdk-observer-end').length, 1);
+    assert.ok(!sdk.some(row => row.phase === 'sdk-observer-error'));
+    const operations = observation.events.filter(row => row.phase === 'started' && row.kind === 'sdk');
+    for (const phase of ['sdk-start', 'sdk-end'])
+      assert.equal(sdk.filter(row => row.phase === phase).length, operations.length, 'The Source and SDK operation sets must be identical');
+    assert.equal(segment.responses.length, operations.length, 'Keep one original response for every SDK operation');
+    for (const operation of operations) {
+      const prefix = 'sdk:' + host.pid + ':'; assert.ok(operation.requestId.startsWith(prefix));
+      const requestId = operation.requestId.slice(prefix.length);
+      assert.match(requestId, /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/u, 'SDK response identity must be its original UUID');
+      const starts = sdk.filter(row => row.phase === 'sdk-start' && row.requestId === requestId);
+      const ends = sdk.filter(row => row.phase === 'sdk-end' && row.requestId === requestId);
+      const terminals = observation.events.filter(row => row.phase === 'completed' && row.requestId === operation.requestId);
+      assert.equal(starts.length, 1); assert.equal(ends.length, 1); assert.equal(terminals.length, 1);
+      for (const [actual, counterpart] of [[operation, starts[0]], [terminals[0], ends[0]]]) {
+        assert.equal(counterpart.pid, host.pid); assert.equal(counterpart.operation, operation.operation);
+        assert.equal(actual.sourceMonotonicNs, counterpart.monotonic_ns);
+      }
+      assert.equal(ends[0].status, terminals[0].status);
+      if (operation.operation === 'library-selection') {
+        assert.ok(operation.source_id == null && operation.library == null, 'Local library selection cannot impersonate a routed service operation');
+      } else {
+        const binding = configuration.sources.filter(item => item.type === 'notion' && item.id === operation.source_id && item.library === operation.library);
+        assert.equal(binding.length, 1, 'The operation must use its actual configured Source and Library');
+      }
+      const metrics = observation.events.filter(row => row.phase === 'metrics' && row.requestId === operation.requestId);
+      assert.equal(metrics.length, 1);
+      const captured = segment.responses.filter(row => row.requestId === requestId);
+      assert.equal(captured.length, 1);
+      assert.equal(ends[0].responseFile, requestId + '.json');
+      assert.equal(captured[0].artifact.path, join(segmentDirectory, 'sdk-responses', requestId + '.json'));
+      const response = await readJson(captured[0].artifact);
+      assert.equal(response.version, 2); assert.equal(response.transport, 'sdk'); assert.equal(response.requestId, requestId);
+      assert.equal(response.operation, operation.operation); assert.equal(response.status, terminals[0].status);
+      assert.equal(response.sdk_started, terminals[0].sdkStarted); assert.equal(response.metrics_observed, metrics[0].reported);
+      assert.equal(ends[0].metricsComplete, metrics[0].complete); assert.equal(response.resultObserved, ends[0].resultObserved);
+      if (response.status === 'completed') assert.equal(response.resultObserved, true);
+      if (metrics[0].unavailable === true) {
+        assert.equal(response.metrics_observed, true); assert.equal(response.metrics, null);
+      } else {
+        assert.ok(response.metrics && metrics[0].observed === true, 'Keep the original complete metrics for every ordinary SDK response');
+        for (const key of ['complete', 'total_requests', 'trace_dropped']) assert.equal(response.metrics[key], metrics[0][key]);
+        const trace = observation.events.filter(row => row.requestId === operation.requestId && ['attempt', 'wait'].includes(row.phase));
+        assert.equal(response.metrics.trace.length, trace.length);
+        for (const [index, event] of response.metrics.trace.entries()) {
+          const visible = { ...event };
+          for (const key of ['request_id', 'rate_limit_reason'])
+            if (typeof visible[key] === 'string' && /(?:https?|wss?):\/\//iu.test(visible[key])) visible[key] = null;
+          const expected = { ...visible, ...(event.event === 'wait' ? { wait_kind: event.kind } : {}), kind: 'http', requestId: operation.requestId };
+          for (const [key, value] of Object.entries(expected)) assert.deepEqual(trace[index][key], value);
+        }
+      }
+      assert.ok(!responses.has(operation.requestId)); responses.set(operation.requestId, captured[0].artifact);
+    }
+    observed.push(...rows); events.push(...observation.events);
+  }
+  assert.deepEqual([...launchers].sort(), owned.map(child => child.pid).sort(), 'Omitted Pi segments cannot be covered by another process');
+  for (const row of source) assert.ok(events.some(actual => JSON.stringify(actual) === JSON.stringify(row)), 'Current source evidence differs from its sealed original');
+  const hostPids = new Set(events.filter(row => row.phase === 'source_observer_start').map(row => row.pid));
+  const sourcePids = new Set(events.filter(row => row.phase === 'child-started' && row.kind === 'cli').map(row => row.childPid));
+  const partition = classifyDailyHttp(observed, sourcePids, hostPids, {
+    consumer, sourceObservation: { complete: true, errors: [], events }, sdkAttemptPolicy: 'recovered-metadata-rate-limit',
+  });
+  assert.ok(partition.unattributedServiceOperations.every(operation => responses.has(operation.requestId)));
+  const notion = partition.source.filter(row => row.origin === 'https://api.notion.com');
+  const notionAttempts = new Map(observed.filter(row => ['http_created', 'http_start'].includes(row.event)
+    && row.origin === 'https://api.notion.com').map(row => [row.pid + ':' + row.id, row]));
+  // A connection failure or partially sent body cannot make a mutation safe.
+  // Keep these attempts separate from the counted, fully sent HTTP requests.
+  for (const request of notionAttempts.values()) assertReadOnlyNotionRequest(request);
+  return { operations: partition.unattributedServiceOperations, physicalSourceHttp: partition.source.length,
+    notionRestRequests: notion.length, notionRestAttempts: notionAttempts.size,
+    coverage: 'complete-private-service-window-and-reviewed-subject-tools',
+    notClaimed: 'Per-call HTTP counts remain null. Other origins, native Git wire traffic, MCP/OAuth and unrelated plugins remain unknown; this proves only Notion REST semantics.' };
+}
+
+export function assertReadOnlyNotionRequest(request) {
+  assert.equal(request.origin, 'https://api.notion.com');
+  const id = '[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}';
+  const get = new RegExp('^/v1/(?:users(?:/(?:me|' + id + '))?|(?:databases|data_sources|views)/' + id
+    + '|blocks/' + id + '(?:/children)?|pages/' + id + '(?:/markdown|/properties/[A-Za-z0-9%_-]+)?)$', 'u');
+  const post = new RegExp('^/v1/(?:search|data_sources/' + id + '/query|views/' + id + '/queries)$', 'u');
+  assert.ok(request.method === 'GET' && get.test(request.path) || request.method === 'POST' && post.test(request.path),
+    'The complete service window contains a Notion mutation or an unknown route');
 }
 
 export function completedDailyHttp(request, observed, requireSuccess = true) {

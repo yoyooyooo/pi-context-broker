@@ -782,7 +782,7 @@ export async function readNotionResources(record: SkillRecord, refs: readonly st
 }
 async function requestPreparedGraph(records: readonly SkillRecord[], source: NotionSource, cwd: string, input: GraphRequest) {
   if (!records.length || records.some(record => record.sourceId !== source.id || !record.id || !record.ref || !record.sourceScope)) throw new SourceError("SOURCE_IDENTITY_MISMATCH", source.id);
-  const targets = records.map(record => input.rootPins?.has(record.id!) ? withNativeSnapshot(record.ref!, input.rootPins.get(record.id!)!) : record.ref!);
+  const targets = records.map(record => input.rootPins?.has(record.id!) ? withNativeSnapshot(record.ref!, input.rootPins.get(record.id!)!) : input.refresh ? record.id! : record.ref!);
   if (input.signal?.aborted) throw new SourceError("SOURCE_CANCELLED", source.id);
   const request = { version: 2, targets, purpose: input.purpose, freshness: !input.refresh && records.every(record => input.rootPins?.has(record.id!)) ? { policy: "offline" } : await sdkFreshness(source, input.refresh),
     ...(input.sessionBindings?.length ? { sessionBindings: input.sessionBindings } : {}),

@@ -12,6 +12,7 @@ import { validateAgentAssertion, validateAgentBindings } from './notion-agent-sc
 import { correlateNotionAgentToolAttempts, inspectNotionAgentReadOnlyContainer, inspectedCompactReadImplementation, inspectedLocalReadEvidence, inspectedPiToolRuntime, verifyObservedPiToolRuntime } from './notion-agent-tool-lineage.mjs';
 import { verifyPreparationEvidence } from './skill-preparation-evidence.mjs';
 import { parseSourceObservation } from './skill-consumption-source-observer.mjs';
+import { verifyClosedConsumerWindow } from './pi-host-observation.mjs';
 import { verifyNotionAgentCliProcesses, verifyNotionAgentSingleProjectionRestore, verifyNotionAgentOriginalSourceResume } from './notion-agent-cli-process.mjs';
 
 const hash = value => createHash('sha256').update(value).digest('hex');
@@ -1595,21 +1596,34 @@ export async function analyzeNotionAgentTurn(turn, observed, bindings, { inspect
 
   const interactionProofs = new Map(), toolOwners = new Map();
   let brokerOwner;
-  const sourceRequests = async ({ requireHttpMetrics = true } = {}) => {
+  let closedConsumerWindow;
+  const sourceRequests = async ({ requireHttpMetrics = true, allowClosedServiceAttribution = false } = {}) => {
     need(shared.toolObservation, 'TOOL_OBSERVATION_UNPROVEN', 'Source effects require complete actual tool observations');
     need(observed.sourceCoverage === true && Array.isArray(observed.source), 'SOURCE_COVERAGE_MISSING', 'Complete source observation is required for source effects');
     const source = observed.source, starts = source.filter(row => row.phase === 'started'), attempts = source.filter(row => row.phase === 'attempt');
     const ids = new Set(starts.map(row => row.requestId));
     need(ids.size === starts.length && attempts.every(row => ids.has(row.requestId)),
       'SOURCE_OPERATION_CORRELATION_MISSING', 'Source attempts need unique observed operations');
+    let serviceProof;
+    if (allowClosedServiceAttribution && observed.closedConsumerWindow) {
+      closedConsumerWindow ??= (async () => verifyClosedConsumerWindow(
+        JSON.parse((await verifiedArtifact(observed.closedConsumerWindow, readArtifact)).toString('utf8')),
+        { candidateArtifact: observed.implementation?.candidateArtifact, source,
+          readVerified: artifact => verifiedArtifact(artifact, readArtifact) }))();
+      serviceProof = await closedConsumerWindow;
+    }
     for (const start of starts) {
       const metric = source.filter(row => row.phase === 'metrics' && row.requestId === start.requestId);
       if (requireHttpMetrics) need(start.operation !== 'content-search',
         'SOURCE_MCP_METRICS_UNKNOWN', 'REST metrics do not establish the hosted MCP or OAuth HTTP count');
-      if (requireHttpMetrics) need(metric.length === 1 && metric[0].observed === true && metric[0].complete === true &&
+      const complete = metric.length === 1 && metric[0].observed === true && metric[0].complete === true &&
         Number.isSafeInteger(metric[0].total_requests) && metric[0].total_requests >= 0 &&
-        metric[0].total_requests === attempts.filter(row => row.requestId === start.requestId).length,
-      'SOURCE_METRICS_UNKNOWN', 'Missing or incomplete metrics cannot prove a source request count');
+        metric[0].total_requests === attempts.filter(row => row.requestId === start.requestId).length;
+      const covered = serviceProof?.operations.some(operation => operation.requestId === start.requestId
+        && operation.pid === start.pid && operation.operation === start.operation
+        && operation.source_id === start.source_id && operation.library === start.library);
+      if (requireHttpMetrics) need(complete || covered,
+        'SOURCE_METRICS_UNKNOWN', 'Missing or incomplete metrics cannot prove a source request count');
       need(source.filter(row => row.phase === 'completed' && row.requestId === start.requestId).length === 1,
         'SOURCE_OPERATION_INCOMPLETE', 'Source operation did not finish exactly once');
     }
@@ -1653,7 +1667,9 @@ export async function analyzeNotionAgentTurn(turn, observed, bindings, { inspect
       call.name === 'codemode' && inspectNotionAgentReadOnlyContainer(call, shared.correlation, readOnly).readOnly;
     for (const call of shared.attempts.values())
       need(readOnly(call), 'TOOL_EFFECTS_UNKNOWN', 'An executed tool has effects outside the observed SDK boundary', { tool: call.name, toolCallId: call.id });
-    return { source, attempts, coverage: requireHttpMetrics ? 'subject-tool-operations-with-complete-SDK-metrics' : 'subject-SDK-operation-lifecycle-only',
+    return { source, attempts, coverage: serviceProof ? serviceProof.coverage
+      : requireHttpMetrics ? 'subject-tool-operations-with-complete-SDK-metrics' : 'subject-SDK-operation-lifecycle-only',
+      ...(serviceProof ? { serviceWindow: { artifact: observed.closedConsumerWindow, ...serviceProof } } : {}),
       interactions: [...interactionProofs.values()], implementations: [...toolOwners.values()],
       backgroundChildren: source.filter(row => row.phase === 'unmatched_child_start').map(row => ({ childId: row.childId, transport: 'unknown' })),
       notClaimed: 'all-host/plugin/descendant traffic; any subject execution tool still requires complete independent effects evidence' };
@@ -1934,7 +1950,7 @@ export async function analyzeNotionAgentTurn(turn, observed, bindings, { inspect
         demand((observed.source ?? []).filter(row => row.phase === 'attempt')
           .every(row => row.request_kind !== 'notion_write' && !['PATCH', 'PUT', 'DELETE'].includes(row.method)),
           'UNAUTHORIZED_SEMANTIC_WRITE', 'Source transport attempted a Notion mutation');
-        const { source, attempts: _attempts, ...details } = await sourceRequests();
+        const { source, attempts: _attempts, ...details } = await sourceRequests({ allowClosedServiceAttribution: true });
         return { semanticWrites: 0, ...details,
           backgroundCatalogRequests: source.filter(row => row.phase === 'started' && row.operation === 'list').length };
       }

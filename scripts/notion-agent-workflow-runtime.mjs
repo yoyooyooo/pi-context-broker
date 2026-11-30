@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { createHash, randomUUID } from 'node:crypto';
 import { spawn } from 'node:child_process';
-import { access, lstat, mkdir, mkdtemp, open, readFile, realpath, writeFile } from 'node:fs/promises';
+import { access, lstat, mkdir, mkdtemp, open, readFile, readdir, realpath, writeFile } from 'node:fs/promises';
 import { homedir, hostname } from 'node:os';
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { createRequire } from 'node:module';
@@ -11,7 +11,7 @@ import { resolveHost } from '../packages/context-broker/scripts/context-broker-e
 import { loadAgentCorpus, bindAgentScenario, bindAgentTurn, checkAgentContractCoverage } from './notion-agent-scenarios.mjs';
 import { consumptionCostExtensionSource, readConsumptionCostEvents } from './skill-consumption-cost.mjs';
 import { providerTransportExtensionSource, readProviderTransport } from './skill-consumption-provider.mjs';
-import { sourceObserverPreloadSource, readSourceObservation, sourceOwnerExpression } from './skill-consumption-source-observer.mjs';
+import { sourceObserverPreloadSource, readSourceObservation, sourceOwnerExpression, explicitConsumerIdentity } from './skill-consumption-source-observer.mjs';
 import { readNotionAgentCliProcesses } from './notion-agent-cli-process.mjs';
 import { observeGraphSdk } from './notion-skill-graph-model-evidence.mjs';
 import { safeRequestMetrics } from './notion-request-metrics.mjs';
@@ -466,6 +466,29 @@ export async function workflowLocalViews(segment) {
   return output;
 }
 
+export async function sealWorkflowConsumerWindow(result) {
+  const directory = result.evidence;
+  const http = async path => Promise.all((await readdir(path)).filter(name => /^observer-[0-9]+\.jsonl$/u.test(name))
+    .sort().map(name => identity(join(path, name))));
+  const segments = [];
+  for (const segment of result.segments) {
+    const responses = [], files = segment.observer.files;
+    for (const end of (await rows(files.sdk)).filter(row => row.phase === 'sdk-end')) {
+      const responseDirectory = join(dirname(files.sdk), 'sdk-responses'), path = resolve(responseDirectory, end.responseFile);
+      assert.equal(dirname(path), responseDirectory); assert.equal(end.responseFile, end.requestId + '.json');
+      responses.push({ requestId: end.requestId, artifact: await identity(path) });
+    }
+    segments.push({ launcherPid: segment.pid, args: ['--mode', 'rpc', ...segment.args],
+      source: await identity(files.source), sdk: await identity(files.sdk), responses, http: await http(segment.observer.hostDirectory) });
+  }
+  const path = join(directory, 'closed-consumer-window.json');
+  await save(path, { version: 1, windowId: result.runId, candidate: await identity(join(directory, 'started.json')),
+    consumer: await identity(join(directory, 'consumer', 'consumer-window.json')),
+    consumerHttp: await http(join(directory, 'consumer')), ownedProcesses: await identity(join(directory, 'owned-processes.jsonl')),
+    sourceConfiguration: await identity(join(directory, 'source-config.json')), segments });
+  return identity(path);
+}
+
 async function writeObservers(control, config, storeRoot, bodies, index) {
   await mkdir(control, { recursive: true, mode: 0o700 });
   const payloads = join(control, 'payloads'), branches = join(control, 'branches'), responses = join(control, 'sdk-responses'), toolResults = join(control, 'tool-results');
@@ -481,8 +504,8 @@ async function writeObservers(control, config, storeRoot, bodies, index) {
   const sourcePreload = join(control, 'source.mjs'), sdkPreload = join(control, 'sdk.mjs'), hostPreload = join(control, 'host.cjs');
   const hostDirectory = join(control, 'host-process'); await mkdir(hostDirectory, { mode: 0o700 });
   await writeFile(hostPreload, dailyObserverPreloadSource({ directory: hostDirectory,
-    cliEntry: await realpath(join(config.brokerRoot, 'dist/ntn-skills.mjs')), ownerParentPid: process.pid }), { flag: 'wx', mode: 0o600 });
-  await writeFile(sourcePreload, sourceObserverPreloadSource({ output: files.source, checkoutRoot: root, clockId, processDirectory,
+    cliEntry: await realpath(join(config.brokerRoot, 'dist/ntn-skills.mjs')), ownerParentPid: process.pid, windowId: config.runId }), { flag: 'wx', mode: 0o600 });
+  await writeFile(sourcePreload, sourceObserverPreloadSource({ output: files.source, checkoutRoot: root, clockId, processDirectory, windowId: config.runId,
     cliPath: join(config.brokerRoot, 'dist/ntn-skills.mjs'), ownerParentPid: process.pid,
     ownerPackage: { packageName: '@earendil-works/pi-coding-agent', binName: 'pi' } }), { flag: 'wx', mode: 0o600 });
   await writeFile(sdkPreload, "import fs from 'node:fs';import {channel} from 'node:diagnostics_channel';import crypto,{createHash} from 'node:crypto';import path from 'node:path';import {execFileSync} from 'node:child_process';import {isMainThread} from 'node:worker_threads';const hash=value=>createHash('sha256').update(value).digest('hex');\n"
@@ -559,6 +582,7 @@ export async function runAgentWorkflow(config) {
     verification, sourceTuple: verification.sources.map(({ repository, commit, dirty, tree_sha256 }) => ({ repository, commit, dirty, tree_sha256 })),
     baseline, cliFiles, loadedPackageFiles, runtime, build, host, hostArtifact: await identity(host.identity), before, registration,
     configuration: { normalHome: true, normalAgentDir: true, normalMcpAndExtensions: true, profile: config.profile, ownStateOnly: true,
+      consumerIdentity: explicitConsumerIdentity(env, { isAbsolute, resolve }, sha),
       temporaryRoot: env.TMPDIR, projectContext, temporaryFiles: 'environment-convention-not-sandbox', model: 'magpie/group/worker', thinkingLevel: 'high' },
     segments: [], events: [], turns: scenario.turns.map(turn => ({ id: turn.id, status: 'not_run' })), retestOf: config.retestOf ?? null };
   await save(join(evidence, 'config.json'), config); await save(join(evidence, 'initial-bindings.json'), bindings); await save(join(evidence, 'initial-state.json'), {
@@ -634,6 +658,7 @@ export async function runAgentWorkflow(config) {
       observed.sourceObservationWindow = { startedNs: started, endedNs: receipt.endedNs, includesStartup: first };
       observed.backgroundSource = (owner.source?.events ?? []).filter(event => !observed.source.includes(event));
       observed.sourceCoverage = owner.source?.complete === true && owner.source.errors.length === 0;
+      if (result.closedConsumerWindow) observed.closedConsumerWindow = result.closedConsumerWindow;
       observed.visibility = { ...observed.visibility, localViews: await workflowLocalViews(owner) };
       const cliProcesses = await readNotionAgentCliProcesses({ directory: owner.observer.processDirectory,
         sourceObservation: owner.source, expectedEntries: [result.baseline[2], result.cliFiles[1]] });
@@ -665,7 +690,7 @@ export async function runAgentWorkflow(config) {
     result.mcpAuthorization = await prepareWorkflowMcpAuthorization(scenario, { cli: cliFiles[1].path,
       cwd, env, evidence, expectedCli: cliFiles[1] });
     if (!scenario.fixture.environment?.offline && !await workflowCatalogFault(bindings, ownedStateRoot)) {
-      consumer = await observeCandidateConsumer({ library: config.library, additionalLibrary: config.additionalLibrary?.library },
+      consumer = await observeCandidateConsumer({ library: config.library, additionalLibrary: config.additionalLibrary?.library, runId },
         { environment: env, evidence, defaultEntry: cliFiles[1].realpath, settleTimeoutMs: plan.limits.consumerSettleTimeoutMs });
       try {
         result.initialServiceSync = await consumer.sync(config.library);
@@ -777,9 +802,6 @@ export async function runAgentWorkflow(config) {
       if (readbackError) throw readbackError;
     }
     await close();
-    await analyzeObserved();
-    result.status = result.turns.every(turn => turn.status === 'passed') ? 'passed'
-      : result.turns.some(turn => turn.status === 'failed') ? 'failed' : 'blocked';
   } catch (error) {
     result.status = 'failed'; result.error = { code: error.code ?? error.name, message: error.message,
       ...(error.command ? { command: error.command } : {}) };
@@ -799,10 +821,15 @@ export async function runAgentWorkflow(config) {
         hostDirectories: result.segments.map(item => item.observer.hostDirectory),
         sourceObservations: result.segments.map(item => item.source),
       });
+      if (consumer && result.segments.length) result.closedConsumerWindow = await sealWorkflowConsumerWindow(result);
     } catch (error) { result.sourceCostError = { code: error.code ?? error.name, message: error.message }; result.status = 'failed'; }
     // A later external event failure must not erase already completed turns.
     try { await analyzeObserved(); }
     catch (error) { result.analysisError = { code: error.code ?? error.name, message: error.message }; result.status = 'failed'; }
+    if (!result.error && !result.shutdownError && !result.sourceCostError && !result.analysisError)
+      result.status = result.turns.every(turn => turn.status === 'passed') ? 'passed'
+        : result.turns.some(turn => turn.status === 'failed') ? 'failed' : 'blocked';
+    else result.status = 'failed';
     result.normalConfigurationUnchanged = (await identity(settingsPath)).sha256 === before.settings.sha256 && (await identity(sourcePath)).sha256 === before.source.sha256;
     result.loadedFilesUnchanged = (await Promise.all([...baseline, ...cliFiles, ...loadedPackageFiles].map(async file => (await identity(file.path)).sha256 === file.sha256))).every(Boolean);
     try {

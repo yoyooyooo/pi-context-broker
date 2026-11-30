@@ -50,7 +50,7 @@ export async function observeCandidateConsumer(config, { environment, evidence, 
   const entry = await realpath(config.consumerService?.entry ?? defaultEntry);
   const preload = join(directory, 'http.cjs');
   await writeFile(preload, dailyObserverPreloadSource({ directory, cliEntry: entry, serviceEntry: entry,
-    ownerParentPid: process.pid, library: config.library }), { mode: 0o600, flag: 'wx' });
+    ownerParentPid: process.pid, library: config.library, windowId: config.runId }), { mode: 0o600, flag: 'wx' });
   const service = await startObservedConsumer({ entry, environment,
     libraries: [...new Set([config.library, config.additionalLibrary].filter(Boolean))], directory,
     httpPreload: preload, node: config.consumerService?.node ?? process.execPath,
@@ -1470,7 +1470,7 @@ export async function runCandidate(config, { packageClosure, fileIdentity }) {
   await writeFile(costExtension, consumptionCostExtensionSource({ output: costs, checkoutRoot: root, runId: clockId, sampleId: 'daily-candidate', clockId }), { mode: 0o600, flag: 'wx' });
   await writeFile(transportExtension, providerTransportExtensionSource({ output: transport, checkoutRoot: root, clockId }), { mode: 0o600, flag: 'wx' });
   await writeFile(taskExtension, candidateTaskExtensionSource({ referenceParser: join(config.brokerRoot, "src/native-reference.ts"), output: tasks, bodyFiles: config.expectedBodies ?? [] }), { mode: 0o600, flag: 'wx' });
-  await writeFile(sourcePreload, sourceObserverPreloadSource({ output: sourceLedger, checkoutRoot: root, clockId, cliPath: embedded.realpath, ownerParentPid: process.pid, ownerPackage: { packageName: '@earendil-works/pi-coding-agent', binName: 'pi' } }), { mode: 0o600, flag: 'wx' });
+  await writeFile(sourcePreload, sourceObserverPreloadSource({ output: sourceLedger, checkoutRoot: root, clockId, windowId: clockId, cliPath: embedded.realpath, ownerParentPid: process.pid, ownerPackage: { packageName: '@earendil-works/pi-coding-agent', binName: 'pi' } }), { mode: 0o600, flag: 'wx' });
   const state = join(cwd, 'ntn/state');
   await writeFile(sdkPreload, "import fs from 'node:fs'; import fsPromises from 'node:fs/promises'; import {channel} from 'node:diagnostics_channel'; import crypto,{createHash} from 'node:crypto'; import path from 'node:path'; import {execFileSync} from 'node:child_process'; import {syncBuiltinESMExports} from 'node:module'; import {isMainThread} from 'node:worker_threads';\n"
     + 'const hash=value=>createHash("sha256").update(value).digest("hex");\n' + safeRequestMetrics.toString() + '\n'
@@ -1479,7 +1479,7 @@ export async function runCandidate(config, { packageClosure, fileIdentity }) {
     + ',record:row=>fs.appendFileSync(' + JSON.stringify(objects) + ',JSON.stringify({monotonicNs:process.hrtime.bigint().toString(),...row})+"\\n",{mode:0o600})});syncBuiltinESMExports();let done=false;const finish=()=>{if(!done){done=true;objects.finish();sdk.close();}};process.once("beforeExit",finish);process.once("exit",finish);}\n', { mode: 0o600, flag: 'wx' });
   const hostHttpDirectory = join(control, 'http'); await mkdir(hostHttpDirectory, { mode: 0o700 });
   const hostHttpPreload = join(control, 'http.cjs');
-  await writeFile(hostHttpPreload, dailyObserverPreloadSource({ directory: hostHttpDirectory, cliEntry: embedded.realpath, ownerParentPid: process.pid, library: config.library }), { mode: 0o600, flag: 'wx' });
+  await writeFile(hostHttpPreload, dailyObserverPreloadSource({ directory: hostHttpDirectory, cliEntry: embedded.realpath, ownerParentPid: process.pid, library: config.library, windowId: clockId }), { mode: 0o600, flag: 'wx' });
   const env = { ...candidateOwnedStateEnvironment(cwd, process.env), CONTEXT_BROKER_CONFIG: sourcePath, NTN_SKILLS_REQUEST_TRACE_LIMIT: '10000',
     BROKER_E2E_PROCESS_LEDGER: join(evidence, 'owned-processes.jsonl'), NODE_OPTIONS: [process.env.NODE_OPTIONS, '--require=' + JSON.stringify(hostHttpPreload), '--import=' + JSON.stringify(sourcePreload), '--import=' + JSON.stringify(sdkPreload)].filter(Boolean).join(' ') };
   await mkdir(env.NTN_SKILLS_CONFIG_HOME, { recursive: true, mode: 0o700 });
@@ -1500,7 +1500,7 @@ export async function runCandidate(config, { packageClosure, fileIdentity }) {
   let rpc, consumer;
   try {
     if (!config.noNotion) {
-      consumer = await observeCandidateConsumer(config, { environment: { ...env, NODE_OPTIONS: process.env.NODE_OPTIONS }, evidence, defaultEntry: standalone.realpath });
+      consumer = await observeCandidateConsumer({ ...config, runId: clockId }, { environment: { ...env, NODE_OPTIONS: process.env.NODE_OPTIONS }, evidence, defaultEntry: standalone.realpath });
       result.initialServiceSync = await consumer.sync(config.library);
     }
     rpc = await startRpc({ ordinary: true, host: 'pi', cwd, env, args, timeoutMs: config.rpcTimeoutMs ?? 300000 });
@@ -1865,14 +1865,14 @@ export async function runCandidatePrint(config) {
   await writeFile(transportExtension, providerTransportExtensionSource({ output: transport, checkoutRoot: root, clockId }), { flag: 'wx', mode: 0o600 });
   await writeFile(taskExtension, candidateTaskExtensionSource({ referenceParser: join(config.brokerRoot, "src/native-reference.ts"), output: tasks, bodyFiles: config.expectedBodies ?? [],
     payloadDirectory: payloads, hostOutput, projectRoot: project?.root ?? null }), { flag: 'wx', mode: 0o600 });
-  await writeFile(sourcePreload, sourceObserverPreloadSource({ output: sourceLedger, checkoutRoot: root, clockId, cliPath: baselineFiles[2].realpath, ownerParentPid: process.pid, ownerPackage: { packageName: '@earendil-works/pi-coding-agent', binName: 'pi' } }), { flag: 'wx', mode: 0o600 });
+  await writeFile(sourcePreload, sourceObserverPreloadSource({ output: sourceLedger, checkoutRoot: root, clockId, windowId: clockId, cliPath: baselineFiles[2].realpath, ownerParentPid: process.pid, ownerPackage: { packageName: '@earendil-works/pi-coding-agent', binName: 'pi' } }), { flag: 'wx', mode: 0o600 });
   await writeFile(sdkPreload, "import fs from 'node:fs';import {channel} from 'node:diagnostics_channel';import crypto,{createHash} from 'node:crypto';import path from 'node:path';import {execFileSync} from 'node:child_process';import {isMainThread} from 'node:worker_threads';const hash=value=>createHash('sha256').update(value).digest('hex');\n"
     + safeRequestMetrics.toString() + '\nif(' + sourceOwnerExpression({ ownerParentPid: process.pid, ownerPackage: { packageName: '@earendil-works/pi-coding-agent', binName: 'pi' } }) + '.owned){const sdk=(' + observeGraphSdk.toString()
     + ')({channel,fs,safeMetrics:safeRequestMetrics,paths:' + JSON.stringify({ ledger: sdkLedger, responses, storeRoot })
     + '});let done=false;const finish=()=>{if(!done){done=true;sdk.close();}};process.once("beforeExit",finish);process.once("exit",finish);}\n', { flag: 'wx', mode: 0o600 });
   const hostHttpDirectory = join(control, 'http'); await mkdir(hostHttpDirectory, { mode: 0o700 });
   const hostHttpPreload = join(control, 'http.cjs');
-  await writeFile(hostHttpPreload, dailyObserverPreloadSource({ directory: hostHttpDirectory, cliEntry: baselineFiles[2].realpath, ownerParentPid: process.pid, library: config.library }), { flag: 'wx', mode: 0o600 });
+  await writeFile(hostHttpPreload, dailyObserverPreloadSource({ directory: hostHttpDirectory, cliEntry: baselineFiles[2].realpath, ownerParentPid: process.pid, library: config.library, windowId: clockId }), { flag: 'wx', mode: 0o600 });
   const env = { ...process.env, CONTEXT_BROKER_CONFIG: join(control, 'source-config.json'), ...stateBinding.env,
     NTN_SKILLS_REQUEST_TRACE_LIMIT: '10000', NODE_OPTIONS: [process.env.NODE_OPTIONS, '--require=' + JSON.stringify(hostHttpPreload), '--import=' + JSON.stringify(sourcePreload), '--import=' + JSON.stringify(sdkPreload)].filter(Boolean).join(' ') };
   if (cliPolicy) Object.assign(env, cliPolicy.stateRoots);
@@ -1928,7 +1928,7 @@ export async function runCandidatePrint(config) {
   let stdout = '', stderr = '', consumer;
   try {
     if (!stateBinding.sourceState && !cliPolicy) {
-      consumer = await observeCandidateConsumer(config, { environment: { ...env, NODE_OPTIONS: process.env.NODE_OPTIONS }, evidence, defaultEntry: baselineFiles[2].realpath });
+      consumer = await observeCandidateConsumer({ ...config, runId: clockId }, { environment: { ...env, NODE_OPTIONS: process.env.NODE_OPTIONS }, evidence, defaultEntry: baselineFiles[2].realpath });
       result.initialServiceSync = await consumer.sync(config.library);
     }
     result.process = await new Promise((resolveProcess, reject) => {

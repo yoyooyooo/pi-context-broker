@@ -151,7 +151,7 @@ node scripts/verify-artifacts.mjs --fixture /absolute/new/current-fixture/fixtur
 安装包同时检查 runtime 版本/hash、随包资源、消费 schema 和 `ctl library import` 必需参数。
 内嵌 CLI 的 `skills list/get/path` 必须从安装包离线提供目录、原始 Markdown、JSON、完整支持文件和匹配字节的实际路径；`skills` 默认列目录，包读取不得创建独立安装状态。退役命令的 schema 必须失败，不能保留独立安装生命周期。
 所选 CLI 的完整 THIRD_PARTY_NOTICES.md 必须按原始字节包含在 Broker dist/NOTICES.txt 中；检查冻结原件 hash、安装包中的完整内容及产物 inventory，不能只匹配依赖名称或版权关键词。
-读取本次 `manifest.json`、`commands.json`、`current-sdk/result.json`、消费服务 PID/hash 与完整 HTTP 账本；不能只看退出码。纯本地 refs 操作没有远端 metrics，不把缺省字段填成 HTTP 零值。服务产生的后台请求仍计入总成本。
+读取本次 `manifest.json`、`commands.json`、`current-sdk/result.json`、消费服务 PID/hash 与完整 HTTP 账本；不能只看退出码。纯本地 refs 操作在成功或失败后各回报一次零请求指标；缺少回调仍是未知。`serviceSync` 回报一次 `null`，表示共享服务工作不能按这次调用单独归因。服务产生的后台请求仍计入总成本，取消的远端调用不能补成零。
 确认普通消费语义写入为零、CLI 正文读取子进程为零，且实际加载的是所选包的 CLI/SDK 字节。
 该入口只在自有临时目录安装 loader 依赖，不启动真实 Pi 会话，也不更改现有日用安装。
 

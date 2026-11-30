@@ -125,7 +125,6 @@ async function fixture(withShortRefs = false, withDirectoryAlias = false, hostKi
         await verifyInstalledFile(output, file, signal);
         return output;
       },
-      resolveCurrentRoot: async record => ({ record, ref: record.ref! }),
       prepareGraph: async (requested, _ctx, signal, purpose, pins, _bindings, _mode, policy) => { calls.push(purpose); return prepareGraph(purpose, signal, policy, requested, pins); },
       persistGraphs: discovery.persistGraphs ?? ((_graphs, _ctx, mode) => { persisted.push(mode); }),
       ...(withShortRefs ? { sessionGraph: () => ({ kind: "controlled-selected-graph", scope: identityScope }) } : {}),

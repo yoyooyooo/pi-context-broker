@@ -8,7 +8,8 @@ import { installHostSkills, type HostSkills } from "../src/host-skills";
 import { createPiHostAdapter } from "./fixtures/pi-host";
 import { buildInjectedContextMessage } from "../src/index";
 import { sourceMessageText } from "../src/session-source-snapshot";
-import type { AgentMessage, ExtensionAPI, ExtensionContext } from "../src/types";
+import { nativeFileRef, nativeSkillId } from "../src/native-reference";
+import type { AgentMessage, ExtensionAPI, ExtensionContext, SkillRecord } from "../src/types";
 
 import { currentNotionFixture as fixture } from "./fixtures/current-notion-source";
 import { createHash } from "node:crypto";
@@ -64,6 +65,36 @@ test("current Skill, Router and Prompt loads use one SDK consume and retain the 
     expect(f.calls.map(call => call.operation)).toEqual(["consume", "read", "read"]);
     if (process.env.CONTEXT_BROKER_GRAPH_CORE) expect(f.state.decoded).toBe(1);
   }
+});
+
+for (const mismatch of ["scope", "id", "kind", "library", "page", "database", "data-source"] as const)
+test("refresh consumption rejects a different " + mismatch + " from the accepted owner", async () => {
+  const f = await fixture();
+  if (f.record.locator.type !== "shared_skill") throw new Error("Expected exact shared owner");
+  let expected: SkillRecord = { ...f.selected };
+  const locator = f.record.locator;
+  switch (mismatch) {
+    case "scope": expected.sourceScope = "f".repeat(64); break;
+    case "id": {
+      const id = nativeSkillId(locator.library_id, "other-owner");
+      expected = { ...expected, id, ref: nativeFileRef(id, f.record.entrypoint), locator: { ...locator, skill_id: "other-owner" } };
+      break;
+    }
+    case "kind": expected = { ...expected, kind: "router", entrypoint: "ROUTER.md", ref: nativeFileRef(f.record.id, "ROUTER.md") }; break;
+    case "library": {
+      const library = uuid(999), id = nativeSkillId(library, locator.skill_id);
+      expected = { ...expected, id, ref: nativeFileRef(id, f.record.entrypoint), locator: { ...locator, library_id: library } };
+      break;
+    }
+    case "page": expected.locator = { ...locator, page_id: uuid(999) }; break;
+    case "database": expected.locator = { ...locator, database_id: uuid(999) }; break;
+    case "data-source": expected.locator = { ...locator, data_source_id: uuid(999) }; break;
+  }
+  const code = await f.boundary.prepareNotionSkills([expected], f.source, f.root, { purpose: "use", refresh: true })
+    .then(() => undefined, error => error.code);
+  expect(mismatch === "id" || mismatch === "library" ? ["CONSUME_INVALID_PROOF", "SOURCE_PREPARATION_INVALID"] : ["SOURCE_PREPARATION_INVALID"]).toContain(code);
+  expect(f.calls.map(call => call.operation)).toEqual(["consume"]);
+  expect(f.calls[0]!.input?.freshness).toEqual({ policy: "refresh" });
 });
 
 test("Source main and sparse Notion bindings retain every source path and exact resource bytes", async () => {

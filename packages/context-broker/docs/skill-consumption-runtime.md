@@ -148,6 +148,8 @@ version-1 `effects` 只包含 `version`、`remote_writes` 和 `author_content`�
 
 刷新可以复用已返回的 `sr:C`、`sr:S` 或有本分支选择证明的固定 canonical 主文引用，只按所选 manifest 的主路径解析，File ID 不再出现在公开引用中。资源引用、废弃的 `file_id` 参数、错 owner 或错主路径不因 `refresh:true` 变成合法主入口。检查新版资源仍校验原 SDK fixed binding、hash、bytes、当前分支和权限；检查凭据不构成 active 指令。
 
+同一来源的多个已接纳根通过一次消费服务 `consume` 刷新完整闭包。Broker 用原主文证明锁定精确 owner，去除本次刷新根的旧 snapshot；core 统一复核当前资格、主文及 Requires，再返回新固定版本。Broker 不先对每个根重复刷新全库目录。scope、logical ID、kind、Library 与物理 owner 必须一致，原 60 秒累计期限、共享 Requires 冲突和会话提交守卫保持生效；检查新版不替换旧任务 pins，采用新版只在完整准备并通过提交检查后生效。
+
 ## 缓存丢失后的会话连续性
 
 清除可重建缓存不删除选择或替换任务版本。有效历史正文可以复用，但新实例仍须为完整固定根与 Requires 预约并提交实际引用；历史 loaded 证明不能代替这一步。compaction 后需要恢复正文时，仅读取原固定节点和原闭包。预约、提交或读取失败就撤下该不完整闭包；取消和过期结果不能提交引用。缺失原字节不会转为读取最新版本。

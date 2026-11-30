@@ -6,7 +6,7 @@ import { promisify } from 'node:util';
 import { access, cp, mkdir, mkdtemp, readFile, realpath, rename, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join, relative } from 'node:path';
-import { agentWorkflowArgs, agentWorkflowEnvironment, agentWorkflowProjectSettings, agentWorkflowSourceConfig, selectWorkflowLibrary, workflowSelectedLibrary, bindPairedWorkflowEvidence, prepareWorkflowTemporaryEnvironment, prepareWorkflowMcpAuthorization, workflowImplementationEvidence, workflowSourceSlice, workflowCatalogFault, awaitWorkflowCatalog, workflowToolHistory, workflowLocalViews, verifyWorkflowInstallation } from './notion-agent-workflow-runtime.mjs';
+import { agentWorkflowArgs, agentWorkflowEnvironment, agentWorkflowProjectSettings, agentWorkflowSourceConfig, selectWorkflowLibrary, workflowSelectedLibrary, bindPairedWorkflowEvidence, prepareWorkflowTemporaryEnvironment, prepareWorkflowMcpAuthorization, workflowImplementationEvidence, workflowSourceSlice, workflowCatalogFault, awaitWorkflowCatalog, workflowToolHistory, workflowLocalViews, sealWorkflowConsumerWindow, verifyWorkflowInstallation } from './notion-agent-workflow-runtime.mjs';
 import { validateCandidateTurn } from './verify-pi-daily-candidate.mjs';
 import { fileInventory, selectedCliInputs } from './next-build-identity.mjs';
 import { verifyArchiveInstallation } from './verify-package-closure.mjs';
@@ -473,6 +473,34 @@ test('tool history seals original task, source and SDK response artifacts per se
     }
     assert.deepEqual(segment.responses.map(row => row.requestId), ['read-' + (index + 1), 'list-' + (index + 1)]);
   }
+});
+
+test('workflow seals every original service, host and SDK artifact only after the consumer window closes', async () => {
+  const evidence = await mkdtemp(join(tmpdir(), 'workflow-closed-consumer-'));
+  const control = join(evidence, 'observation-1'), hostDirectory = join(control, 'host-process'), consumer = join(evidence, 'consumer');
+  for (const path of [hostDirectory, consumer, join(control, 'sdk-responses')]) await mkdir(path, { recursive: true });
+  const files = { source: join(control, 'source.jsonl'), sdk: join(control, 'sdk.jsonl') };
+  for (const name of ['started.json', 'source-config.json']) await writeFile(join(evidence, name), '{"original":true}\n');
+  await writeFile(join(evidence, 'owned-processes.jsonl'), '{"event":"spawn","pid":10}\n');
+  await writeFile(files.source, '{"original":"source"}\n');
+  await writeFile(files.sdk, '{"phase":"sdk-end","operation":"consume","requestId":"call","responseFile":"call.json"}\n');
+  await writeFile(join(control, 'sdk-responses/call.json'), '{"metrics":null}\n');
+  await writeFile(join(hostDirectory, 'observer-10.jsonl'), '{"pid":10}\n');
+  await writeFile(join(hostDirectory, 'observer-11.jsonl'), '{"pid":11}\n');
+  await writeFile(join(consumer, 'observer-40.jsonl'), '{"pid":40}\n');
+  const result = { evidence, runId: 'owned-run', segments: [{ pid: 10, args: ['-ns'], observer: { files, hostDirectory } }] };
+  await assert.rejects(sealWorkflowConsumerWindow(result), { code: 'ENOENT' });
+  await assert.rejects(readFile(join(evidence, 'closed-consumer-window.json')), { code: 'ENOENT' });
+  await writeFile(join(consumer, 'consumer-window.json'), '{"close":{"code":0,"signal":null}}\n');
+  const artifact = await sealWorkflowConsumerWindow(result), manifest = JSON.parse(await readFile(artifact.path, 'utf8'));
+  assert.equal(manifest.windowId, 'owned-run'); assert.equal(manifest.segments[0].http.length, 2);
+  assert.deepEqual(manifest.segments[0].args, ['--mode', 'rpc', '-ns']);
+  for (const binding of [artifact, manifest.candidate, manifest.consumer, manifest.sourceConfiguration, manifest.ownedProcesses,
+    ...manifest.consumerHttp, ...manifest.segments.flatMap(segment => [segment.source, segment.sdk, ...segment.http, ...segment.responses.map(row => row.artifact)])]) {
+    const bytes = await readFile(binding.path);
+    assert.equal(binding.bytes, bytes.length); assert.equal(binding.sha256, createHash('sha256').update(bytes).digest('hex'));
+  }
+  await assert.rejects(sealWorkflowConsumerWindow(result), { code: 'EEXIST' });
 });
 
 test('native catalog evidence retains the exact local V response and original SDK caller', async () => {
