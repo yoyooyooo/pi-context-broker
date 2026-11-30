@@ -1,148 +1,117 @@
 import assert from "node:assert/strict";
-import { once } from "node:events";
-import { mkdir, mkdtemp, readFile, writeFile } from "node:fs/promises";
-import { createServer, type Socket } from "node:net";
-import { tmpdir } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { mkdir, writeFile } from "node:fs/promises";
+import { dirname, join } from "node:path";
 import { pathToFileURL } from "node:url";
-import { createNotionFixture } from "../../../scripts/notion-integration-fixture.mjs";
+import { currentNotionFixture } from "./fixtures/current-notion-source";
 import type { AutocompleteProvider, ExtensionAPI, ExtensionContext, NativeSkillSearchDefinition } from "../src/types";
 
-const entry = process.env.CONTEXT_BROKER_SESSION_TEST_ENTRY ?? resolve(import.meta.dirname, "../src/index.ts");
-const { default: contextBroker, buildDiscoveryRegistry } = await import(pathToFileURL(entry).href);
-const { buildDollarRegistryForContext } = await import(pathToFileURL(join(dirname(entry), "dollar.ts")).href);
-const root = await mkdtemp(join(tmpdir(), "broker-menu-session-"));
+async function within<T>(pending: Promise<T>, description: string): Promise<T> {
+  let timeout: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([pending, new Promise<never>((_resolve, reject) => {
+      timeout = setTimeout(() => reject(new Error("Timed out: " + description)), 5_000);
+    })]);
+  } finally { clearTimeout(timeout); }
+}
+
+const fixture = await currentNotionFixture("skill", { name: "ui-alpha" }), root = fixture.root;
+const moduleAt = (name: string) => pathToFileURL(join(root, "src", name + ".ts")).href;
+const { default: contextBroker }: typeof import("../src/index") = await import(moduleAt("index"));
+const { createPiHostAdapter }: typeof import("../src/pi-host-adapter") = await import(moduleAt("pi-host-adapter"));
+const { buildDollarRegistryForContext }: typeof import("../src/dollar") = await import(moduleAt("dollar"));
 const environmentKeys = ["CONTEXT_BROKER_CONFIG", "CONTEXT_BROKER_ROOTS", "CONTEXT_BROKER_EXTRA_ROOTS", "CONTEXT_BROKER_DISCOVERY_CATALOGS", "CONTEXT_BROKER_EXTRA_DISCOVERY_CATALOGS", "CONTEXT_BROKER_HOST"];
 const previous = new Map(environmentKeys.map(key => [key, process.env[key]]));
-const sockets = new Set<Socket>();
-const connected = Promise.withResolvers<void>();
-let shutdownChild: ReturnType<typeof Promise.withResolvers<number>> | undefined;
-let shutdownPid: number | undefined;
-const server = createServer(socket => {
-  sockets.add(socket); socket.on("close", () => sockets.delete(socket)); connected.resolve();
-  socket.once("data", bytes => shutdownChild?.resolve(Number(bytes.toString("utf8"))));
-});
-let releaseRefresh = () => {};
+const entered = Promise.withResolvers<AbortSignal>(), release = Promise.withResolvers<void>();
+let closeSession = async () => {};
 try {
-  const fixture = await createNotionFixture(join(root, "fixture"));
-  await fixture.setScenario("normal", { cacheIdentity: true, defaultContext: false, catalogAgeMs: 120_000 });
-  const source = { id: "notion", type: "notion", command: fixture.command, cacheDir: join(root, "cache") };
-  await buildDiscoveryRegistry({ skillRoots: [], sources: [source] }, root);
-  await fixture.setScenario("normal", { cacheIdentity: true, defaultContext: false, alias: "refreshed-skill" });
-  server.listen(0, "127.0.0.1");
-  await once(server, "listening");
-  const address = server.address();
-  assert.ok(address && typeof address !== "string");
-  const wire = join(root, "catalog-wire.mjs");
-  await writeFile(wire, `
-import { spawnSync } from "node:child_process";
-import { once } from "node:events";
-import { connect } from "node:net";
-const args = process.argv.slice(2);
-if (args[0] === "list" && !args.includes("--default-view") && !args.includes("--view")) {
-  const socket = connect(${address.port}, "127.0.0.1");
-  socket.write(String(process.pid));
-  await once(socket, "data");
-  socket.end();
-}
-const command = ${JSON.stringify(fixture.command)};
-const result = spawnSync(command[0], [...command.slice(1), ...args], { encoding: "utf8" });
-process.stdout.write(result.stdout ?? "");
-process.exitCode = result.status ?? 1;
-`);
-  releaseRefresh = () => { for (const socket of sockets) socket.end("release"); };
-  const config = join(root, "config.json");
-  await writeFile(config, JSON.stringify({ skillRoots: [], sources: [{ ...source, command: [process.execPath, wire] }] }));
-  for (const key of environmentKeys) delete process.env[key];
-  process.env.CONTEXT_BROKER_CONFIG = config;
-  process.env.CONTEXT_BROKER_HOST = "pi";
-  const nativePrompt = async (name: string) => {
-    const directory = join(root, name);
-    await mkdir(directory);
-    const path = join(directory, "SKILL.md");
-    await writeFile(path, `---\nname: ${name}\ndescription: Native ${name}\n---\nNative body\n`);
-    return `<skill><name>${name}</name><description>Native ${name}</description><location>${path}</location></skill>`;
+  for (const [path, bytes] of fixture.bytes) {
+    const target = join(fixture.local.directory, path);
+    await mkdir(dirname(target), { recursive: true }); await writeFile(target, bytes);
+  }
+  const publishLocal = (name: string) => {
+    const record = { ...fixture.record, name, alias: name, default_context: true };
+    fixture.state.catalog = { ...fixture.state.catalog, records: [record], count: 1,
+      fetched_at: Date.now(), freshness: { ...fixture.state.catalog.freshness, validated_at: new Date().toISOString() } };
+    fixture.state.localView = { ...fixture.state.localView, generation: fixture.state.localView.generation + 1,
+      revision: name, entries: [{ id: record.id, record, local: fixture.local, requires: [] }] };
   };
-  const firstPrompt = await nativePrompt("native-first");
-  const nextPrompt = await nativePrompt("native-next");
+  publishLocal("ui-alpha");
+  const config = join(root, "config.json");
+  await writeFile(config, JSON.stringify({ skillRoots: [], sources: [fixture.source] }));
+  for (const key of environmentKeys) delete process.env[key];
+  process.env.CONTEXT_BROKER_CONFIG = config; process.env.CONTEXT_BROKER_HOST = "pi";
+  const nativePrompt = async (name: string) => {
+    const directory = join(root, name); await mkdir(directory);
+    const path = join(directory, "SKILL.md");
+    await writeFile(path, "---\nname: " + name + "\ndescription: Native " + name + "\n---\nNative body\n");
+    return "<skill><name>" + name + "</name><description>Native " + name + "</description><location>" + path + "</location></skill>";
+  };
+  const firstPrompt = await nativePrompt("native-first"), nextPrompt = await nativePrompt("native-next");
   const listeners = new Map<string, Array<(event: never, ctx: ExtensionContext) => unknown>>();
-  const providers: AutocompleteProvider[] = [];
-  const notices: string[] = [];
+  const providers: AutocompleteProvider[] = [], notices: string[] = [];
   const current: AutocompleteProvider = { async getSuggestions() { return null; }, applyCompletion: (lines, cursorLine, cursorCol) => ({ lines, cursorLine, cursorCol }) };
   const ui = { addAutocompleteProvider(factory: (provider: AutocompleteProvider) => AutocompleteProvider) { providers.push(factory(current)); }, notify(message: string) { notices.push(message); } };
-  let retired = false;
-  const first = new Proxy<ExtensionContext>({ cwd: root, ui, getSystemPrompt: () => firstPrompt }, {
-    get(target, key, receiver) { if (retired) throw new Error("This extension ctx is stale after session replacement or reload."); return Reflect.get(target, key, receiver); },
+  let retired = false, retiredReads = 0;
+  const first = new Proxy<ExtensionContext>({ cwd: root, ui, getSystemPrompt: () => firstPrompt,
+    sessionManager: { getSessionId: () => "first", getBranch: () => [] } }, {
+    get(target, key, receiver) { if (retired) { retiredReads++; throw new Error("Retired context"); } return Reflect.get(target, key, receiver); },
   });
-  const next: ExtensionContext = { cwd: root, ui, getSystemPrompt: () => nextPrompt };
+  const next: ExtensionContext = { cwd: root, ui, getSystemPrompt: () => nextPrompt,
+    sessionManager: { getSessionId: () => "next", getBranch: () => [] } };
   let metadataTool: NativeSkillSearchDefinition | undefined;
-  const api: ExtensionAPI = { on(name, handler) { listeners.set(name, [...(listeners.get(name) ?? []), handler as (event: never, ctx: ExtensionContext) => unknown]); },
+  const api: ExtensionAPI = { on(name, handler) { listeners.set(name, [...listeners.get(name) ?? [], handler as (event: never, ctx: ExtensionContext) => unknown]); },
     registerTool(tool) { if (tool.name === "notion_list") metadataTool = tool; } };
   const emit = async (name: string, ctx: ExtensionContext) => {
     for (const listener of listeners.get(name) ?? []) await listener({ type: name } as never, ctx);
   };
-  const beforeBootstrap = await readFile(fixture.callsPath, "utf8");
-  await contextBroker(api);
-  assert.ok(metadataTool);
-  // The public tool awaits initial metadata readiness without inventing a session.
-  const bootstrap = await metadataTool.execute("bootstrap-observation", {}, undefined, undefined, { cwd: root });
-  assert.equal(JSON.parse(bootstrap.content[0]!.text).count, 0);
-  assert.equal(await readFile(fixture.callsPath, "utf8"), beforeBootstrap, "Pi registration must not query a directory before its first session context");
+  const registry = new Map<string | undefined, readonly string[]>();
+  const adapter = createPiHostAdapter(api, undefined, { inputAvailable: () => true, replace(ctx, records) { registry.set(ctx.sessionManager?.getSessionId?.(), records.map(record => record.name)); } });
+  closeSession = () => within(emit("session_shutdown", next), "session cleanup");
+  await contextBroker(api, adapter);
+  assert.ok(metadataTool); assert.deepEqual(fixture.calls, [], "Registration has no discovery or service work");
   await emit("session_start", first);
-  await connected.promise;
+  assert.equal(fixture.calls.some(call => ["list", "consume", "read", "service-sync"].includes(call.operation)), false,
+    "Ordinary cold startup adopts only the installed local view");
+  assert.deepEqual(registry.get("first"), ["ui-alpha"]);
+  assert.equal(providers.length, 1);
   const provider = providers[0]!;
-  const initial = await provider.getSuggestions(["$"], 0, 1);
-  assert.ok(initial?.items.some(item => item.value === "$ui-alpha@notion"));
+  assert.ok((await provider.getSuggestions(["$"], 0, 1))?.items.some(item => item.value === "$ui-alpha@notion"));
   await emit("session_before_switch", first);
-  assert.ok((await provider.getSuggestions(["$"], 0, 1))?.items.some(item => item.value === "$native-first"), "A cancelled switch retains the active menu context");
-  const refreshing = Promise.withResolvers<void>();
-  const oldMenu = provider.getSuggestions(["$"], 0, 1, undefined, () => refreshing.resolve());
-  await refreshing.promise;
-  await emit("session_before_switch", first);
-  retired = true;
-  await emit("session_switch", next);
-  await emit("session_start", next);
-  releaseRefresh();
-  const completed = await oldMenu;
-  assert.ok(completed?.items.some(item => item.value === "$refreshed-skill@notion"));
-  assert.ok(completed?.items.some(item => item.value === "$native-first"));
-  assert.ok(!completed?.items.some(item => item.value === "$native-next"), "An old menu retains its own prompt snapshot");
+  assert.ok((await provider.getSuggestions(["$"], 0, 1))?.items.some(item => item.value === "$native-first"));
+  const oldScope = provider.getCompletionScope!();
+  publishLocal("refreshed-skill"); retired = true;
+  await emit("session_switch", next); await emit("session_start", next);
+  assert.notEqual(provider.getCompletionScope!(), oldScope);
+  assert.deepEqual(registry.get("next"), ["refreshed-skill"]);
+  assert.equal(providers.length, 1, "The editor retains one provider across sessions");
   const replacement = await provider.getSuggestions(["$"], 0, 1);
-  assert.ok(replacement?.items.some(item => item.value === "$native-next"), "A retained provider reads the current session");
+  assert.ok(replacement?.items.some(item => item.value === "$refreshed-skill@notion"));
+  assert.ok(replacement?.items.some(item => item.value === "$native-next"));
   assert.ok(!replacement?.items.some(item => item.value === "$native-first"));
-  assert.equal(notices.length, 0);
-  await emit("session_shutdown", next);
-  const registry = Promise.withResolvers<[]>();
-  let helperRetired = false;
-  const merged = buildDollarRegistryForContext({ getSystemPrompt() { if (helperRetired) throw new Error("stale helper ctx"); return nextPrompt; } }, registry.promise);
-  helperRetired = true;
-  registry.resolve([]);
-  assert.deepEqual((await merged).map((record: { name: string }) => record.name), ["native-next"]);
-  await writeFile(config, JSON.stringify({ skillRoots: [], sources: [{ ...source, cacheDir: join(root, "shutdown-cache"), command: [process.execPath, wire] }] }));
-  listeners.clear();
-  shutdownChild = Promise.withResolvers<number>();
-  await contextBroker(api);
-  await emit("session_start", next);
-  shutdownPid = await shutdownChild.promise;
-  assert.ok(Number.isSafeInteger(shutdownPid) && shutdownPid > 0);
-  process.kill(shutdownPid, 0);
-  await emit("session_shutdown", next);
-  assert.throws(() => process.kill(shutdownPid!, 0), { code: "ESRCH" }, "Shutdown must await the actual pending catalogue child close, without releasing its controlled read barrier");
-  assert.deepEqual(notices, [], "A cancelled catalogue must not notify a retired session");
-  assert.equal(await providers.at(-1)!.getSuggestions(["$"], 0, 1), null, "The retired menu cannot restart catalogue discovery");
-  console.log("catalog session checks passed: delayed refresh survives context retirement; old menu stays pinned; retained provider uses the replacement session; shutdown cancels and awaits the owned pending catalogue");
+  assert.deepEqual(notices, []); assert.equal(retiredReads, 0);
+  assert.ok(fixture.calls.some(call => call.operation === "local-release"), "Actual session replacement releases its old instance");
+  const pendingRegistry = Promise.withResolvers<[]>(); let helperRetired = false;
+  const merged = buildDollarRegistryForContext({ getSystemPrompt() { if (helperRetired) throw new Error("stale helper ctx"); return nextPrompt; } }, pendingRegistry.promise);
+  helperRetired = true; pendingRegistry.resolve([]);
+  assert.deepEqual((await merged).map(record => record.name), ["native-next"]);
+
+  // Only an explicit remote query can own a pending catalog producer. Shutdown
+  // cancels its consumer immediately and never adopts the delayed result.
+  let settled = false;
+  fixture.state.list = async options => {
+    assert.ok(options.signal); entered.resolve(options.signal);
+    try { await release.promise; return fixture.state.catalog; } finally { settled = true; }
+  };
+  const pending = metadataTool.execute("explicit-pending", { query: "remote", refresh: true }, undefined, undefined, next)
+    .then(value => ({ value }), error => ({ error }));
+  const signal = await within(entered.promise, "explicit catalog query");
+  await closeSession(); assert.equal(signal.aborted, true); assert.equal(settled, false);
+  const afterShutdown = notices.slice(); release.resolve();
+  const outcome = await within(pending, "cancelled query result");
+  assert.ok("error" in outcome); assert.equal(settled, true); assert.deepEqual(notices, afterShutdown);
+  assert.equal(retiredReads, 0);
+  console.log("Local view menu adoption, session replacement, and explicit remote cancellation passed");
 } finally {
-  releaseRefresh();
-  for (const socket of sockets) socket.destroy();
-  if (server.listening) await new Promise<void>(resolve => server.close(() => resolve()));
-  if (shutdownPid) {
-    const deadline = Date.now() + 10000;
-    for (;;) {
-      try { process.kill(shutdownPid, 0); } catch { break; }
-      assert.ok(Date.now() < deadline, "Owned catalogue child must terminate during cleanup");
-      await new Promise(resolve => setTimeout(resolve, 10));
-    }
-  }
+  release.resolve(); await closeSession();
   for (const [key, value] of previous) { if (value === undefined) delete process.env[key]; else process.env[key] = value; }
-  console.log(`Catalog session artifacts retained: ${root}`);
 }

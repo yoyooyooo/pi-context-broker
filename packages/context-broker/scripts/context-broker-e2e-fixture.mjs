@@ -5,7 +5,7 @@ import { access, open, realpath, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { basename, delimiter, isAbsolute, join, resolve } from "node:path";
 
-export const supportedPiVersions = Object.freeze(["1.4.0", "1.5.0"]);
+export const supportedPiVersions = Object.freeze(["1.6.0"]);
 export function assertSupportedPiVersion(version) {
   assert.ok(supportedPiVersions.includes(version), `Installed Pi must be exactly ${supportedPiVersions.join(" or ")}; received ${version}`);
 }
@@ -27,9 +27,9 @@ export function isolatedEnv({ base, agentDir, ...overrides }) {
     NTN_SKILLS_HOME: join(base, "ntn", "state"),
     NTN_SKILLS_CACHE_HOME: join(base, "ntn", "cache"),
     NTN_SKILLS_DATA_HOME: join(base, "ntn", "data"),
+    NTN_SKILLS_SCHEDULER_ROOT: join(base, "ntn", "scheduler"),
     ...(process.env.BROKER_E2E_PROCESS_LEDGER ? { BROKER_E2E_PROCESS_LEDGER: process.env.BROKER_E2E_PROCESS_LEDGER } : {}),
     PI_CODING_AGENT_DIR: agentDir,
-    OMP_CODING_AGENT_DIR: agentDir,
     ...overrides,
   };
   if (process.env.TMPDIR && !env.TMPDIR) env.TMPDIR = process.env.TMPDIR;
@@ -39,14 +39,21 @@ export function isolatedEnv({ base, agentDir, ...overrides }) {
 
 const hostCommands = new Map();
 
-export async function resolveHost(host) {
-  if (hostCommands.has(host)) return hostCommands.get(host);
+export async function resolveHost(host, { ordinary = false } = {}) {
+  const key = JSON.stringify([host, ordinary]);
+  if (hostCommands.has(key)) return hostCommands.get(key);
   let executable;
   for (const candidate of isAbsolute(host) ? [host] : (process.env.PATH ?? "").split(delimiter).map(dir => join(dir, host))) {
     try { await access(candidate, constants.X_OK); executable = resolve(candidate); break; }
     catch (error) { if (isAbsolute(host) || (error.code !== "ENOENT" && error.code !== "EACCES" && error.code !== "ENOTDIR")) throw error; }
   }
   if (!executable) throw new Error(`${host}: executable not found on PATH`);
+  if (ordinary) {
+    // Daily acceptance executes the real launcher and its normal runtime lookup.
+    const command = { file: executable, prefix: [], path: executable, identity: await realpath(executable) };
+    hostCommands.set(key, command);
+    return command;
+  }
   const prefix = async (path) => {
     const handle = await open(path, "r");
     try {
@@ -71,12 +78,12 @@ export async function resolveHost(host) {
   const command = /^#!(?:\/usr\/bin\/env node|\/[^\s]+\/node)\r?\n/.test(script)
     ? { file: process.execPath, prefix: [executable], path: executable, identity: await realpath(executable) }
     : { file: executable, prefix: [], path: executable, identity: await realpath(executable) };
-  hostCommands.set(host, command);
+  hostCommands.set(key, command);
   return command;
 }
 
-export async function spawnHost(host, args, options) {
-  const command = await resolveHost(host);
+export async function spawnHost(host, args, { ordinary = false, ...options } = {}) {
+  const command = await resolveHost(host, { ordinary });
   const child = spawn(command.file, [...command.prefix, ...args], { ...options, detached: process.platform !== "win32" });
   const ledger = options?.env?.BROKER_E2E_PROCESS_LEDGER;
   if (ledger) {

@@ -2,10 +2,9 @@ import assert from "node:assert/strict";
 import { mkdtemp, mkdir, writeFile, realpath } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
-import { completeDollarRequest } from "../src/completion";
 import { buildDollarRegistry, buildRegistry, configuredRules, invokeForContext, matchDiscoveryRecord, parseInvocations } from "../src/index";
 import { recordIdentity } from "../src/discovery-records";
-import { buildDollarRegistryForContext } from "../src/dollar";
+import { buildDollarRegistryForContext, dollarAutocompleteItems } from "../src/dollar";
 import { preserveTemp } from "./context-broker-e2e-fixture.mjs";
 import type { ConfigFile } from "../src/types";
 
@@ -22,9 +21,9 @@ try {
   const dollar = String.fromCharCode(0x24);
   for (const [prefix, namespace, name, index] of [["scoped-evidence", "owned-local", names[0], 0], ["跨-源-能力", "团队.prod", names[1], 1], ["scoped-evidence", "second.prod", names[2], 2]] as const) {
     const text = dollar + prefix;
-    const response = await completeDollarRequest({ version: 1, text, cursor: text.length, cwd: root }, config);
+    const items = dollarAutocompleteItems(records, prefix, { precise: true });
     const expected = records.find(record => record.token?.startsWith(namespace + "/"))!;
-    const choice = response.items.find(item => item.identity === recordIdentity(expected))!;
+    const choice = items.find(item => item.identity === recordIdentity(expected))!;
     assert.ok(choice);
     const reference = await realpath(join(roots[index]!, "SKILL.md"));
     assert.equal(choice.value, `${dollar}${prefix}@${encodeURIComponent("local:" + reference)}@${namespace}`,
@@ -32,7 +31,7 @@ try {
     assert.equal(choice.ref, reference);
     assert.ok(!/\s/.test(choice.value));
     assert.equal(expected.name, name, "Display name remains frontmatter metadata");
-    const submitted = text.slice(0, response.edit!.from) + choice.value + text.slice(response.edit!.to);
+    const submitted = choice.value;
     const requests = parseInvocations(submitted, configuredRules(config));
     assert.equal(requests.length, 1);
     assert.equal(requests[0]!.query, choice.value.slice(1));
@@ -50,10 +49,10 @@ try {
     const merged = await buildDollarRegistryForContext({
       getSystemPrompt: () => `<skill><name>Scoped Evidence</name><description>Native fallback</description><location>${join(roots[shadowed]!, "SKILL.md")}</location></skill>`,
     }, Promise.resolve(discovery.records));
-    const response = await completeDollarRequest({ version: 1, text: dollar + "scoped-evidence", cursor: 16, cwd: root }, localConfig);
+    const items = dollarAutocompleteItems(discovery.records, "scoped-evidence", { precise: true });
     const preferredPath = join(roots[preferred]!, "SKILL.md");
     const precise = `${dollar}scoped-evidence@${encodeURIComponent("local:" + preferredPath)}@local`;
-    assert.deepEqual(response.items.filter(item => item.value.startsWith(dollar + "scoped-evidence")).map(item => [item.value, item.ref]),
+    assert.deepEqual(items.filter(item => item.value.startsWith(dollar + "scoped-evidence")).map(item => [item.value, item.ref]),
       [[precise, preferredPath]]);
     assert.deepEqual(merged.filter(record => record.name === "Scoped Evidence").map(record => record.path), [join(roots[preferred]!, "SKILL.md")]);
     for (const invocation of [precise, dollar + "scoped-evidence", dollar + "scoped-evidence@local", "skill: Scoped Evidence"]) {

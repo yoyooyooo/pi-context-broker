@@ -1,3 +1,4 @@
+import { parseNativeReference } from '../packages/context-broker/src/native-reference.ts';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 
@@ -6,65 +7,32 @@ const canonical = value => value === null || typeof value !== 'object' ? JSON.st
   : Array.isArray(value) ? '[' + value.map(canonical).join(',') + ']'
     : '{' + Object.keys(value).sort().map(key => JSON.stringify(key) + ':' + canonical(value[key])).join(',') + '}';
 
-/** Read projections without turning one SDK result into extra source operations.
- * Legacy flat receipts keep their original shape; paired failures stay explicit. */
-export function catalogFacets(value) {
-  const object = item => item !== null && typeof item === 'object' && !Array.isArray(item);
-  assert.ok(object(value), 'A catalog result must be an object');
-  if (!Object.hasOwn(value, 'catalog') && !Object.hasOwn(value, 'directory')) return [{ facet: 'flat', ok: true, value }];
-  assert.equal(value.version, 1, 'Unknown combined catalog contract');
-  const facets = ['catalog', 'directory'].map(facet => {
-    const outcome = value[facet];
-    assert.ok(object(outcome) && typeof outcome.ok === 'boolean', 'Both combined catalog outcomes are required');
-    if (!outcome.ok) {
-      assert.equal(Object.hasOwn(outcome, 'value'), false, 'A failed projection cannot supply a catalog');
-      assert.ok(object(outcome.error) && typeof outcome.error.code === 'string' && outcome.error.code.length > 0);
-      assert.equal(typeof outcome.error.message, 'string');
-      return { facet, ok: false, error: outcome.error };
-    }
-    assert.equal(Object.hasOwn(outcome, 'error'), false, 'A successful projection cannot hide an error');
-    assert.ok(object(outcome.value) && typeof outcome.value.scope === 'string' && outcome.value.scope.length > 0);
-    assert.ok(Array.isArray(outcome.value.records) && Array.isArray(outcome.value.databases));
-    if (facet === 'catalog') {
-      assert.notEqual(outcome.value.coverage?.method, 'explicit_view');
-      assert.ok(['view', 'view_selection', 'view_query', 'profile', 'capability_directory', 'query', 'limit', 'cursor', 'has_more', 'next_cursor', 'total_count']
-        .every(key => !Object.hasOwn(outcome.value, key)), 'A selected or paged projection cannot claim the full catalog facet');
-    }
-    return { facet, ok: true, value: outcome.value };
-  });
-  if (facets.every(facet => facet.ok)) {
-    const [full, directory] = facets.map(facet => facet.value);
-    assert.equal(full.scope, directory.scope, 'Combined projections must share one credential scope');
-    for (const database of full.databases) {
-      const selected = directory.databases.find(item => item.database_id === database.database_id);
-      if (selected) assert.deepEqual(database.shared_library, selected.shared_library,
-        'Combined projections cannot mix shared-library descriptors for the same database');
-    }
-  }
-  return facets;
-}
-
 /** Views of captured source facts, never fabricated CLI calls or extra HTTP receipts.
  * A consume entry carries its own immutable manifest and original body range.
  * The caller still checks actual provider delivery and the private source oracle. */
 export function graphSourceViews(receipts) {
-  const directories = [], directoryFailures = [], preparations = [], entries = [], resources = [];
+  const directories = [], localViews = [], preparations = [], entries = [], resources = [];
   for (const receipt of receipts) {
     const sdk = receipt.transport === 'sdk';
     const value = sdk ? receipt.value : receipt.response;
     if (!value || (sdk ? receipt.status !== 'completed' || receipt.resultObserved !== true : receipt.code !== undefined && receipt.code !== 0)) continue;
     const operation = sdk ? receipt.operation : receipt.command;
     const observed = { requestId: receipt.requestId, transport: sdk ? 'sdk' : 'command', operation };
-    if (operation === 'list') for (const outcome of catalogFacets(value)) {
-      const projection = { ...observed, ...(outcome.facet === 'flat' ? {} : { facet: outcome.facet }) };
-      if (!outcome.ok) directoryFailures.push({ ...projection, error: outcome.error });
-      else if (Array.isArray(outcome.value.records)) directories.push({ ...projection, value: outcome.value });
+    if (operation === 'list') {
+      assert.ok(Array.isArray(value.records) && typeof value.scope === 'string', 'A list observation must be the actual current catalog');
+      directories.push({ ...observed, value });
     }
-    if (operation === 'read' && value.record && typeof value.scope === 'string') entries.push({ ...observed, value, ...(receipt.outputEvidence ? { outputEvidence: receipt.outputEvidence } : {}) });
+    if (operation === 'local-view' || operation === 'local-reserve') {
+      const view = operation === 'local-reserve' ? value.view : value;
+      assert.equal(view.version, 1); assert.ok(Array.isArray(view.entries) && typeof view.scope === 'string');
+      localViews.push({ ...observed, view });
+    }
+    if (['read', 'local-read'].includes(operation) && value.record && typeof value.scope === 'string')
+      entries.push({ ...observed, local: value.local, value, ...(receipt.outputEvidence ? { outputEvidence: receipt.outputEvidence } : {}) });
     if (operation === 'prepare' && value.status === 'ready') preparations.push({ ...observed, value });
     if (sdk && operation === 'read-resources' && value.status === 'ready') {
       const manifest = value.manifest, selection = value.selection;
-      assert.equal(value.version, 1); assert.equal(manifest?.complete, true);
+      assert.equal(value.version, 2); assert.equal(manifest?.complete, true);
       assert.equal(hash(canonical(manifest)), value.manifest_sha256, 'Observed resource manifest hash');
       assert.deepEqual(selection, { scope: manifest.scope, owner: manifest.record.id, snapshot_id: manifest.snapshot_id, version_id: manifest.version_id });
       assert.ok(Array.isArray(value.files) && value.files.length > 0 && value.files.length <= 16);
@@ -77,23 +45,19 @@ export function graphSourceViews(receipts) {
         const bytes = Buffer.from(file.content, file.encoding === 'base64' ? 'base64' : 'utf8');
         assert.equal(bytes.length, file.bytes); assert.equal(hash(bytes), file.sha256);
         assert.equal(declared[0].bytes, file.bytes); assert.equal(declared[0].sha256, file.sha256);
-        const ref = new URL(file.ref), requested = new URL(file.requested_ref);
+        const ref = parseNativeReference(file.ref), requested = parseNativeReference(file.requested_ref);
         for (const parsed of [ref, requested]) {
-          assert.equal(parsed.protocol, 'skill:'); assert.equal(decodeURIComponent(parsed.hostname), selection.owner);
-          assert.equal(parsed.searchParams.get('snapshot'), selection.snapshot_id);
+          assert.equal(parsed.selector, selection.owner); assert.equal(parsed.path, file.path);
+          assert.equal(parsed.snapshot, selection.snapshot_id);
         }
-        assert.equal(ref.searchParams.get('file_id') ?? undefined, file.file_id);
-        if (requested.searchParams.has('file_id')) assert.equal(requested.searchParams.get('file_id'), file.file_id);
-        else assert.equal(requested.pathname, ref.pathname);
-        assert.equal(ref.pathname.slice(1).split('/').map(decodeURIComponent).join('/'), file.path);
         const identity = file.file_id ?? file.path;
         assert.ok(!paths.has(file.path) && !identities.has(identity), 'A resource operation cannot duplicate a selected file');
         paths.add(file.path); identities.add(identity);
       }
       resources.push({ ...observed, value });
     }
-    if (operation !== 'consume' || value.status !== 'ready') continue;
-    assert.equal(value.version, 1, 'Observed SDK consumption contract version');
+    if (!['consume', 'local-consume'].includes(operation) || value.status !== 'ready') continue;
+    assert.equal(value.version, 2, 'Observed SDK consumption contract version');
     const ready = value.preparation;
     assert.equal(ready?.status, 'ready');
     assert.ok(Array.isArray(ready.nodes) && Array.isArray(value.entries));
@@ -103,6 +67,9 @@ export function graphSourceViews(receipts) {
     for (const entry of value.entries) {
       const node = nodes.find(node => node.id === entry.id), manifest = entry.manifest, body = entry.source_body;
       assert.equal(manifest?.complete, true); assert.equal(manifest.scope, ready.scope);
+      assert.equal(entry.local?.artifact_id, manifest.snapshot_id);
+      assert.ok(entry.local.directory.startsWith('/') && entry.local.directory.endsWith('/packages/' + manifest.snapshot_id + '/tree'));
+      assert.equal(entry.local.entry_path, entry.local.directory + '/' + manifest.entrypoint);
       assert.equal(hash(canonical(manifest)), entry.manifest_sha256, 'Observed SDK manifest hash');
       assert.deepEqual(manifest.record, node.record);
       assert.equal(manifest.snapshot_id, node.binding.snapshot_id); assert.equal(manifest.version_id, node.binding.version_id);
@@ -120,14 +87,14 @@ export function graphSourceViews(receipts) {
       assert.equal(entry.projection?.status, 'identity'); assert.equal(entry.projection.compiler, 'source-identity/v1');
       assert.equal(entry.projection.source_body_sha256, body.sha256); assert.equal(entry.projection.projection_sha256, body.sha256);
       assert.equal(entry.projection.bytes, body.bytes);
-      entries.push({ ...observed, evidence: 'consume.entries', manifest, value: {
+      entries.push({ ...observed, evidence: 'consume.entries', manifest, local: entry.local, value: {
         record: manifest.record, scope: manifest.scope, snapshot_id: manifest.snapshot_id, version_id: manifest.version_id,
         path: body.path, ref: body.ref, content: node.content, bytes: body.bytes, sha256: body.sha256,
         file_bindings: manifest.file_bindings, range: body.range, has_more: body.has_more,
       } });
     }
   }
-  return { directories, directoryFailures, preparations, entries, resources };
+  return { directories, localViews, preparations, entries, resources };
 }
 
 /** A subscriber sees the actual SDK result and its matching completed metrics.
@@ -165,16 +132,24 @@ export function observeGraphSdk({ channel, fs, paths, safeMetrics, processInfo =
       fail('sdk result has no unique matching start', event.id); return;
     }
     started.value = JSON.parse(JSON.stringify(event.value)); started.resultObserved = true;
-    if (event.operation === 'read' && typeof event.value?.output === 'string') {
-      const root = fs.realpathSync(paths.outputRoot), output = fs.realpathSync(event.value.output);
-      if (!output.startsWith(root + '/') || fs.lstatSync(event.value.output).isSymbolicLink() || !fs.statSync(output).isFile()) {
-        fail('SDK output escaped the owned Broker cache', event.id); return;
+    if (['read', 'local-read'].includes(event.operation) && event.value?.local) {
+      const local = event.value.local, root = fs.realpathSync(paths.storeRoot);
+      const expected = root + '/packages/' + local.artifact_id + '/tree';
+      const relative = event.value.path;
+      if (!/^s_[a-f0-9]{64}$/u.test(local.artifact_id ?? '') || local.directory !== expected
+        || typeof relative !== 'string' || /[\\:\p{Cc}\p{Cf}\p{Cs}]/u.test(relative)
+        || !relative.split('/').every(part => part && part !== '.' && part !== '..')) {
+        fail('SDK local descriptor escaped the core artifact', event.id); return;
+      }
+      const output = expected + '/' + relative;
+      if (fs.realpathSync(output) !== output || !fs.statSync(output).isFile()) {
+        fail('SDK core file is not a real installed file', event.id); return;
       }
       const bytes = fs.readFileSync(output), sha256 = hash(bytes);
       if (bytes.length !== event.value.bytes || sha256 !== event.value.sha256) { fail('SDK output bytes differ from its returned proof', event.id); return; }
       let content;
       try { content = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes); } catch { /* Binary is retained by its source proof, never treated as text. */ }
-      started.outputEvidence = { path: output, bytes: bytes.length, sha256, ...(content === undefined ? {} : { content }), observation: 'after SDK output completed, before host materialization; not an extra source request' };
+      started.outputEvidence = { path: output, bytes: bytes.length, sha256, ...(content === undefined ? {} : { content }), observation: 'actual installed core file after SDK local read; not an extra source request' };
     }
   };
   channel('context-broker.notion-sdk').subscribe(metrics);
@@ -234,22 +209,29 @@ export function graphSourceAccounting(events, receipts, { sourceMode, requireCon
     const ends = events.filter(event => event.phase === 'sdk-end' && event.requestId === start.requestId);
     const captured = receipts.filter(receipt => receipt.transport === 'sdk' && receipt.requestId === start.requestId);
     assert.equal(ends.length, 1, 'Every SDK operation must finish'); assert.equal(captured.length, 1, 'Every SDK result must have one raw receipt');
-    assert.equal(captured[0].operation, start.operation); assert.equal(captured[0].metrics?.complete, true, 'SDK HTTP metrics must be complete');
+    assert.equal(captured[0].operation, start.operation);
+    if (start.operation !== 'content-search') assert.equal(captured[0].metrics?.complete, true, 'SDK HTTP metrics must be complete');
+    if (start.operation === 'candidates' || start.operation === 'library-selection' || start.operation.startsWith('local-')) {
+      assert.equal(captured[0].metrics.total_requests, 0, 'A local SDK operation cannot make HTTP requests');
+      assert.deepEqual(captured[0].metrics.trace, [], 'A local SDK operation cannot have remote request or scheduler events');
+    }
     if (captured[0].status === 'completed') assert.equal(captured[0].resultObserved, true, 'SDK success without its actual return value is not evidence');
   }
   for (const start of events.filter(event => event.phase === 'child-spawn')) assert.equal(events.filter(event => event.phase === 'child-close' && event.id === start.id).length, 1, 'Every observed child must close');
   const sdk = receipts.filter(receipt => receipt.transport === 'sdk');
-  const sdkOperations = ['list', 'files', 'consume', 'read', 'read-resources'];
+  const sdkOperations = ['local-reserve', 'local-commit', 'local-release', 'local-view', 'local-read', 'local-consume', 'service-sync', 'library-selection', 'library', 'candidates', 'list', 'source-members', 'files', 'consume', 'read', 'read-resources', 'resolve', 'content-search'];
   assert.ok(sdk.every(receipt => sdkOperations.includes(receipt.operation)), 'Unknown SDK operation cannot disappear from source accounting');
   const childCalls = events.filter(event => (event.phase === 'child-spawn' || event.phase === 'alternate-child-api') && event.source);
   if (sourceMode === 'sdk') {
     assert.equal(childCalls.length, 0, 'Default bundled SDK cannot silently invoke a CLI child');
     assert.equal(receipts.filter(receipt => receipt.transport !== 'sdk').length, 0, 'Default SDK cannot borrow command receipts');
-    assert.ok(sdk.some(receipt => receipt.operation === 'list'), 'Default metadata must actually use the catalog SDK');
-    if (requireConsumption) assert.ok(sdk.some(receipt => receipt.operation === 'consume'), 'The real consumer must reach the bundled SDK');
+    assert.ok(sdk.some(receipt => ['local-view', 'local-reserve', 'list'].includes(receipt.operation)), 'The actual local view or explicit catalog observation is required');
+    if (requireConsumption) assert.ok(sdk.some(receipt => ['consume', 'local-consume'].includes(receipt.operation)), 'The real consumer must reach the bundled SDK');
   }
   return { sourceMode, sdk_calls: Object.fromEntries(sdkOperations.map(operation => [operation, sdk.filter(receipt => receipt.operation === operation).length])),
-    cli_children: childCalls.length, actual_http_attempts: receipts.every(receipt => receipt.metrics?.complete)
+    // REST RequestMetrics do not observe the hosted MCP transport or OAuth.
+    // A counted SDK call must never turn missing MCP HTTP evidence into zero.
+    cli_children: childCalls.length, actual_http_attempts: !sdk.some(receipt => receipt.operation === 'content-search') && receipts.every(receipt => receipt.metrics?.complete)
       ? receipts.reduce((sum, receipt) => sum + receipt.metrics.trace.filter(event => event.event === 'attempt').length, 0) : null,
     source_results_observed: sdk.filter(receipt => receipt.resultObserved).length };
 }

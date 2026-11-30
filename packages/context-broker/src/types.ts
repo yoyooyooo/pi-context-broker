@@ -53,14 +53,13 @@ export type InputEvent = {
   source?: "interactive" | "rpc" | "extension";
   text?: string;
   images?: ImageContent[];
+  streamingBehavior?: "steer" | "followUp";
 };
 export type InputResult =
-  | { handled: true }
-  | { text: string; images?: ImageContent[] }
   | { action: "handled" | "continue" }
   | { action: "transform"; text: string; images?: ImageContent[] };
 export type ToolCallEvent = { toolName: string; toolCallId?: string; input: Record<string, unknown> };
-export type ToolCallResult = { block: true; reason: string } | { input: Record<string, unknown> };
+export type ToolCallResult = { block: true; reason: string };
 export type ToolResultEvent = { toolName: string; toolCallId?: string; parentToolCallId?: string; input: Record<string, unknown>; content?: MessageContent; isError?: boolean; details?: unknown };
 /** Opaque native tool output: the adapter forwards every field without rewriting it. */
 export type NativeReadResult = { content: Array<TextContent | ImageContent>; details?: unknown; isError?: boolean; [key: string]: unknown };
@@ -85,28 +84,32 @@ export type NativeReadDefinition = NativeReadMetadata & {
   defaultInactive: boolean;
   execute(id: string, input: Record<string, unknown>, signal: AbortSignal | undefined, onUpdate: NativeReadUpdate | undefined, ctx: ExtensionContext): Promise<NativeReadResult>;
 };
+export type NativeToolRenderers = {
+  renderShell?: "default" | "self";
+  renderCall?: (args: Record<string, unknown>, theme: unknown, context: unknown) => unknown;
+  renderResult?: (result: NativeReadResult, options: unknown, theme: unknown, context: unknown) => unknown;
+};
 /** Pi exposes its built-in definition through createReadToolDefinition. Keep its
  * renderers, output schema and native executor when extending the read surface. */
-export type PiReadDefinition = {
+export type PiReadDefinition = NativeToolRenderers & {
   name: "read"; label: string; description: string; parameters: Record<string, unknown>;
   outputSchema?: unknown; promptSnippet?: string; promptGuidelines?: string[];
   defaultActive?: boolean; constrainedSampling?: unknown;
   execute(id: string, input: Record<string, unknown>, signal: AbortSignal | undefined, onUpdate: NativeReadUpdate | undefined, ctx: ExtensionContext): Promise<NativeReadResult>;
-  renderCall?: (args: Record<string, unknown>, theme: unknown, context: unknown) => unknown;
-  renderResult?: (result: NativeReadResult, options: unknown, theme: unknown, context: unknown) => unknown;
 };
-export type NativeSkillSearchDefinition = Omit<NativeReadDefinition, "name"> & { name: "skill_search" | "notion_list" };
-export type NativeSkillPrepareDefinition = Omit<NativeReadDefinition, "name"> & { name: "skill_prepare" | "notion_use" };
-export type NativeSkillGraphDefinition = Omit<NativeReadDefinition, "name"> & { name: "skill_graph" | "notion_ctl" };
+export type NativeSkillSearchDefinition = Omit<NativeReadDefinition, "name"> & NativeToolRenderers & { name: "notion_list" };
+export type NativeSkillPrepareDefinition = Omit<NativeReadDefinition, "name"> & NativeToolRenderers & { name: "notion_use" };
+export type NativeSkillGraphDefinition = Omit<NativeReadDefinition, "name"> & { name: "notion_ctl" };
 type SessionBoundary = "session_before_switch" | "session_before_branch" | "session_before_tree"
-  | "session_switch" | "session_tree" | "session_branch" | "session_shutdown" | "agent_start" | "agent_end";
+  | "session_switch" | "session_tree" | "session_branch" | "session_shutdown" | "agent_start" | "agent_end" | "agent_settled";
 type ExtensionEvents = {
   session_start: { event: { type: "session_start"; reason?: string }; result: void };
   context: { event: ContextEvent; result: ContextResult };
   context_with_system: { event: ContextEvent; result: ContextResult };
   before_agent_start: { event: BeforeAgentStartEvent; result: BeforeAgentStartResult };
-  before_provider_request: { event: { type: "before_provider_request"; payload: unknown }; result: void };
+  before_provider_request: { event: { type: "before_provider_request"; payload: unknown }; result: unknown };
   after_provider_response: { event: { type: "after_provider_response"; status: number; headers: Record<string, string> }; result: void };
+  message_start: { event: { type: "message_start"; message: AgentMessage }; result: void };
   turn_end: { event: TurnEndEvent; result: SessionBoundaryResult };
   input: { event: InputEvent; result: InputResult };
   tool_call: { event: ToolCallEvent; result: ToolCallResult };
@@ -115,7 +118,7 @@ type ExtensionEvents = {
 } & { [K in SessionBoundary]: { event: { type: K }; result: void } };
 
 export type HostPathOptions = {
-  host?: "pi" | "omp";
+  host?: "pi";
   agentDir?: string;
   configPath?: string;
 };
@@ -128,6 +131,7 @@ export type AutocompleteItem = {
   kind?: ContentKind;
   source?: "local" | "notion";
   ref?: string;
+  candidate?: import("./completion-candidates").CompletionCandidate;
 };
 
 export type AutocompleteSuggestions = {
@@ -136,6 +140,10 @@ export type AutocompleteSuggestions = {
 };
 
 export type AutocompleteProvider = {
+  triggerCharacters?: string[];
+  /** Snapshot publication only. The Pi adapter owns whether a menu is still open. */
+  subscribe?(listener: () => void): () => void;
+  getCompletionScope?(): unknown;
   getSuggestions(
     lines: string[],
     cursorLine: number,
@@ -181,6 +189,7 @@ export type ExtensionWidgetNode = {
 export type ExtensionWidgetComponent = {
   render(width: number): string[];
   invalidate(): void;
+  handleInput?(data: string): void;
   describe?(context: { supports(kind: string): boolean }): ExtensionWidgetNode | null;
   handleNativeEvent?(event: { type: string; collapsed?: boolean }): void;
   dispose?(): void;
@@ -188,12 +197,14 @@ export type ExtensionWidgetComponent = {
 
 export type ExtensionWidgetFactory = (tui: { requestRender(): void }, theme: unknown) => ExtensionWidgetComponent;
 
+export type ExtensionRenderOptions = { expanded: boolean; outputPad?: number; keyText?(action: string): string };
+
 export type ExtensionContext = {
   hasUI?: boolean;
   ui?: {
     notify?(message: string, type?: "info" | "warning" | "error"): void;
     setWidget?(key: string, content: string[] | ExtensionWidgetFactory | undefined): void;
-    custom?<T>(factory: (tui: unknown, theme: unknown, keybindings: unknown, done: (result: T) => void) => { render(width: number): string[]; invalidate(): void }, options?: { overlay?: boolean; overlayOptions?: { visible?: (width: number, height: number) => boolean } }): Promise<T>;
+    custom?<T>(factory: (tui: unknown, theme: unknown, keybindings: unknown, done: (result: T) => void) => ExtensionWidgetComponent, options?: { overlay?: boolean; overlayOptions?: { visible?: (width: number, height: number) => boolean } }): Promise<T>;
     addAutocompleteProvider?(factory: (current: AutocompleteProvider) => AutocompleteProvider): void;
     setEditorText?(text: string): void;
     getEditorComponent?(): EditorFactory | undefined;
@@ -201,9 +212,13 @@ export type ExtensionContext = {
   };
   cwd?: string;
   mode?: "tui" | "rpc" | "print" | "json";
+  /** Present on Pi's live context. Absent in tests that only drive logical acceptance. */
+  model?: { api?: string; baseUrl?: string; provider?: string; id?: string };
   /** Pi's current agent-operation signal, exposed in event and tool contexts. */
   signal?: AbortSignal;
   abort?(): void;
+  isIdle?(): boolean;
+  hasPendingMessages?(): boolean;
   reload?(): Promise<void>;
   getSystemPrompt?(): string | string[];
   sessionManager?: {
@@ -215,17 +230,12 @@ export type ExtensionContext = {
     buildSessionProjection?(): { entries: ProjectedSessionEntry[]; messages: AgentMessage[] };
     buildSessionContext?(): { messages?: AgentMessage[] };
   };
-  /** OMP's same-name native delegation, supplied only during a registered tool's execute. */
-  invokeTool?(input: Record<string, unknown>, options?: { signal?: AbortSignal; onUpdate?: NativeReadUpdate }): Promise<NativeReadResult>;
 };
 
 export type EditorLike = {
   handleInput?(data: string): void;
   disableSubmit?: boolean;
   tui?: { requestRender(): void };
-  composerState?: () => Record<string, unknown>;
-  describeLayout?(...args: unknown[]): unknown;
-  handleNativeEvent?(event: { type: string; act?: string }): void;
   state?: {
     lines?: string[];
     cursorLine?: number;
@@ -239,14 +249,6 @@ export type EditorLike = {
 export type EditorFactory = (tui: unknown, theme: unknown, keybindings: unknown) => EditorLike;
 
 export type ExtensionAPI = {
-  pi?: {
-    getAgentDir?(): string;
-    settings?: unknown;
-    buildSkillPromptMessage?(skill: { name: string; filePath: string; baseDir: string }, input: { args: string; prompt: string }): Promise<{ message: string }>;
-    Text?: new (text: string, paddingX: number, paddingY: number) => { render(width: number): string[]; invalidate(): void };
-    /** Only metadata is exposed here; actual execution uses ctx.invokeTool with the host's session. */
-    ReadTool?: new (session: { cwd: string; hasUI: boolean; hasEditTool?: boolean; settings: unknown; getSessionFile(): string | null; getSessionSpawns(): string | null }) => NativeReadMetadata;
-  };
   on<K extends keyof ExtensionEvents>(
     event: K,
     handler: (event: ExtensionEvents[K]["event"], ctx: ExtensionContext) => ExtensionEvents[K]["result"] | undefined | Promise<ExtensionEvents[K]["result"] | undefined>,
@@ -256,7 +258,9 @@ export type ExtensionAPI = {
   getActiveTools?(): string[];
   getSettings?(): { images?: { autoResize?: boolean } };
   registerTool?(tool: NativeReadDefinition | PiReadDefinition | NativeSkillSearchDefinition | NativeSkillPrepareDefinition | NativeSkillGraphDefinition): void;
-  registerMessageRenderer?(customType: string, renderer: (message: AgentMessage, options: { expanded: boolean }, theme: unknown) => ExtensionWidgetComponent | undefined): void;
+  registerToolRenderer?(resolver: (toolName: string, next: () => NativeToolRenderers | undefined) => NativeToolRenderers | undefined): void;
+  registerMessageRenderer?(customType: string, renderer: (message: AgentMessage, options: ExtensionRenderOptions, theme: unknown) => ExtensionWidgetComponent | undefined): void;
+  registerEntryRenderer?(customType: string, renderer: (entry: SessionEntry, options: ExtensionRenderOptions, theme: unknown) => ExtensionWidgetComponent | undefined): void;
   sendMessage?(message: { customType: string; content: MessageContent; details: unknown; display: boolean }, options: { triggerTurn: boolean }): void;
   appendEntry?(customType: string, data?: unknown): void;
   registerCommand?(name: string, command: {
@@ -302,16 +306,10 @@ export type SourceConfig = {
   | { type: "filesystem"; roots: string[]; scan?: ScanConfig; requireAutoload?: boolean }
   | {
       type: "notion";
-      command?: string | string[];
-      database?: string;
-      default_view_id?: string;
-      profile_id?: string;
-      cacheDir?: string;
+      library?: string;
       discovery?: SourcePolicy;
       activation?: SourcePolicy;
       preparation?: import("./prepare-protocol").PreparationBudget;
-      /** Missing/boolean values keep a zero budget. Body prefetch requires an explicit bounded object. */
-      prefetch?: boolean | import("./prefetch-policy").PrefetchBudget;
       requestTimeoutMs?: number;
     }
 );
@@ -325,13 +323,9 @@ export type SourceFailure = {
   /** Partial metadata and default-View failures do not revoke exact-record access. */
   blocking?: boolean;
 };
-export type NotionView = { id: string; name: string; type: string; database_id: string; data_source_id: string; url: string };
-export type NotionViewState =
-  | { sourceId: string; origin: "session" | "configured" | "profile" | "first"; status: "ready"; view: NotionView; count: number; partial: boolean }
-  | { sourceId: string; origin: "session" | "configured" | "profile" | "first"; status: "empty" }
-  | { sourceId: string; origin: "session" | "configured" | "profile" | "first"; status: "error"; code: string };
 export type NotionListObservation = {
   sourceId: string;
+  scope?: string;
   exhaustive?: boolean;
   policy: "default" | "max_age" | "refresh" | "offline" | "pinned";
   validatedAt?: string;
@@ -339,12 +333,11 @@ export type NotionListObservation = {
   maxAgeMs?: number;
   stale?: boolean;
 };
-export type NotionDirectorySelection = { view?: string; profile?: string };
-export type NotionDirectory = SkillRecord[] & { list: NotionListObservation; failures: SourceFailure[]; view?: NotionView | null; profileId?: string };
-export type NotionDirectoryOutcome = { ok: true; value: NotionDirectory } | { ok: false; code: string };
-/** One discovery's paired result, consumed once and never persisted as a cache. */
-export type NotionDirectoryObservation = { selection: NotionDirectorySelection; outcome: NotionDirectoryOutcome };
-export type DiscoveryResult<T = DiscoveryRecord> = { records: T[]; failures: SourceFailure[]; lists?: NotionListObservation[]; views?: NotionViewState[]; directories?: Map<string, NotionDirectoryObservation> };
+export type NotionDirectory = SkillRecord[] & { list: NotionListObservation; failures: SourceFailure[] };
+export type DiscoveryResult<T = DiscoveryRecord> = {
+  localLeases?: import("./notion-sdk").LocalCatalogLease[];
+  projectionRoots?: string[];
+  revision?: string; records: T[]; failures: SourceFailure[]; lists?: NotionListObservation[] };
 
 export type ConfigFile = {
   sources?: SourceConfig[];
@@ -371,8 +364,6 @@ export type SkillMetadata = {
 export type ContentKind = "skill" | "router" | "prompt";
 export type ContentLocator =
   | { type: "shared_skill"; page_id: string; database_id: string; data_source_id: string; library_id: string; skill_id: string }
-  | { type: "notion_page"; page_id: string; database_id: string; data_source_id: string }
-  | { type: "notion_subscription"; subscription_id: string; database_id: string; data_source_id: string; target_database_id: string }
   | { type: "local"; id: string; entry: string };
 
 /** Public CLI wire. Display names and materialized paths never identify content. */
@@ -387,7 +378,6 @@ export type ContentRecord = {
   enabled?: boolean;
   entrypoint: string;
   ref: string;
-  upstream?: { repo: string };
 };
 
 export type CatalogRemoteReference = {
@@ -430,7 +420,6 @@ export type SkillRecord = SkillMetadata & {
   ref?: string;
   default_context?: boolean;
   enabled?: boolean;
-  upstream?: ContentRecord["upstream"];
   source?: "local" | "notion";
   path: string;
   normalizedName: string;
@@ -444,13 +433,15 @@ export type SkillRecord = SkillMetadata & {
   defaultDiscovery?: boolean;
   versionId?: string;
   freshness?: unknown;
+  currentObservation?: import("./consumer-observation").CurrentEvidence;
   coverage?: unknown;
   sourceScope?: string;
-  metadataIndexPath?: string;
+  local?: import("./notion-sdk").LocalArtifact;
+  localRequires?: readonly import("./notion-sdk").LocalArtifact[];
   fileBindings?: readonly { file_id: string; page_id: string; path: string }[];
   preparationBinding?: import("./prepare-protocol").PreparationBinding;
   preparationDirectory?: import("./prepare-protocol").PreparationDirectory;
-  entryManifest?: import("./notion-entry").EntryManifest;
+  entryManifest?: import("./installed-entry").EntryManifest;
   render?: { type?: "member-index"; rules?: string[]; [key: string]: unknown };
   policy?: { memberBody?: "read-before-use"; scope?: "members-only" | "open"; prerequisites?: string[]; fallback?: string[]; [key: string]: unknown };
   members?: DiscoveryMember[];
