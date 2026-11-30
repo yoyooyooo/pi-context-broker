@@ -24,6 +24,16 @@
 
 代码与包范围按 [integration](../SKILL.md) 的当前检查执行。实际Pi使用 `notion-sdk-pi.mjs` 的明确场景；真实日用使用已保留的安装/候选助手。`all`、某个专项和CI安装检查各自报告真实执行范围，不能把历史 all14 成绩变成当前门槛或当前通过。
 
+## 生产者增长与失败清理
+
+复用配对 CLI 的 `local-distribution.node.test.ts`、`cache-retention.node.test.ts` 和 `consumer-service.node.test.ts`，分别指向无变化、成功、失败、取消后的实际 SQLite 与文件结果。无变化须核 V revision、包目录集合和正文下载没有新增；取消须区分仍在工作的共享 producer 与已结束的 producer，未知管理引用继续保护原件。配置上限和测试名称不能代替这些结果。
+
+状态写入失败沿现有私有服务 fixture 验证：以目录阻挡 `status.json`，确认连续已完成的失败写入不积累本次拥有的 `.pending`，原目标和其他临时文件不被删除；移开阻挡后，同一服务恢复写入。公开配置 writer 保留原始文件系统错误。关停证明使用公开 stop 与完整进程终态；fixture 的信号清理不能冒充正常停止，崩溃中断的未完成写入单独记录。
+
+迟到配置读取使用同一服务入口和现有 Source fixture：暂停配置读取，公开 stop 后确认 owner 写锁已释放及 `runConsumerService` 已返回，再放行读取。旧进程不得新增 catalog 请求、状态发布、collection 或 timer。socket 消失早于最终状态写入，不能代替 owner 释放与函数终态；已开始的共享工作仍按原关停流程结账。
+
+在既定工作负载和 teardown 结束后，先用所选安装包的 `ntn-skills service status`、`ntn-skills service results` 和离线 `ntn-skills cache retention` 保留实际结果，再只读清点 packages、acquisition、retired、retired-links 与服务 pending 的数量、字节、最早时间和保护原因，并对应有效 client/producer、未结 OP 与退休记录。metadata 引用和有效进程引用分开说明；补充 SQLite 盘点使用只读连接，不执行 migration、checkpoint 或 VACUUM，也不为清点额外运行 GC。任务证据、原始观察账本、恢复档案和作者保全副本单列，不计作生产缓存泄漏；不要清空 Store 来制造零增长。
+
 ## 比较与判断
 
 比较之前固定实际包、SDK、Source/scope、任务、工具和模型、cache初态及可接受的完整性结果。保留失败和not_run，不因结果不利事后改分母。样本不足时报告原值与限制；不生成无意义p95或声称因果确定。
